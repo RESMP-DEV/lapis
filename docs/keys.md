@@ -24,7 +24,6 @@ all under Keys. Terminal Control chords stay with the agent.
 | Command-` or Control-` | Show or hide the side terminal |
 | Command-~ | Pick the side terminal's machine |
 | Command-B | Hide or show the sidebar of categories and their agents |
-| Command-Shift-F | Switch between the [factory view](workspace.md#factory-view) and categories |
 
 ## Terminal
 
@@ -35,6 +34,19 @@ all under Keys. Terminal Control chords stay with the agent.
 | Command-Left / Right | Start or end of the line |
 | Command-Backspace / Command-Delete | Delete to the line's start / end |
 | Command-hover, Command-click | Show, then open, a link, file or folder |
+
+## Visual view
+
+These are the thread's own keys and are not configurable. See
+[the visual view](workspace.md#visual-view) for what each CLI does with them.
+
+| Keys | Does |
+| --- | --- |
+| Return | Send; while the agent works, queue (Claude Code, agy) or steer (Codex) |
+| Command-Return | While the agent works, send now: Claude Code reads it within the turn, agy at its next step, and Codex interrupts and sends it as a new turn; with nothing typed, the same for the prompts already waiting; when the agent is idle, send |
+| Shift-Return | New line |
+| Escape | With nothing typed while the agent works, stop the turn; otherwise show this agent's terminal (as turning off its **Thread** switch does; the switch in the terminal's corner, or **Show thread for this agent** in Commands, brings the thread back) |
+| Tab | Take lapis's suggestion; again, with it unchanged, send it; on an empty bar, the next agent that needs you, its bar ready for Tab again. A held Tab repeats nothing |
 
 ## Window
 

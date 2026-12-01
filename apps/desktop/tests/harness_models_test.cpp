@@ -1,4 +1,5 @@
 #include "harness_models.hpp"
+#include "transcript.hpp"
 #include "workspace.hpp"
 
 #include <QCoreApplication>
@@ -151,6 +152,82 @@ void reads_each_cli_list() {
             "OMP: its default role first, its other roles, then its recent sessions' models");
 }
 
+// `agy models` as agy 1.5.7 prints it (id, tab, name), with a family and a
+// level no lapis code names: Neon, Ultra.
+const char* const kAgyListing = "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n"
+                                "gemini-4-carbon-high\tGemini 4 Carbon (High)\n"
+                                "gemini-4-carbon-low\tGemini 4 Carbon (Low)\n"
+                                "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+                                "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n"
+                                "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+                                "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+                                "gemini-pro-orchestrator\tOrchestrator\n"
+                                "claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n"
+                                "gemini-5-neon-ultra\tGemini 5 Neon (Ultra)\n"
+                                "gemini-5-neon-low\tGemini 5 Neon (Low)\n"
+                                "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n";
+
+QString levels_of(const lapis::desktop::PickerModel& model) {
+    QStringList levels;
+    for (const auto& level : model.levels)
+        levels << level.effort + (level.id.isEmpty() ? QString() : QLatin1Char('=') + level.id);
+    return levels.join(QLatin1Char(' '));
+}
+
+// The picker: agy's ids that join a model and a level are one family with
+// that family's own levels; anything else stays a model with the levels
+// its CLI lists for it. Nothing here names a model or a level.
+void groups_models_and_levels() {
+    const auto agy =
+        lapis::desktop::picker_models(lapis::desktop::agy_models(QString::fromLatin1(kAgyListing)));
+    QStringList entries;
+    for (const auto& model : agy)
+        entries << model.id + QLatin1Char('|') + model.name;
+    require(entries ==
+                QStringList({QStringLiteral("gemini-4-carbon|Gemini 4 Carbon"),
+                             QStringLiteral("gemini-4-hydrogen|Gemini 4 Hydrogen"),
+                             QStringLiteral("gemini-pro-orchestrator|Orchestrator"),
+                             QStringLiteral("claude-sonnet-4-6|Claude Sonnet 4.6 (Thinking)"),
+                             QStringLiteral("gemini-5-neon|Gemini 5 Neon"),
+                             QStringLiteral("gpt-oss-120b|GPT-OSS 120B")}),
+            "agy: each family once, in the listing's order; a bracket that is no level stays");
+    require(levels_of(agy[0]) == QStringLiteral("low=gemini-4-carbon-low "
+                                                "medium=gemini-4-carbon-medium "
+                                                "high=gemini-4-carbon-high"),
+            "agy: Carbon's levels in order, each with its own id");
+    require(levels_of(agy[1]) == QStringLiteral("low=gemini-4-hydrogen-low "
+                                                "medium=gemini-4-hydrogen-medium "
+                                                "high=gemini-4-hydrogen-high "
+                                                "xhigh=gemini-4-hydrogen-xhigh"),
+            "agy: Hydrogen alone has xhigh");
+    require(agy[2].levels.empty() && agy[3].levels.empty(),
+            "agy: the orchestrator and a model named with no level offer none");
+    require(levels_of(agy[4]) == QStringLiteral("low=gemini-5-neon-low ultra=gemini-5-neon-ultra"),
+            "agy: a new family with a new level, the unknown level after the known ones");
+
+    // Claude Code's and Codex's listings give each model's levels.
+    const auto claude =
+        lapis::desktop::picker_models(lapis::desktop::claude_models(json(R"json({"models": [
+        {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+         "description": "Use the default model (currently Opus 5.5)", "supportedEffortLevels": ["low", "high"]},
+        {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus",
+         "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+        {"value": "claude-fable-6-0", "resolvedModel": "claude-fable-6-0", "displayName": "Fable 6",
+         "supportedEffortLevels": ["low", "turbo"]}]})json")));
+    require(claude.size() == 3 && claude[1].id == QStringLiteral("opus") &&
+                claude[1].resolved == QStringLiteral("claude-opus-5-5") &&
+                levels_of(claude[1]) == QStringLiteral("low medium high xhigh max") &&
+                levels_of(claude[2]) == QStringLiteral("low turbo") &&
+                levels_of(claude[0]) == QStringLiteral("low high"),
+            "Claude: supportedEffortLevels and resolvedModel per model, new ones as listed");
+    const auto codex =
+        lapis::desktop::picker_models(lapis::desktop::codex_models(json(R"json({"data": [
+        {"model": "gpt-7", "displayName": "GPT-7", "isDefault": true, "supportedReasoningEfforts": [
+            {"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}, {"reasoningEffort": "high"}]}]})json")));
+    require(codex.size() == 1 && levels_of(codex[0]) == QStringLiteral("low high ultra"),
+            "Codex: supportedReasoningEfforts per model");
+}
+
 template <typename Done> void wait_for(Done done, const char* what) {
     QElapsedTimer elapsed;
     elapsed.start();
@@ -262,6 +339,70 @@ cat >/dev/null
             "the pickers' order, without Gemini");
 }
 
+// A stand-in agy whose listing changes while lapis runs: a refresh shows
+// the new list, every entry of it (no cap), the workspace's revision moves
+// for the bindings, and a failed ask keeps the list it had.
+void refreshes_without_restart() {
+    QTemporaryDir dir;
+    require(dir.isValid(), "temporary directory");
+    const auto listing = dir.filePath(QStringLiteral("listing"));
+    const auto agy = dir.filePath(QStringLiteral("bin/agy"));
+    // Prints the listing file; "fail" in it is an error and no list.
+    write(agy, "#!/bin/sh\ncase \"$1\" in models) ;; *) exit 3 ;; esac\n"
+               "if grep -q fail \"" +
+                   listing.toUtf8() +
+                   "\"; then echo 'error: signed out' >&2; exit 1; fi\n"
+                   "cat \"" +
+                   listing.toUtf8() + "\"\n");
+    QFile::setPermissions(agy,
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    write(listing, "gemini-4-carbon-high\tGemini 4 Carbon (High)\n");
+    HarnessModels models(
+        [&](const QString& id) { return id == QLatin1String("agy") ? agy : QString(); },
+        dir.filePath(QStringLiteral("home")));
+    lapis::desktop::Workspace workspace(lapis::desktop::WorkspaceMode::fixture);
+    workspace.setHarnessModels(&models);
+    int changes = 0;
+    QObject::connect(&models, &HarnessModels::changed, [&] { ++changes; });
+    const auto agy_ids = [&] { return ids(models.models(QStringLiteral("agy"))); };
+
+    require(models.refreshIfOlder(), "the first ask goes out");
+    wait_for([&] { return !agy_ids().isEmpty(); }, "the first listing arrives");
+    require(agy_ids() == QStringList{QStringLiteral("gemini-4-carbon-high")}, "the first listing");
+    require(!models.refreshIfOlder(), "a list under a minute old is not asked for again");
+    const auto revision = workspace.modelsRevision();
+
+    write(listing, kAgyListing);
+    require(models.refreshIfOlder(0), "an older list is asked for again");
+    wait_for([&] { return agy_ids().size() == 12; }, "the changed listing arrives");
+    require(workspace.modelsRevision() > revision, "the workspace's bindings hear of it");
+    const auto picker = workspace.pickerModels(QStringLiteral("agy"));
+    QStringList names;
+    for (const auto& entry : picker)
+        names << entry.toMap().value(QStringLiteral("name")).toString();
+    require(names.contains(QStringLiteral("Gemini 4 Hydrogen")) &&
+                names.contains(QStringLiteral("Gemini 5 Neon")) && names.size() == 6,
+            "the picker has every family of the new listing");
+    QVariantList form;
+    for (const auto& item : workspace.availableHarnesses())
+        if (item.toMap().value(QStringLiteral("id")).toString() == QLatin1String("agy"))
+            form = item.toMap().value(QStringLiteral("models")).toList();
+    require(form.size() == HarnessModels::kMostShown,
+            "the new-agent form still shows the first few");
+
+    // A failed ask (an error, no list) keeps what was shown.
+    write(listing, "fail\n");
+    const auto before = changes;
+    require(models.refreshIfOlder(0), "asked again");
+    QElapsedTimer waited;
+    waited.start();
+    while (waited.elapsed() < 1500) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    require(changes == before && agy_ids().size() == 12, "a failed ask keeps the previous list");
+}
+
 // Opt-in: what the installed CLIs list for this person.
 void show_live() {
     HarnessModels models(&lapis::desktop::harness_program, QDir::homePath());
@@ -285,6 +426,162 @@ void show_live() {
 }
 } // namespace
 
+namespace {
+// What an agent runs before its file says: its launch words (local, and the
+// words of a remote command there), else its CLI's default here; never a
+// remote machine's default. Stand-in CLIs, never a real one.
+void knows_what_an_agent_runs() {
+    using lapis::desktop::launched_model;
+    const auto words = [](const char* text) {
+        return QString::fromUtf8(text).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    };
+    const auto launched = [](const char* model, const char* effort) {
+        return lapis::desktop::LaunchedModel{QString::fromUtf8(model), QString::fromUtf8(effort)};
+    };
+    require(launched_model(QStringLiteral("claude"),
+                           words("--dangerously-skip-permissions --model opus --effort xhigh")) ==
+                launched("opus", "xhigh"),
+            "Claude Code: --model and --effort");
+    require(launched_model(QStringLiteral("claude"),
+                           words("--model=sonnet --model claude-fable-5-2[1m] --effort=low")) ==
+                launched("claude-fable-5-2[1m]", "low"),
+            "the last one wins, = forms too");
+    require(launched_model(QStringLiteral("claude"), words("--resume abc -- --model opus")) ==
+                launched("", ""),
+            "nothing after --");
+    require(launched_model(QStringLiteral("codex"),
+                           words("-c notify=x -m gpt-6-sol -c model_reasoning_effort=high")) ==
+                launched("gpt-6-sol", "high"),
+            "Codex: -m and its effort setting");
+    require(launched_model(QStringLiteral("codex"),
+                           {QStringLiteral("--config"), QStringLiteral("model=\"gpt-6-astra\""),
+                            QStringLiteral("--config=model_reasoning_effort='low'")}) ==
+                launched("gpt-6-astra", "low"),
+            "Codex: a model and level set as TOML");
+    require(launched_model(QStringLiteral("agy"), words("--model gemini-4-hydrogen-xhigh")) ==
+                launched("gemini-4-hydrogen-xhigh", ""),
+            "agy: its model id");
+    require(launched_model(QStringLiteral("codex"), words("resume 0199a000")) == launched("", ""),
+            "none given");
+
+    QTemporaryDir dir;
+    require(dir.isValid(), "temporary directory");
+    QHash<QString, QString> programs;
+    const auto fake = [&](const QString& name, const QByteArray& body) {
+        const auto path = dir.filePath(QStringLiteral("bin/") + name);
+        write(path, "#!/bin/sh\n" + body);
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                        QFileDevice::ExeOwner);
+        programs.insert(name, path);
+    };
+    fake(QStringLiteral("claude"), R"sh(read -r line
+case "$line" in *initialize*) ;; *) exit 3 ;; esac
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"default","displayName":"Default (recommended)","description":"Fable 5.2 · Best for everyday tasks","resolvedModel":"claude-fable-5-2"},{"value":"opus","displayName":"Opus 5.5","resolvedModel":"claude-opus-5-5","supportedEffortLevels":["low","high","xhigh"]}]}}}'
+cat >/dev/null
+)sh");
+    fake(QStringLiteral("codex"), R"(read -r line
+echo '{"id":1,"result":{}}'
+read -r line
+read -r line
+case "$line" in *model/list*) ;; *) exit 3 ;; esac
+echo '{"id":2,"result":{"data":[{"model":"gpt-6-sol","displayName":"GPT-6 Sol"},{"model":"gpt-6-astra","displayName":"GPT-6 Astra","isDefault":true}]}}'
+cat >/dev/null
+)");
+    fake(QStringLiteral("agy"), "case \"$1\" in models) ;; *) exit 3 ;; esac\n"
+                                "printf 'gemini-4-hydrogen-high\\tGemini 4 Hydrogen (High)\\n"
+                                "gemini-4-hydrogen-xhigh\\tGemini 4 Hydrogen (XHigh)\\n'\n");
+    const auto home = dir.filePath(QStringLiteral("home"));
+    QDir().mkpath(home);
+    HarnessModels models([&](const QString& id) { return programs.value(id); }, home);
+    models.refresh();
+    wait_for(
+        [&] {
+            return !models.models(QStringLiteral("claude")).empty() &&
+                   !models.models(QStringLiteral("codex")).empty() &&
+                   !models.models(QStringLiteral("agy")).empty();
+        },
+        "the stand-in lists arrive");
+
+    lapis::desktop::Workspace workspace(lapis::desktop::WorkspaceMode::fixture);
+    workspace.setHarnessModels(&models);
+    auto* transcript = qobject_cast<lapis::desktop::TranscriptModel*>(workspace.transcript());
+    require(transcript != nullptr, "the workspace's thread");
+    const auto settings = dir.filePath(QStringLiteral("agy-settings.json"));
+    transcript->setAntigravitySettings(settings);
+    const auto add = [&](const char* id, const char* harness, const QString& program,
+                         const QStringList& arguments) {
+        require(workspace.addFixtureAgent(QString::fromUtf8(id), QString::fromUtf8(id),
+                                          QStringLiteral("general"), QString::fromUtf8(harness),
+                                          {}) &&
+                    workspace.setFixtureLaunch(QString::fromUtf8(id), program, arguments),
+                "a fixture agent");
+    };
+    const auto known = [&](const char* id) {
+        const auto map = workspace.agentModel(QString::fromUtf8(id));
+        return QStringList{map.value(QStringLiteral("model")).toString(),
+                           map.value(QStringLiteral("effort")).toString(),
+                           map.value(QStringLiteral("resolved")).toString(),
+                           map.value(QStringLiteral("from")).toString()};
+    };
+    const auto expect = [](const char* model, const char* effort, const char* resolved,
+                           const char* from) {
+        return QStringList{QString::fromUtf8(model), QString::fromUtf8(effort),
+                           QString::fromUtf8(resolved), QString::fromUtf8(from)};
+    };
+    add("alias", "claude", programs.value(QStringLiteral("claude")),
+        words("--model opus --effort xhigh"));
+    require(known("alias") == expect("opus", "xhigh", "claude-opus-5-5", "launch"),
+            "a local Claude Code started with an alias: its API id from the list");
+    add("plain", "claude", programs.value(QStringLiteral("claude")),
+        words("--dangerously-skip-permissions"));
+    require(known("plain") == expect("claude-fable-5-2", "", "", "list"),
+            "none given: the model Claude Code's default entry names");
+    add("codex", "codex", programs.value(QStringLiteral("codex")),
+        words("-c model_reasoning_effort=medium"));
+    require(known("codex") == expect("gpt-6-astra", "medium", "", "list"),
+            "Codex with a level only: its listed default and that level");
+    add("codex-sol", "codex", programs.value(QStringLiteral("codex")), words("-m gpt-6-sol"));
+    require(known("codex-sol") == expect("gpt-6-sol", "", "", "launch"), "Codex's -m");
+    add("agy-id", "agy", programs.value(QStringLiteral("agy")),
+        words("--model gemini-4-hydrogen-xhigh"));
+    require(known("agy-id") ==
+                expect("gemini-4-hydrogen-xhigh", "xhigh", "Gemini 4 Hydrogen", "launch"),
+            "agy: its level from the id, its family's name as its file reports it");
+    add("agy-saved", "agy", programs.value(QStringLiteral("agy")), {});
+    require(known("agy-saved") ==
+                expect("gemini-4-hydrogen-high", "high", "Gemini 4 Hydrogen", "list"),
+            "agy with no saved default: the first entry");
+    write(settings, R"json({"model":"Gemini 4 Hydrogen (XHigh)"})json");
+    require(known("agy-saved") ==
+                expect("gemini-4-hydrogen-xhigh", "xhigh", "Gemini 4 Hydrogen", "settings"),
+            "agy's saved default, as its level's id");
+
+    // Remote: the words inside the ssh command, quoted as lapis writes them.
+    const QStringList ssh_options{QStringLiteral("-o"), QStringLiteral("ControlPath=none")};
+    const auto remote_claude =
+        QStringLiteral(R"(cd '/work/x' && s=0199a000-0000-7000-8000-00000000c0de && )"
+                       R"(o=--session-id && { exec "${SHELL:-/bin/sh}" -lic )"
+                       R"('export CLAUDE_CODE_NO_FLICKER="${CLAUDE_CODE_NO_FLICKER:-0}"; )"
+                       R"(claude --model '\''opus[1m]'\'' --effort high '"$o $s"; })");
+    add("remote", "claude", QStringLiteral("/usr/bin/ssh"),
+        ssh_options + QStringList{QStringLiteral("-t"), QStringLiteral("box"), remote_claude});
+    require(known("remote") == expect("opus[1m]", "high", "", "launch"),
+            "a remote Claude Code's launch words inside its ssh command");
+    const auto remote_codex = QStringLiteral(
+        R"(cd '/work/x' && exec "${SHELL:-/bin/sh}" -lic 'codex -m gpt-6-sol -c model_reasoning_effort=low')");
+    add("remote-codex", "codex", QStringLiteral("/usr/bin/ssh"),
+        ssh_options + QStringList{QStringLiteral("-t"), QStringLiteral("box"), remote_codex});
+    require(known("remote-codex") == expect("gpt-6-sol", "low", "", "launch"),
+            "a remote Codex's launch words");
+    const auto remote_plain =
+        QStringLiteral(R"(cd '/work/x' && exec "${SHELL:-/bin/sh}" -lic 'codex')");
+    add("remote-plain", "codex", QStringLiteral("/usr/bin/ssh"),
+        ssh_options + QStringList{QStringLiteral("-t"), QStringLiteral("box"), remote_plain});
+    require(workspace.agentModel(QStringLiteral("remote-plain")).isEmpty(),
+            "a remote agent with no model: this Mac's default is not that machine's");
+}
+} // namespace
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
@@ -293,8 +590,11 @@ int main(int argc, char** argv) {
             return 0;
         }
         reads_each_cli_list();
+        groups_models_and_levels();
         shares_harness_identity_and_configuration();
         asks_each_installed_cli();
+        refreshes_without_restart();
+        knows_what_an_agent_runs();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

@@ -767,6 +767,10 @@ bool waitFor(const std::function<bool()>& condition, int milliseconds) {
     }
     return condition();
 }
+// No agent listed and none still closing: every close has ended its process.
+bool closedFully(const Workspace& workspace) {
+    return workspace.agents().isEmpty() && workspace.closingAgentIds().isEmpty();
+}
 
 // A deliberate pause that always runs for the whole budget. The name states
 // that the wait is bounded and that the budget is a timeout, so a sleep
@@ -1152,6 +1156,135 @@ void attentionMarksSurviveARestart() {
     probe.window = true;
     after.noteLooking(QStringLiteral("window"));
     require(!probe.unseen("service"), "the window in front sees the stage agent's restored mark");
+}
+
+// The sidebar's solid dot: only a confirmed finished turn lights it (an
+// observer's word or agy's transcript), never quiet output; looking or a new
+// turn clears it, and a restart keeps confirmed dots only.
+// Cohesive scenario; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void sidebarDotFollowsConfirmedTurns() {
+    using lapis::session::attention::Activity;
+    const auto dot = [](Workspace& workspace, const char* id) {
+        return workspace.agent(QString::fromLatin1(id))->dotVisible();
+    };
+    QJsonObject marks;
+    {
+        Workspace workspace(WorkspaceMode::fixture);
+        MarkProbe probe(workspace);
+        require(workspace.selectAgent(QStringLiteral("renderer")), "dot: renderer on the stage");
+
+        // A finished turn off the stage lights the dot; looking clears it.
+        probe.finish("agent");
+        require(probe.unseen("agent") && dot(workspace, "agent"), "dot: a finished turn lights it");
+        require(workspace.selectAgent(QStringLiteral("agent")) && !dot(workspace, "agent") &&
+                    !probe.unseen("agent"),
+                "dot: showing the agent clears it");
+        // noteLooking: the window comes to the front with the agent on stage.
+        probe.window = false;
+        probe.finish("agent");
+        require(dot(workspace, "agent"), "dot: the stage agent lights while nobody looks");
+        probe.window = true;
+        workspace.noteLooking(QStringLiteral("window"));
+        require(!dot(workspace, "agent") && !probe.unseen("agent"), "dot: noteLooking clears it");
+        // A turn the person watched end lights nothing.
+        probe.finish("agent");
+        require(!dot(workspace, "agent"), "dot: a turn seen as it ends lights nothing");
+
+        // Quiet output marks unseen but never lights the dot.
+        auto* notes = workspace.agent(QStringLiteral("notes"));
+        notes->setStatusSource(lapis::desktop::Agent::StatusSource::output);
+        probe.state("notes", Activity::working);
+        probe.state("notes", Activity::idle);
+        require(probe.unseen("notes") && !notes->dotVisible(),
+                "dot: quiet output does not light it");
+        // The observer then confirms the same turn: the dot lights.
+        probe.state("notes", Activity::working);
+        probe.state("notes", Activity::turn_completed);
+        require(probe.unseen("notes") && notes->dotVisible(),
+                "dot: a confirmed end lights an agent quiet output already marked");
+        // A new turn starting clears the dot (the unseen mark stays for Tab).
+        probe.state("notes", Activity::working);
+        require(!notes->dotVisible(), "dot: a new turn clears it");
+        probe.state("notes", Activity::idle); // quiet again
+
+        // agy: a final reply in its transcript is a confirmed finished turn.
+        QTemporaryDir directory;
+        require(directory.isValid(), "dot: agy directory");
+        const auto logs = directory.filePath(QStringLiteral("logs"));
+        QDir().mkpath(logs);
+        const auto full = QDir(logs).filePath(QStringLiteral("transcript_full.jsonl"));
+        const auto compact = QDir(logs).filePath(QStringLiteral("transcript.jsonl"));
+        const auto append = [](const QString& path, const QByteArray& bytes) {
+            QFile file(path);
+            require(file.open(QIODevice::Append), "dot: transcript written");
+            file.write(bytes);
+        };
+        append(full, "{}\n"); // the compact file beside it is the one read
+        append(compact,
+               R"({"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>go</USER_REQUEST>"})"
+               "\n"
+               R"({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"Old."})"
+               "\n");
+        const auto category = workspace.activeCategoryId();
+        require(workspace.addFixtureAgent(QStringLiteral("agy"), QStringLiteral("agy"), category,
+                                          QStringLiteral("agy"), {}) &&
+                    workspace.setFixtureConversation(QStringLiteral("agy"), full),
+                "dot: agy fixture agent");
+        workspace.checkAgyTurnsForTesting();
+        require(!probe.unseen("agy") && !dot(workspace, "agy"),
+                "dot: agy history already there lights nothing");
+        append(
+            compact,
+            R"({"step_index":2,"type":"USER_INPUT","content":"<USER_REQUEST>more</USER_REQUEST>"})"
+            "\n"
+            R"({"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"Running.","tool_calls":[{"name":"run_command","args":{}}]})"
+            "\n");
+        workspace.checkAgyTurnsForTesting();
+        require(!probe.unseen("agy") && !dot(workspace, "agy"),
+                "dot: an agy reply with tool calls lights nothing");
+        append(compact, R"({"step_index":4,"type":"CHECKPOINT","status":"DONE","content":"x"})"
+                        "\n");
+        workspace.checkAgyTurnsForTesting();
+        require(!dot(workspace, "agy"), "dot: an agy checkpoint lights nothing");
+        // Half a line is still being written.
+        append(compact, R"({"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE",)");
+        workspace.checkAgyTurnsForTesting();
+        require(!dot(workspace, "agy"), "dot: an unfinished line lights nothing");
+        append(compact, R"("content":"Done."})"
+                        "\n");
+        workspace.checkAgyTurnsForTesting();
+        require(probe.unseen("agy") && dot(workspace, "agy") &&
+                    probe.outcomes.back() == QStringLiteral("agy:marked"),
+                "dot: an agy final reply without tool calls lights it");
+        workspace.checkAgyTurnsForTesting();
+        require(probe.marked("agy") == 1, "dot: an unchanged transcript marks nothing more");
+        append(
+            compact,
+            R"({"step_index":6,"type":"USER_INPUT","content":"<USER_REQUEST>next</USER_REQUEST>"})"
+            "\n");
+        workspace.checkAgyTurnsForTesting();
+        require(!dot(workspace, "agy"), "dot: new agy input clears it");
+        append(compact,
+               R"({"step_index":7,"type":"PLANNER_RESPONSE","status":"DONE","content":"Again."})"
+               "\n");
+        workspace.checkAgyTurnsForTesting();
+        require(dot(workspace, "agy"), "dot: the next agy final reply lights it again");
+
+        // Saved: agent with a confirmed dot, notes only quiet-unseen.
+        probe.window = false;
+        probe.finish("agent");
+        require(dot(workspace, "agent") && probe.unseen("notes") && !dot(workspace, "notes"),
+                "dot: before the restart");
+        marks = workspace.saveMarks();
+    }
+    Workspace after(WorkspaceMode::fixture);
+    MarkProbe probe(after);
+    probe.window = false;
+    after.restoreMarks(marks);
+    require(probe.unseen("agent") && dot(after, "agent"),
+            "dot: a confirmed dot survives a restart");
+    require(probe.unseen("notes") && !dot(after, "notes"), "dot: a quiet mark comes back undrawn");
 }
 
 // A replay shaped like the worst sequence in the owner's logs (counts and
@@ -1829,6 +1962,136 @@ void unknownRegistryVersionsAreRejected() {
     require(readRegistry(options.storagePath) == bytes, "unknown versions remain for migration");
 }
 
+// A link in a thread names an agent by id or conversation, or a unique
+// prefix of either. A registry saved while the retired Factory view pinned
+// an orchestrator ("homeAgent") still restores, and the next save drops it.
+void agentLinksNameOpenAgents() {
+    {
+        Workspace workspace(WorkspaceMode::fixture);
+        require(workspace.resolveAgentLink("lapis://agent/rend") == "renderer" &&
+                    workspace.resolveAgentLink("lapis://agent/CHECKS") == "checks" &&
+                    workspace.resolveAgentLink("lapis://agent/notes/") == "notes" &&
+                    workspace.resolveAgentLink("lapis://agent/s").isEmpty() &&
+                    workspace.resolveAgentLink("lapis://agent/missing").isEmpty() &&
+                    workspace.resolveAgentLink("https://example.com").isEmpty(),
+                "agent links resolve by id or unique prefix");
+    }
+    QTemporaryDir directory;
+    require(directory.isValid(), "link directory");
+    const auto canonical = QFileInfo(directory.path()).canonicalFilePath();
+    const QString first = QStringLiteral("0b6f1a4e-7d55-4c35-9a53-1f3f27b8c1a1");
+    const QString second = QStringLiteral("1c7e2b5f-8e66-4d46-8b64-2a4038c9d2b2");
+    const QString thread = QStringLiteral("5d0c2a9e-3b1f-4c6a-8e7d-9f0a1b2c3d4e");
+    const auto record = [&](const QString& id, const char* harness) {
+        return QJsonObject{{"id", id},
+                           {"title", id.left(8)},
+                           {"category", "general"},
+                           {"endpoint", QDir(canonical).filePath(id + ".sock")},
+                           {"program", "/usr/bin/true"},
+                           {"harness", harness},
+                           {"directory", canonical}};
+    };
+    auto agy = record(second, "agy");
+    agy.insert("conversation", thread);
+    WorkspaceOptions options;
+    options.storagePath = QDir(canonical).filePath(QStringLiteral("workspace.json"));
+    options.headless = true;
+    writeRegistry(
+        options.storagePath,
+        QJsonObject{{"version", 2},
+                    {"activeCategory", "general"},
+                    {"categories", QJsonArray{QJsonObject{{"id", "general"}, {"name", "General"}}}},
+                    {"agents", QJsonArray{record(first, "codex"), agy}},
+                    {"homeAgent", second}});
+    Workspace workspace(WorkspaceMode::live, options);
+    require(workspace.workspaceError().isEmpty() && workspace.agent(first) != nullptr &&
+                workspace.agent(second) != nullptr,
+            "a registry with homeAgent restores both agents");
+    require(workspace.resolveAgentLink("conversation://" + thread) == second &&
+                workspace.resolveAgentLink("conversation://5d0c2a9e") == second &&
+                workspace.resolveAgentLink("lapis://agent/0b6f") == first,
+            "conversation and agent links resolve");
+    require(workspace.renameAgent(first, QStringLiteral("Renamed")), "a change saves the registry");
+    const auto saved = QJsonDocument::fromJson(readRegistry(options.storagePath)).object();
+    require(!saved.contains("homeAgent") && saved.value("agents").toArray().size() == 2,
+            "the next save drops homeAgent and keeps the agents");
+}
+
+// An agent's own view (its Thread switch) is saved with it in the registry
+// and read back by the next workspace; an unknown view is ignored and
+// dropped; forgetting it writes nothing. No process or window.
+void agentViewChoicesPersist() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "view directory");
+    const auto canonical = QFileInfo(directory.path()).canonicalFilePath();
+    const QString first = QStringLiteral("2d8f3c6a-9f77-4e57-9c75-3b5149dae3c3");
+    const QString second = QStringLiteral("3e9a4d7b-a088-4f68-ad86-4c625aebf4d4");
+    const auto record = [&](const QString& id) {
+        return QJsonObject{{"id", id},
+                           {"title", id.left(8)},
+                           {"category", "general"},
+                           {"endpoint", QDir(canonical).filePath(id + ".sock")},
+                           {"program", "/usr/bin/true"},
+                           {"harness", "claude"},
+                           {"directory", canonical}};
+    };
+    auto odd = record(second);
+    odd.insert("view", "sideways");
+    WorkspaceOptions options;
+    options.storagePath = QDir(canonical).filePath(QStringLiteral("workspace.json"));
+    options.headless = true;
+    writeRegistry(
+        options.storagePath,
+        QJsonObject{{"version", 2},
+                    {"activeCategory", "general"},
+                    {"categories", QJsonArray{QJsonObject{{"id", "general"}, {"name", "General"}}}},
+                    {"agents", QJsonArray{record(first), odd}}});
+    const auto saved_view = [&](const QString& id) {
+        const auto agents = QJsonDocument::fromJson(readRegistry(options.storagePath))
+                                .object()
+                                .value("agents")
+                                .toArray();
+        for (const auto& entry : agents)
+            if (entry[QStringLiteral("id")] == id)
+                return entry.toObject();
+        return QJsonObject{};
+    };
+    {
+        Workspace workspace(WorkspaceMode::live, options);
+        require(workspace.workspaceError().isEmpty() && workspace.agent(first) != nullptr &&
+                    workspace.agent(second) != nullptr,
+                "both agents restore");
+        require(workspace.agentView(first).isEmpty() && workspace.agentView(second).isEmpty(),
+                "no choice, and an unknown view is ignored");
+        require(!workspace.setAgentView(first, QStringLiteral("sideways")) &&
+                    !workspace.setAgentView(QStringLiteral("missing"), QStringLiteral("thread")),
+                "an unknown view or agent is refused");
+        QStringList changed;
+        QObject::connect(&workspace, &Workspace::viewChanged,
+                         [&](const QString& id) { changed.append(id); });
+        require(workspace.setAgentView(first, QStringLiteral("terminal")) &&
+                    workspace.agentView(first) == QStringLiteral("terminal") &&
+                    changed == QStringList{first},
+                "turning one agent's thread off is reported for it alone");
+        require(saved_view(first).value("view") == QStringLiteral("terminal") &&
+                    !saved_view(second).contains("view"),
+                "saved with that agent; the unknown view is dropped on save");
+        require(workspace.setAgentView(first, QStringLiteral("terminal")) && changed.size() == 1,
+                "the same choice again changes nothing");
+    }
+    {
+        Workspace workspace(WorkspaceMode::live, options);
+        require(workspace.agentView(first) == QStringLiteral("terminal") &&
+                    workspace.agentView(second).isEmpty(),
+                "the next workspace reads the choice back");
+        require(workspace.setAgentView(first, QStringLiteral("thread")) &&
+                    saved_view(first).value("view") == QStringLiteral("thread"),
+                "turned back on, it is saved as a thread");
+        require(workspace.setAgentView(first, QString()) && !saved_view(first).contains("view"),
+                "forgotten, it follows visual.all and writes nothing");
+    }
+}
+
 // Harnesses without an observer get an output-timing estimate that
 // says so; reattaching does not count as activity.
 void outputEstimate() {
@@ -1915,7 +2178,7 @@ void agentsStartWithoutParentSessionMarkers() {
         auto* agent = workspace.focusedAgent();
         require(waitFor([agent] { return agent->inputReady(); }, 10000), "agent ready");
         require(workspace.closeAgent(agent->agentId()) &&
-                    waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+                    waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "marker fixture closes");
     }
 }
@@ -2074,7 +2337,7 @@ void joinedViewStaysInSync() {
     require(phone.waitForText(QStringLiteral("got:reattached mac"), 5000),
             "the phone receives input from the new desktop attachment");
     require(workspace.closeAgent(agent->agentId()) &&
-                waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+                waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "the joined fixture closes");
 }
 
@@ -2182,7 +2445,7 @@ void updaterLifecycle() {
                         .contains(normal_exit ? "exit 0" : "stopped after timeout"),
                     "timeout outcome is recorded");
             require(workspace->closeAgent(id) &&
-                        waitFor([&] { return workspace->agents().isEmpty(); }, 10000),
+                        waitFor([&] { return closedFully(*workspace); }, 10000),
                     "close updater fixture agent");
         }
 #if defined(Q_OS_UNIX)
@@ -2215,7 +2478,7 @@ void updaterOutputIsDrainedWithABoundedTail() {
     require(logged.contains("tail-marker") && logged.size() < 2048,
             "only the bounded updater tail reaches the log");
     require(workspace.closeAgent(agent->agentId()) &&
-                waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+                waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "close output fixture agent");
 }
 
@@ -2262,7 +2525,7 @@ void pinnedCliIsNotUpdated() {
             "only the unpinned CLI was updated");
     for (const auto& id : {pinned->agentId(), updated->agentId()})
         require(workspace.closeAgent(id), "close a pinned-update fixture agent");
-    require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+    require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "pinned-update fixture agents close");
 }
 
@@ -2332,7 +2595,7 @@ void explicitLaunchesUseUpdaterPolicy() {
                 "reattachment keeps the same process without updating");
         if (mode == lapis::session::wire::AttachMode::discover)
             require(workspace.closeAgent(agent->agentId()) &&
-                        waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+                        waitFor([&workspace] { return closedFully(workspace); }, 10000),
                     "explicit fixture closes after both reattachments");
     }
     options.mode = lapis::session::wire::AttachMode::create;
@@ -2346,7 +2609,7 @@ void explicitLaunchesUseUpdaterPolicy() {
                 !QFileInfo::exists(fixture.root.filePath("harness-updates.log")),
             "the explicit update opt-out is honored");
     require(workspace.closeAgent(agent->agentId()) &&
-                waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+                waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "update-disabled fixture closes");
 
     options.updateHarnesses = true;
@@ -2363,10 +2626,9 @@ void explicitLaunchesUseUpdaterPolicy() {
                 "constructor-supplied update pins do not create the update marker");
         require(!QFileInfo::exists(fixture.root.filePath(QStringLiteral("harness-updates.log"))),
                 "constructor-supplied update pins do not log a startup update");
-        require(
-            pinnedWorkspace.closeAgent(pinnedAgent->agentId()) &&
-                waitFor([&pinnedWorkspace] { return pinnedWorkspace.agents().isEmpty(); }, 10000),
-            "constructor-pinned fixture agent closes");
+        require(pinnedWorkspace.closeAgent(pinnedAgent->agentId()) &&
+                    waitFor([&pinnedWorkspace] { return closedFully(pinnedWorkspace); }, 10000),
+                "constructor-pinned fixture agent closes");
     }
 }
 
@@ -2613,7 +2875,7 @@ void staleDescriptorReattachesTheRunningService() {
         require(screenText(agent->snapshot()).contains(QStringLiteral("grok ready")),
                 "it is the same running agent, not a new one");
         require(workspace.closeAgent(id, true) &&
-                    waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+                    waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in agent closes");
     }
     qputenv("PATH", path);
@@ -2817,7 +3079,7 @@ exec sleep 600
         // The unreachable one is abandoned; the others end.
         for (const auto& closing : {older_id, booted_id, id, typo->agentId()})
             require(workspace.closeAgent(closing, true), "close the stand-in agents");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in agents close");
     }
     qputenv("PATH", path);
@@ -3012,7 +3274,7 @@ for n, line in enumerate(sys.stdin, 1):
                 "the remote relay runs the selected profile's notify program");
         for (const auto& closing : {older_id, claude->agentId(), codex->agentId()})
             require(workspace.closeAgent(closing, true), "close the stand-in agents");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in agents close");
     }
     qputenv("PATH", path);
@@ -3141,7 +3403,7 @@ for n, line in enumerate(sys.stdin, 1):
                         10000));
                     static_cast<void>(workspace.closeAgent(item->agentId()));
                 }
-            static_cast<void>(waitFor([&] { return workspace.agents().isEmpty(); }, 10000));
+            static_cast<void>(waitFor([&] { return closedFully(workspace); }, 10000));
             static_cast<void>(waitFor([&] { return !servicesListening(); }, 10000));
         });
         QHash<QString, int> pings;
@@ -3221,7 +3483,7 @@ for n, line in enumerate(sys.stdin, 1):
         require(waitFor([&] { return again->reachable(); }, 15000),
                 "the resumed agent's service is reachable");
         require(workspace.closeAgent(id), "close the stand-in agent");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in agent closes");
         require(waitFor([&] { return !servicesListening(); }, 10000), "its session service exits");
     }
@@ -3286,7 +3548,7 @@ void reloadStartsAgentsAgain() {
                 "reloading the window starts the rest again");
         for (const auto& closing : {one, two, far})
             require(workspace.closeAgent(closing, true), "close the stand-in agents");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in agents close");
     }
     qputenv("PATH", path);
@@ -3321,7 +3583,62 @@ void agentsStartAtTheStageSize() {
         require(waitFor([item] { return item->inputReady(); }, 10000),
                 "its terminate handshake is ready");
         require(workspace.closeAgent(item->agentId(), true), "close it");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000), "it closes");
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000), "it closes");
+    }
+    qputenv("PATH", path);
+}
+
+// When the stage's grid changes, the live agents off the stage are sized to it
+// in the background, one at a time, so switching to one never resizes and
+// redraws it then. The agent on the stage is the stage's own to size.
+void agentsOffTheStageFollowTheStageGrid() {
+    QTemporaryDir directory(QStringLiteral("/tmp/lapis-bgfit-XXXXXX"));
+    require(directory.isValid(), "background fit directory");
+    const QDir root(QFileInfo(directory.path()).canonicalFilePath());
+    const auto path = installStandInGrok(root);
+    WorkspaceOptions options;
+    options.storagePath = root.filePath(QStringLiteral("workspace.json"));
+    {
+        Workspace workspace(WorkspaceMode::live, options);
+        const lapis::session::TerminalSize first_grid{91, 27};
+        const lapis::session::TerminalSize stage_grid{120, 33};
+        workspace.setLaunchSize(QSize(first_grid.columns, first_grid.rows));
+        std::vector<lapis::desktop::Agent*> items;
+        for (const auto* name : {"one", "two", "three"}) {
+            require(workspace.createAgent(root.filePath(QStringLiteral("project")),
+                                          QString::fromLatin1(name), QStringLiteral("grok")),
+                    "an agent");
+            items.push_back(workspace.focusedAgent());
+        }
+        auto* staged = workspace.focusedAgent();
+        require(staged == items.back(), "the last agent is on the stage");
+        for (auto* item : items)
+            require(item != nullptr && waitFor([item] { return item->inputReady(); }, 10000) &&
+                        waitFor([item, first_grid] { return item->snapshot().size == first_grid; },
+                                5000),
+                    "each agent starts at the first grid");
+        QElapsedTimer fitting;
+        fitting.start();
+        workspace.setLaunchSize(QSize(stage_grid.columns, stage_grid.rows));
+        std::vector<qint64> fitted(2, -1);
+        require(waitFor(
+                    [&] {
+                        for (std::size_t index = 0; index < 2; ++index)
+                            if (fitted[index] < 0 && items[index]->snapshot().size == stage_grid)
+                                fitted[index] = fitting.elapsed();
+                        return fitted[0] >= 0 && fitted[1] >= 0;
+                    },
+                    10000),
+                "the agents off the stage are sized to the new grid");
+        // Staggered, not all at once (each lands after its service's resize
+        // hold, so only the order and the spacing are certain).
+        require(std::max(fitted[0], fitted[1]) - std::min(fitted[0], fitted[1]) >= 100,
+                "one agent at a time");
+        require(staged->snapshot().size == first_grid,
+                "the agent on the stage waits for the stage to size it");
+        for (auto* item : items)
+            require(workspace.closeAgent(item->agentId(), true), "close the agent");
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000), "they close");
     }
     qputenv("PATH", path);
 }
@@ -3371,7 +3688,7 @@ void restoredAgentsStartAtTheStageSize() {
         require(waitFor([item] { return item->inputReady(); }, 10000),
                 "its terminate handshake is ready");
         require(workspace.closeAgent(item->agentId(), true), "close it");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000), "it closes");
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000), "it closes");
     }
 }
 
@@ -3623,7 +3940,7 @@ exec sleep 600
         require(fixture.read("bin/updates") == "update\n", "both used one installer");
         for (const auto& id : {first_id, second_id})
             require(workspace.closeAgent(id, true), "close shared updater consumer");
-        require(waitFor([&] { return workspace.agents().isEmpty(); }, 10000), "consumers close");
+        require(waitFor([&] { return closedFully(workspace); }, 10000), "consumers close");
     }
 }
 
@@ -3742,7 +4059,7 @@ exit 64
                 "the local OMP overlay does not cross the ssh boundary");
         require(workspace.closeAgent(agent->agentId()), "close the local OMP stand-in");
         require(workspace.closeAgent(remote->agentId()), "close the remote OMP stand-in");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the OMP stand-ins close");
     }
     if (hadConfig)
@@ -3799,7 +4116,7 @@ void wheelReachesAFullScreenProgram() {
                     10000),
                 "two wheel-up events at the cell reached the program");
         require(workspace.closeAgent(agent->agentId()), "close the stand-in");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in closes");
     }
     qputenv("PATH", path);
@@ -3879,7 +4196,7 @@ void historyJumpsToTheStart() {
         require(waitFor([&] { return shows(QStringLiteral("all printed")); }, 5000),
                 "and live again");
         require(workspace.closeAgent(agent->agentId()), "close the stand-in");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in closes");
     }
     qputenv("PATH", path);
@@ -3940,7 +4257,7 @@ void unseenAgentsDecodeNothing() {
         require(decoded >= 1 && decoded <= 12, "a preview decodes at most every 250 ms");
         agent->removeViewer(250);
         require(workspace.closeAgent(agent->agentId()), "close the stand-in");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in closes");
     }
     qputenv("PATH", path);
@@ -4163,14 +4480,18 @@ void askedEffortReachesTheCli() {
     workspace.setSshConfigForTesting(config.fileName());
     const QString configured_model = QStringLiteral("custom model [v2]");
     lapis::desktop::AgentDefaults defaults;
-    defaults.models.insert(QStringLiteral("claude"), {configured_model});
+    defaults.models.insert(QStringLiteral("claude"), {configured_model, QStringLiteral("glm-5.4")});
     defaults.models.insert(QStringLiteral("codex"), {configured_model});
     workspace.setAgentDefaults(defaults);
+    const auto claude_choices = workspace.modelChoices(QStringLiteral("claude"));
+    require(claude_choices.size() == 2 && claude_choices[1].id == QStringLiteral("glm-5.4") &&
+                claude_choices[1].name == QStringLiteral("GLM 5.4"),
+            "configured glm-5.4 model displays as GLM 5.4");
     const auto close_owned = qScopeGuard([&] {
         for (const auto& value : workspace.agents())
             if (auto* item = value.value<lapis::desktop::Agent*>())
                 static_cast<void>(workspace.closeAgent(item->agentId()));
-        static_cast<void>(waitFor([&] { return workspace.agents().isEmpty(); }, 10000));
+        static_cast<void>(waitFor([&] { return closedFully(workspace); }, 10000));
     });
     lapis::desktop::WorkspaceControl control(workspace, false);
     require(!workspace.createAgent(project, QStringLiteral("invalid model"),
@@ -4243,7 +4564,7 @@ void resumingAConversationStartsItsCli() {
             for (const auto& value : workspace.agents())
                 if (auto* item = value.value<lapis::desktop::Agent*>())
                     static_cast<void>(workspace.closeAgent(item->agentId()));
-            static_cast<void>(waitFor([&] { return workspace.agents().isEmpty(); }, 10000));
+            static_cast<void>(waitFor([&] { return closedFully(workspace); }, 10000));
         });
         require(!workspace.resumeAgent(project, QStringLiteral("x"), QStringLiteral("grok"),
                                        QStringLiteral("-rf")),
@@ -4364,7 +4685,7 @@ void resumingAConversationStartsItsCli() {
                 "the agents take input");
         for (const auto& closing : {agent->agentId(), phone->agentId(), own->agentId()})
             require(workspace.closeAgent(closing), "close the stand-in agents");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in agents close");
         workspace.setHarnessArguments(
             {{QStringLiteral("grok"),
@@ -4408,7 +4729,7 @@ void resumingAConversationStartsItsCli() {
                     saved_arguments.at(index + 2) == QLatin1String("--"),
                 "managed resume index refers to the generated pair before the literal tail");
         require(workspace.closeAgent(literal->agentId()), "close the literal-argument fixture");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the literal-argument fixture closes");
     }
     qputenv("PATH", path);
@@ -4795,7 +5116,7 @@ void phoneStartsAnAgentInItsCategory() {
                 "over ssh, in that machine's folder");
         for (const auto& closing : {desk->agentId(), id, far->agentId(), mac_far->agentId()})
             require(workspace.closeAgent(closing), "close the stand-in agents");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in agents close");
     }
     qputenv("PATH", path);
@@ -5315,7 +5636,7 @@ void harnessesUpdateBeforeNewAgents() {
                 "the second agent is ready");
         for (const auto& id : {first->agentId(), second->agentId()})
             require(workspace.closeAgent(id), "close the stand-in agents");
-        require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+        require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "the stand-in agents close");
     }
     qputenv("PATH", path);
@@ -5358,7 +5679,7 @@ void phoneSizeYieldsToTheDesktop() {
     phone.leave();
     require(shows(desk), "the phone leaving hands the size back to the desktop");
     require(workspace.closeAgent(agent->agentId()) &&
-                waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+                waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "the size fixture closes");
 }
 
@@ -5385,11 +5706,12 @@ void closeOnHistoryPageEndsTheAgent() {
     require(!agent->inputReady() && agent->reachable(),
             "a history page hides input but the agent stays reachable");
     const QPointer<lapis::desktop::Agent> guarded(agent);
-    require(workspace.closeAgent(agent->agentId(), true) && !workspace.agents().isEmpty() &&
-                guarded && guarded->closing(),
+    const auto id = agent->agentId();
+    require(workspace.closeAgent(id, true) && workspace.agents().isEmpty() &&
+                workspace.closingAgentIds() == QStringList{id} && guarded && guarded->closing(),
             "closing from a history page ends the agent instead of abandoning it");
-    require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
-            "the tab closes once the process has exited");
+    require(waitFor([&workspace] { return workspace.closingAgentIds().isEmpty(); }, 10000),
+            "the close finishes once the process has exited");
 }
 
 // Restart must not replace a connection while its close request is in flight;
@@ -5669,7 +5991,7 @@ void agentsRestoreAfterServiceLoss() {
             "the restarted agent runs again");
     for (const auto& id : {resumed, fresh, foreign})
         require(workspace.closeAgent(id), "close a restored agent");
-    require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+    require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "restored agents close");
     // Command-Shift-T brings the last closed agent back as a new tab, in its
     // folder and category, running again.
@@ -5682,7 +6004,7 @@ void agentsRestoreAfterServiceLoss() {
             "the reopened agent keeps its name and folder");
     require(waitFor([back] { return back->inputReady(); }, 10000), "the reopened agent runs");
     require(workspace.closeAgent(back->agentId()), "close it again");
-    require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+    require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "the reopened agent closes");
 }
 
@@ -5838,7 +6160,7 @@ void reopenFailurePreservesTheRetryableManagedPlan() {
     require(waitFor([&workspace] { return workspace.agents().size() == 1; }, 10000),
             "the retried agent ends");
     require(workspace.closeAgent(retained_id), "close the retained fixture agent");
-    require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+    require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "reopen save-failure agents close");
 }
 
@@ -5914,7 +6236,7 @@ void savedArgumentCapKeepsRegistryLoadable() {
     require(savedAgent.value(QStringLiteral("arguments")).toArray() == arguments,
             "restart preserves the capped launch");
     require(workspace.closeAgent(id) &&
-                waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+                waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "the capped agent closes");
 }
 
@@ -6085,7 +6407,7 @@ void managedResumeFollowsRecovery() {
     }
     for (const auto& id : {managed, explicit_agent})
         require(workspace.closeAgent(id), "close a managed-resume agent");
-    require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+    require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "managed-resume agents close");
 }
 
@@ -6580,8 +6902,7 @@ void printedCheckpointsResumeButNeverOverrideTheObserver() {
             "printed output cannot overwrite an observer checkpoint");
     require(fixture.waitForArguments("--yolo\n--session\nverified-id\n"),
             "only the verified identity becomes a resume argument");
-    require(workspace.closeAgent(id) &&
-                waitFor([&] { return workspace.agents().isEmpty(); }, 10000),
+    require(workspace.closeAgent(id) && waitFor([&] { return closedFully(workspace); }, 10000),
             "checkpoint fixture closes");
 
     // A legacy Claude identity predates source provenance, and its old launch
@@ -6645,7 +6966,7 @@ void printedCheckpointsResumeButNeverOverrideTheObserver() {
                 10000),
             "the legacy Claude identity remains valid after the restart");
     require(legacy_workspace.closeAgent(legacy.id) &&
-                waitFor([&legacy_workspace] { return legacy_workspace.agents().isEmpty(); }, 10000),
+                waitFor([&legacy_workspace] { return closedFully(legacy_workspace); }, 10000),
             "the legacy Claude fixture closes");
 }
 
@@ -6665,15 +6986,273 @@ void closeEndsTheAgent(const char* script, int minimum_ms) {
     auto* agent = workspace.focusedAgent();
     require(agent != nullptr, "service-backed agent");
     require(waitFor([agent] { return agent->inputReady(); }, 10000), "agent session ready");
+    const auto id = agent->agentId();
+    const QPointer<lapis::desktop::Agent> guarded(agent);
     QElapsedTimer clock;
     clock.start();
-    require(workspace.closeAgent(agent->agentId()), "close request accepted");
-    require(agent->closing() && agent->statusLabel() == QStringLiteral("Ending agent"),
-            "the tab says the agent is ending");
-    require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
-            "the tab closes once the process has exited");
+    require(workspace.closeAgent(id), "close request accepted");
+    // Gone within the call, with no event-loop turn in between.
+    const auto call_us = clock.nsecsElapsed() / 1000;
+    require(workspace.agents().isEmpty() && workspace.focusedAgent() == nullptr &&
+                workspace.closingAgentIds() == QStringList{id} && guarded && guarded->closing(),
+            "the agent leaves every list before closeAgent returns");
+    std::cout << "close-to-gone: " << call_us << " us inside closeAgent, 0 event-loop turns\n";
+    require(waitFor([&workspace] { return workspace.closingAgentIds().isEmpty(); }, 10000),
+            "the process ends in the background");
     require(clock.elapsed() >= minimum_ms, "escalation waited for the hangup first");
     require(workspace.workspaceError().isEmpty(), "no error on a normal close");
+    require(waitFor([&guarded] { return guarded.isNull(); }, 2000), "the ended agent is deleted");
+}
+
+QStringList listedIds(const QVariantList& agents) {
+    QStringList ids;
+    for (const auto& value : agents)
+        ids.append(value.value<lapis::desktop::Agent*>()->agentId());
+    return ids;
+}
+QJsonObject registryRoot(const QString& path) {
+    return QJsonDocument::fromJson(readRegistry(path)).object();
+}
+QStringList registryIds(const QString& path, const char* list) {
+    QStringList ids;
+    for (const auto& value : registryRoot(path).value(QLatin1String(list)).toArray())
+        ids.append(value.toObject().value(QStringLiteral("id")).toString());
+    return ids;
+}
+
+// Closing is instant: the agent leaves the sidebar, strip, counts and focus
+// within closeAgent, the neighbour takes the stage as on final removal, and
+// the registry lists it under "closing" until its process ends. Several
+// closes in a row each go at once; the last agent of a category leaves it
+// empty; the agents left keep running.
+void closingIsInstant() {
+    QTemporaryDir directory(QStringLiteral("/tmp/lapis-close-XXXXXX"));
+    require(directory.isValid(), "close directory");
+    const QDir root(QFileInfo(directory.path()).canonicalFilePath());
+    const auto path = installStandInGrok(root);
+    WorkspaceOptions options;
+    options.storagePath = root.filePath(QStringLiteral("workspace.json"));
+    {
+        Workspace workspace(WorkspaceMode::live, options);
+        QStringList ids;
+        for (const auto* title : {"one", "two", "three", "four"}) {
+            require(workspace.createAgent(root.filePath(QStringLiteral("project")),
+                                          QString::fromLatin1(title), QStringLiteral("grok")),
+                    "a stand-in agent");
+            ids.append(workspace.focusedAgent()->agentId());
+        }
+        for (const auto& value : workspace.agents()) {
+            auto* item = value.value<lapis::desktop::Agent*>();
+            require(waitFor([item] { return item->inputReady(); }, 10000), "it attaches");
+        }
+        const auto category = workspace.activeCategoryId();
+        const auto count = [&workspace, &category] {
+            for (const auto& value : workspace.categories()) {
+                const auto group = value.toMap();
+                if (group.value(QStringLiteral("id")).toString() == category)
+                    return group.value(QStringLiteral("agentCount")).toInt();
+            }
+            return -1;
+        };
+        require(workspace.selectAgent(ids[1]), "show the second agent");
+        int focus_changes = 0;
+        QObject::connect(&workspace, &Workspace::focusChanged,
+                         [&focus_changes] { ++focus_changes; });
+        QElapsedTimer clock;
+        clock.start();
+        require(workspace.closeAgent(ids[1]), "close the shown agent");
+        const auto call_us = clock.nsecsElapsed() / 1000;
+        require(listedIds(workspace.agents()) == QStringList({ids[0], ids[2], ids[3]}) &&
+                    listedIds(workspace.categoryAgents()) ==
+                        QStringList({ids[0], ids[2], ids[3]}) &&
+                    count() == 3 && focusedId(workspace) == ids[2] && focus_changes > 0 &&
+                    workspace.agent(ids[1]) == nullptr,
+                "within the call it is off every list and its right neighbour is shown");
+        require(registryIds(options.storagePath, "agents") ==
+                        QStringList({ids[0], ids[2], ids[3]}) &&
+                    registryIds(options.storagePath, "closing") == QStringList{ids[1]},
+                "the registry already lists it as closing, not as an agent");
+        std::cout << "close-to-gone (4 agents, registry save included): " << call_us
+                  << " us inside closeAgent, 0 event-loop turns\n";
+        // Two more at once: the shown one and the last, whose left
+        // neighbour then takes the stage.
+        require(workspace.closeAgent(ids[2]) && workspace.closeAgent(ids[3]),
+                "close two more in a row");
+        require(listedIds(workspace.agents()) == QStringList{ids[0]} &&
+                    focusedId(workspace) == ids[0] && count() == 1 &&
+                    workspace.closingAgentIds().size() == 3,
+                "both leave at once while three closes are in flight");
+        require(workspace.closeAgent(ids[2]), "closing one already closing is accepted");
+        require(waitFor([&workspace] { return workspace.closingAgentIds().isEmpty(); }, 10000),
+                "all three end in the background");
+        require(registryIds(options.storagePath, "closing").isEmpty() &&
+                    !registryRoot(options.storagePath).contains(QStringLiteral("closing")),
+                "ended agents leave the registry");
+        auto* kept = workspace.agent(ids[0]);
+        require(kept != nullptr && kept->inputReady() && workspace.workspaceError().isEmpty(),
+                "the agent left keeps running, with no error");
+        require(workspace.closeAgent(ids[0]) && workspace.agents().isEmpty() &&
+                    workspace.focusedAgent() == nullptr && count() == 0,
+                "the category's last agent leaves it empty at once");
+        require(waitFor([&workspace] { return workspace.closingAgentIds().isEmpty(); }, 10000),
+                "the last one ends");
+    }
+    qputenv("PATH", path);
+}
+
+// A close that does not finish brings the agent back to its place, still
+// running, with an error: an agent that ignores the hangup and SIGTERM
+// outlasts a short deadline here (the product's is 10 s; the service's
+// SIGKILL comes at 3 s).
+void failedCloseReturnsTheAgent() {
+    QTemporaryDir directory(QStringLiteral("/tmp/lapis-close-XXXXXX"));
+    require(directory.isValid(), "close directory");
+    const QDir root(QFileInfo(directory.path()).canonicalFilePath());
+    const auto path = installStandInGrok(root);
+    {
+        QFile script(root.filePath(QStringLiteral("bin/grok")));
+        require(script.open(QIODevice::WriteOnly | QIODevice::Truncate), "rewrite the stand-in");
+        script.write("#!/bin/sh\ntrap '' HUP TERM\necho \"grok ready\"\nexec sleep 600\n");
+    }
+    WorkspaceOptions options;
+    options.storagePath = root.filePath(QStringLiteral("workspace.json"));
+    {
+        Workspace workspace(WorkspaceMode::live, options);
+        workspace.setCloseDeadlineForTesting(std::chrono::milliseconds(300));
+        QStringList ids;
+        for (const auto* title : {"left", "stubborn", "right"}) {
+            require(workspace.createAgent(root.filePath(QStringLiteral("project")),
+                                          QString::fromLatin1(title), QStringLiteral("grok")),
+                    "a stand-in agent");
+            ids.append(workspace.focusedAgent()->agentId());
+        }
+        for (const auto& value : workspace.agents()) {
+            auto* item = value.value<lapis::desktop::Agent*>();
+            require(waitFor([item] { return item->inputReady(); }, 10000), "it attaches");
+        }
+        require(workspace.selectAgent(ids[1]), "show the stubborn agent");
+        auto* stubborn = workspace.agent(ids[1]);
+        require(waitFor(
+                    [stubborn] {
+                        return screenText(stubborn->snapshot()).contains(QStringLiteral("ready"));
+                    },
+                    10000),
+                "the stubborn agent ignores the hangup before it is closed");
+        const bool could_reopen = workspace.canReopenAgent();
+        require(workspace.closeAgent(ids[1]) && focusedId(workspace) == ids[2] &&
+                    workspace.agent(ids[1]) == nullptr,
+                "it leaves at once");
+        require(waitFor([&workspace, &ids] { return workspace.agent(ids[1]) != nullptr; }, 3000),
+                "past the deadline it comes back");
+        auto* back = workspace.agent(ids[1]);
+        require(listedIds(workspace.agents()) == ids && !back->closing() && back->live() &&
+                    workspace.closingAgentIds().isEmpty() && focusedId(workspace) == ids[2],
+                "in its old place, without taking the stage");
+        require(workspace.workspaceError().contains(QStringLiteral("did not end within")),
+                "with an error saying so");
+        require(registryIds(options.storagePath, "agents") == ids &&
+                    registryIds(options.storagePath, "closing").isEmpty(),
+                "the registry lists it as an agent again");
+        require(workspace.canReopenAgent() == could_reopen, "its reopen entry is taken back");
+        // The service's SIGKILL ends it after all; it then closes at once.
+        require(
+            waitFor([back] { return back->connectionState() == QStringLiteral("ended"); }, 10000),
+            "the process ends later");
+        require(workspace.closeAgent(ids[1]) && workspace.agent(ids[1]) == nullptr &&
+                    workspace.closingAgentIds().isEmpty(),
+                "an ended agent is discarded at once");
+        workspace.setCloseDeadlineForTesting(std::chrono::milliseconds(10000));
+        for (const auto& id : {ids[0], ids[2]})
+            require(workspace.closeAgent(id), "close the others");
+        require(waitFor([&workspace] { return workspace.closingAgentIds().isEmpty(); }, 10000),
+                "the others end");
+    }
+    qputenv("PATH", path);
+}
+
+// A window that quits (or restarts) mid-close leaves the agent under
+// "closing": once its service is gone, the next window neither shows nor
+// restarts it; a service still running is reattached out of sight and asked
+// again. The other agents are untouched.
+void relaunchMidCloseFinishesTheClose() {
+    QTemporaryDir directory(QStringLiteral("/tmp/lapis-close-XXXXXX"));
+    require(directory.isValid(), "close directory");
+    const QDir root(QFileInfo(directory.path()).canonicalFilePath());
+    const auto path = installStandInGrok(root);
+    WorkspaceOptions options;
+    options.storagePath = root.filePath(QStringLiteral("workspace.json"));
+    options.restoreAgents = true;
+    QString kept;
+    QString closed;
+    QString interrupted;
+    {
+        Workspace workspace(WorkspaceMode::live, options);
+        for (auto* id : {&kept, &closed, &interrupted}) {
+            require(workspace.createAgent(root.filePath(QStringLiteral("project")),
+                                          QStringLiteral("agent"), QStringLiteral("grok")),
+                    "a stand-in agent");
+            *id = workspace.focusedAgent()->agentId();
+        }
+        for (const auto& value : workspace.agents()) {
+            auto* item = value.value<lapis::desktop::Agent*>();
+            require(waitFor([item] { return item->inputReady(); }, 10000), "it attaches");
+        }
+        // The window goes away within the same turn as the close.
+        require(workspace.closeAgent(closed), "close one");
+    }
+    const auto answers = [&root](const QString& id) {
+        QLocalSocket probe;
+        probe.connectToServer(root.filePath(id + QStringLiteral(".sock")));
+        const bool connected = probe.waitForConnected(250);
+        probe.abort();
+        return connected;
+    };
+    require(registryIds(options.storagePath, "closing") == QStringList{closed},
+            "the quit window left it under closing");
+    // Its service got the request before the window went: it ends.
+    require(waitFor([&] { return !answers(closed); }, 10000),
+            "the closed agent's service ends without its window");
+    require(answers(interrupted) && answers(kept), "the other services still run");
+    // The interrupted one: a window that died before asking its service.
+    {
+        auto document = registryRoot(options.storagePath);
+        QJsonArray agents;
+        QJsonArray closing = document.value(QStringLiteral("closing")).toArray();
+        for (const auto& value : document.value(QStringLiteral("agents")).toArray())
+            (value.toObject().value(QStringLiteral("id")).toString() == interrupted ? closing
+                                                                                    : agents)
+                .append(value);
+        document.insert(QStringLiteral("agents"), agents);
+        document.insert(QStringLiteral("closing"), closing);
+        writeRegistry(options.storagePath, document);
+    }
+    {
+        Workspace workspace(WorkspaceMode::live, options);
+        require(listedIds(workspace.agents()) == QStringList{kept},
+                "neither closing agent is shown after the relaunch");
+        require(workspace.closingAgentIds() == QStringList{interrupted},
+                "the ended one is dropped, the running one is finished out of sight");
+        require(waitFor([&workspace] { return workspace.closingAgentIds().isEmpty(); }, 10000),
+                "the running one is asked again and ends");
+        // A service reports `ended` before it drains and exits.
+        require(waitFor([&] { return !answers(interrupted); }, 10000),
+                "the interrupted agent's service exits");
+        static_cast<void>(waitFor([] { return false; }, 1000));
+        require(!answers(closed), "the ended agent was not started again");
+        require(!answers(interrupted), "the interrupted agent was not started again");
+        require(registryIds(options.storagePath, "agents") == QStringList{kept} &&
+                    registryIds(options.storagePath, "closing").isEmpty(),
+                "the registry keeps only the agent left");
+        auto* item = workspace.agent(kept);
+        require(item != nullptr && waitFor([item] { return item->inputReady(); }, 10000) &&
+                    screenText(item->snapshot()).contains(QStringLiteral("grok ready")),
+                "the other agent is the same one, still running");
+        require(workspace.workspaceError().isEmpty(), "no error");
+        require(workspace.closeAgent(kept) &&
+                    waitFor([&workspace] { return workspace.closingAgentIds().isEmpty(); }, 10000),
+                "close the last stand-in");
+    }
+    qputenv("PATH", path);
 }
 
 class ScopedHome {
@@ -6823,7 +7402,22 @@ class FakeServices {
   public:
     explicit FakeServices(const QString& root) : root_(root) {
         writeExecutable(root_.filePath(QStringLiteral("cli.sh")),
-                        "#!/bin/sh\nwhile :; do exec 3<\"$(cat \"$1\")\"; sleep 0.1; done\n");
+                        "#!/bin/sh\n"
+                        "# Holds each path named in $1, one per line; reopens on a change.\n"
+                        "last=\n"
+                        "while :; do\n"
+                        "  cur=$(cat \"$1\")\n"
+                        "  if [ \"$cur\" != \"$last\" ]; then\n"
+                        "    exec 3<&- 4<&- 5<&- 6<&-; i=3\n"
+                        "    while IFS= read -r p; do\n"
+                        "      eval \"exec $i<\\\"\\$p\\\"\"; i=$((i+1))\n"
+                        "    done <<END\n"
+                        "$cur\n"
+                        "END\n"
+                        "    last=$cur\n"
+                        "  fi\n"
+                        "  sleep 0.1\n"
+                        "done\n");
         writeExecutable(root_.filePath(QStringLiteral("service.sh")),
                         "#!/bin/sh\n\"$(dirname \"$0\")/cli.sh\" \"$1\"\n");
     }
@@ -6856,6 +7450,10 @@ class FakeServices {
         require(file.open(QIODevice::WriteOnly) && file.write(QFile::encodeName(path)) > 0 &&
                     file.commit(),
                 "name the file the stand-in CLI holds");
+    }
+    // Up to four files at once, as agy holds its lock and databases.
+    void holdAll(const QString& id, const QStringList& paths) {
+        hold(id, paths.join(QLatin1Char('\n')));
     }
     void stop(const QString& id) {
         const auto process = processes_.take(id);
@@ -7025,8 +7623,264 @@ void agyAgentsKeepTheirOwnConversations() {
             "a restore resumes each agent's pinned conversation");
     for (const auto& id : {first, second})
         require(workspace.closeAgent(id, true), "close a restored agent");
-    require(waitFor([&workspace] { return workspace.agents().isEmpty(); }, 10000),
+    require(waitFor([&workspace] { return closedFully(workspace); }, 10000),
             "restored agents close");
+}
+
+void agyOpenedDatabaseNeverStealsHeldPin() {
+    using lapis::desktop::conversation_owner::Agent;
+    using lapis::desktop::conversation_owner::pins;
+    QTemporaryDir directory(QStringLiteral("/tmp/lapis-pin-steal-XXXXXX"));
+    require(directory.isValid(), "pin steal directory");
+    const QDir root(QFileInfo(directory.path()).canonicalFilePath());
+    const ScopedHome home{root.filePath(QStringLiteral("home")).toUtf8()};
+    const ScopedCodexHome codex_home{root.filePath(QStringLiteral("codex")).toUtf8()};
+    const auto work = root.filePath(QStringLiteral("work"));
+    require(QDir().mkpath(work), "work folder");
+    const QDir agy(root.filePath(QStringLiteral("home/.gemini/antigravity-cli")));
+    require(QDir().mkpath(agy.filePath(QStringLiteral("presence"))), "agy presence folder");
+    require(QDir().mkpath(agy.filePath(QStringLiteral("conversations"))),
+            "agy conversations folder");
+
+    FakeServices services(root.path());
+    const auto first = uuid();
+    const auto second = uuid();
+    const auto endpoint = [&root](const QString& id) {
+        return root.filePath(id + QStringLiteral(".sock"));
+    };
+    for (const auto& id : {first, second}) {
+        QFile made(endpoint(id));
+        require(made.open(QIODevice::WriteOnly), "make an endpoint");
+        services.start(id, endpoint(id));
+    }
+    const auto conv = uuid();
+    const auto lock = agy.filePath(QStringLiteral("presence/%1.lock").arg(conv));
+    {
+        QFile f(lock);
+        require(f.open(QIODevice::WriteOnly), "make presence lock");
+    }
+    const auto db = agy.filePath(QStringLiteral("conversations/%1.db").arg(conv));
+    {
+        QFile f(db);
+        require(f.open(QIODevice::WriteOnly), "make conversation db");
+    }
+    services.hold(first, lock);
+    services.hold(second, db);
+    require(waitFor(
+                [&] {
+                    return lapis::desktop::conversation_owner::held_conversation(
+                               QStringLiteral("agy"), endpoint(first), {}) == conv &&
+                           lapis::desktop::conversation_owner::held_conversation(
+                               QStringLiteral("agy"), endpoint(second), conv) == conv &&
+                           lapis::desktop::conversation_owner::held_conversation(
+                               QStringLiteral("agy"), endpoint(second), {})
+                               .isEmpty();
+                },
+                5000),
+            "both processes see their open file");
+
+    // Unlocked .db handle on second cannot steal conv from first.
+    const auto assigned = pins({
+        {first, QStringLiteral("agy"), work, endpoint(first), conv, false},
+        {second, QStringLiteral("agy"), work, endpoint(second), {}, false},
+    });
+    require(!assigned.contains(second), "unlocked db handle never steals held conversation");
+
+    // A stale duplicate pin on an idle agent is cleared when another agent holds the lock.
+    services.stop(second);
+    QFile::remove(endpoint(second));
+    QFile::remove(endpoint(second) + QStringLiteral(".lock"));
+    const auto cleared = pins({
+        {first, QStringLiteral("agy"), work, endpoint(first), conv, false},
+        {second, QStringLiteral("agy"), work, endpoint(second), conv, false},
+    });
+    require(cleared.value(second).isEmpty() && cleared.contains(second),
+            "duplicate pin on idle agent is cleared when lock is held elsewhere");
+
+    services.stop(first);
+}
+
+// A restored agy agent (Command-Shift-T, or a restore at login) resumes its
+// conversation with `--conversation <id>` and has no pin yet. Its agy holds
+// no presence lock until its next turn, but opens other conversations'
+// databases while it lists and summarizes them. Those never move the agent
+// off the conversation it resumed (which showed it the newest conversation
+// anywhere: an empty one, or another agent's, so two tabs showed one
+// conversation), and an agent with no pin is not given one by them while
+// several are open.
+void agyResumedAgentKeepsItsConversation() {
+    using lapis::desktop::conversation_owner::held_conversation;
+    using lapis::desktop::conversation_owner::pins;
+    QTemporaryDir directory(QStringLiteral("/tmp/lapis-resumed-XXXXXX"));
+    require(directory.isValid(), "resumed directory");
+    const QDir root(QFileInfo(directory.path()).canonicalFilePath());
+    const ScopedHome home{root.filePath(QStringLiteral("home")).toUtf8()};
+    const ScopedCodexHome codex_home{root.filePath(QStringLiteral("codex")).toUtf8()};
+    const auto work = root.filePath(QStringLiteral("work"));
+    require(QDir().mkpath(work), "agent folder");
+    const QDir agy(root.filePath(QStringLiteral("home/.gemini/antigravity-cli")));
+    require(QDir().mkpath(agy.filePath(QStringLiteral("presence"))), "agy presence folder");
+    require(QDir().mkpath(agy.filePath(QStringLiteral("conversations"))),
+            "agy conversations folder");
+    const auto now = QDateTime::currentDateTimeUtc();
+    const auto transcript = [&agy](const QString& conversation) {
+        return agy.filePath(QStringLiteral("brain/%1/.system_generated/logs/transcript_full.jsonl")
+                                .arg(conversation));
+    };
+    const auto touch = [](const QString& path) {
+        QFile made(path);
+        require(made.open(QIODevice::WriteOnly), "make an agy file");
+        return path;
+    };
+    // A conversation agy began `seconds` from now, with its database.
+    const auto begin = [&](int seconds) {
+        const auto conversation = uuid();
+        writeLines(transcript(conversation),
+                   {R"({"step_index":0,"type":"USER_INPUT","created_at":")" +
+                    now.addSecs(seconds).toString(Qt::ISODate).toUtf8() +
+                    R"(","content":"made up"})"});
+        touch(agy.filePath(QStringLiteral("conversations/%1.db").arg(conversation)));
+        return conversation;
+    };
+    const auto db = [&agy](const QString& conversation) {
+        return agy.filePath(QStringLiteral("conversations/%1.db").arg(conversation));
+    };
+    const auto lock = [&](const QString& conversation) {
+        return touch(agy.filePath(QStringLiteral("presence/%1.lock").arg(conversation)));
+    };
+    writeExecutable(root.filePath(QStringLiteral("agy")), "#!/bin/sh\nexit 0\n");
+
+    // Two resumed conversations, then newer ones agy lists.
+    const auto resumed = begin(-3600);
+    const auto other_resumed = begin(-1800);
+    const auto newer = begin(-60);
+    const auto newest = begin(-30);
+
+    FakeServices services(root.path());
+    const auto restored = uuid();
+    const auto other = uuid();
+    const auto fresh = uuid();
+    const auto endpoint = [&root](const QString& id) {
+        return root.filePath(id + QStringLiteral(".sock"));
+    };
+    QJsonArray agents;
+    // What reopenAgent and a full restore record: the resume pair lapis
+    // added, and no pin.
+    const auto add = [&](const QString& id, const QString& conversation) {
+        touch(endpoint(id));
+        services.start(id, endpoint(id));
+        auto record = agentRecord(work, id, "general");
+        record.insert(QStringLiteral("endpoint"), endpoint(id));
+        record.insert(QStringLiteral("program"), root.filePath(QStringLiteral("agy")));
+        record.insert(QStringLiteral("harness"), QStringLiteral("agy"));
+        if (!conversation.isEmpty()) {
+            record.insert(QStringLiteral("arguments"),
+                          QJsonArray{QStringLiteral("--conversation"), conversation});
+            record.insert(QStringLiteral("managedResume"),
+                          QJsonObject{{QStringLiteral("index"), 0},
+                                      {QStringLiteral("identity"), conversation}});
+        }
+        agents.append(record);
+    };
+    add(restored, resumed);
+    add(other, other_resumed);
+    add(fresh, {});
+    WorkspaceOptions options;
+    options.storagePath = root.filePath(QStringLiteral("workspace.json"));
+    writeRegistry(options.storagePath,
+                  {{"version", 2},
+                   {"activeCategory", "general"},
+                   {"categories", QJsonArray{QJsonObject{{"id", "general"}, {"name", "General"}}}},
+                   {"agents", agents}});
+    // Each agy is listing: newer conversations' databases open, no lock.
+    for (const auto& id : {restored, other, fresh})
+        services.holdAll(id, {db(newer), db(newest)});
+    // An open database confirms a pin it matches (and shows the files open).
+    require(waitFor(
+                [&] {
+                    return std::all_of(agents.begin(), agents.end(), [&](const QJsonValue& agent) {
+                        const auto id = agent.toObject().value(QStringLiteral("id")).toString();
+                        return held_conversation(QStringLiteral("agy"), endpoint(id), newer) ==
+                               newer;
+                    });
+                },
+                5000),
+            "every agy has the listed databases open");
+    require(
+        held_conversation(QStringLiteral("agy"), endpoint(restored), resumed).isEmpty() &&
+            held_conversation(QStringLiteral("agy"), endpoint(other), other_resumed).isEmpty() &&
+            held_conversation(QStringLiteral("agy"), endpoint(fresh), {}).isEmpty(),
+        "open databases without a lock name no other conversation");
+    require(pins({{restored, QStringLiteral("agy"), work, endpoint(restored), resumed, false},
+                  {other, QStringLiteral("agy"), work, endpoint(other), other_resumed, false},
+                  {fresh, QStringLiteral("agy"), work, endpoint(fresh), {}, false}})
+                .isEmpty(),
+            "listed databases move no pin and place none");
+    const auto pinned = [&options](const QString& id) {
+        for (const auto& value : QJsonDocument::fromJson(readRegistry(options.storagePath))
+                                     .object()
+                                     .value(QStringLiteral("agents"))
+                                     .toArray())
+            if (value.toObject().value(QStringLiteral("id")).toString() == id)
+                return value.toObject().value(QStringLiteral("conversation")).toString();
+        return QString();
+    };
+    Workspace workspace(WorkspaceMode::live, options);
+    require(workspace.workspaceError().isEmpty(), "resumed agy agents load");
+    for (int poll = 0; poll < 3; ++poll) { // the view asks every two seconds
+        require(workspace.conversationFile(restored) == transcript(resumed),
+                "a restored agent shows the conversation it resumed");
+        require(workspace.conversationFile(other) == transcript(other_resumed),
+                "a second restored agent shows its own");
+        require(workspace.conversationFile(fresh).isEmpty(),
+                "an agent with no conversation shows none of the listed ones");
+    }
+    require(workspace.agentConversation(restored) == resumed &&
+                workspace.agentConversation(other) == other_resumed,
+            "each restored agent's conversation is the one it resumed");
+    require(pinned(restored) != newest && pinned(other) != newest && pinned(fresh).isEmpty(),
+            "no listed conversation is pinned to any agent");
+
+    // Its database alone, or with the lock its next turn takes: still it.
+    services.holdAll(restored, {db(resumed)});
+    services.holdAll(other, {lock(other_resumed), db(other_resumed), db(newest)});
+    require(waitFor(
+                [&] {
+                    return held_conversation(QStringLiteral("agy"), endpoint(restored), resumed) ==
+                               resumed &&
+                           held_conversation(QStringLiteral("agy"), endpoint(other), {}) ==
+                               other_resumed;
+                },
+                5000),
+            "each agy now holds its resumed conversation");
+    require(workspace.conversationFile(restored) == transcript(resumed) &&
+                workspace.conversationFile(other) == transcript(other_resumed),
+            "the resumed conversations stay shown");
+
+    // An unlocked database alone never names a conversation for a fresh agent;
+    // agy holds its presence lock once a conversation actually starts.
+    services.holdAll(fresh, {db(newer)});
+    require(
+        waitFor(
+            [&] { return held_conversation(QStringLiteral("agy"), endpoint(fresh), {}).isEmpty(); },
+            5000) &&
+            workspace.conversationFile(fresh).isEmpty(),
+        "an unlocked database never pins a fresh agent");
+    services.holdAll(fresh, {lock(newer), db(newer)});
+    require(waitFor([&] { return workspace.conversationFile(fresh) == transcript(newer); }, 5000),
+            "a fresh agent takes its conversation once it holds the lock");
+
+    // /clear in the restored agent: agy locks its new conversation.
+    const auto cleared = begin(0);
+    services.holdAll(restored, {lock(cleared), db(cleared)});
+    require(
+        waitFor([&] { return workspace.conversationFile(restored) == transcript(cleared); }, 5000),
+        "a restored agent follows its own /clear");
+    require(workspace.conversationFile(other) == transcript(other_resumed) &&
+                workspace.conversationFile(fresh) == transcript(newer),
+            "the others keep theirs");
+    for (const auto& id : {restored, other, fresh})
+        services.stop(id);
 }
 
 // Two Codex agents in one folder before either's first turn ends: a thread
@@ -7309,14 +8163,17 @@ int main(int argc, char** argv) {
                          QString::fromLocal8Bit(argv[2]) == QStringLiteral("chimes") ||
                          QString::fromLocal8Bit(argv[2]) == QStringLiteral("attention") ||
                          QString::fromLocal8Bit(argv[2]) == QStringLiteral("sidebar") ||
+                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("agent-links") ||
+                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("agent-view") ||
                          QString::fromLocal8Bit(argv[2]) == QStringLiteral("stage-size") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("visual-files")),
+                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("visual-files") ||
+                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("closing")),
                     "Usage: lapis_workspace_tests [--case "
                     "adapter-status|remote-options|remote-hooks|local-codex|retired-plans|reload|"
                     "updater|"
                     "updates-off|startup-defaults|launch-policy|omp-overlay|chimes|attention|"
-                    "sidebar|"
-                    "stage-size|visual-files]");
+                    "sidebar|agent-links|agent-view|"
+                    "stage-size|visual-files|closing]");
             const auto selected = QString::fromLocal8Bit(argv[2]);
             if (selected == QStringLiteral("adapter-status")) {
                 claudeAgentsUseServiceAdapter();
@@ -7336,6 +8193,7 @@ int main(int argc, char** argv) {
                 // Windowless: a stand-in CLI under a real session service.
                 agentsStartAtTheStageSize();
                 restoredAgentsStartAtTheStageSize();
+                agentsOffTheStageFollowTheStageGrid();
             } else if (selected == QStringLiteral("launch-policy")) {
                 modelessAgentsGetTheDefaultMode();
                 resumingAConversationStartsItsCli();
@@ -7351,6 +8209,8 @@ int main(int argc, char** argv) {
             } else if (selected == QStringLiteral("visual-files")) {
                 visualConversationFiles();
                 agyAgentsKeepTheirOwnConversations();
+                agyOpenedDatabaseNeverStealsHeldPin();
+                agyResumedAgentKeepsItsConversation();
                 codexAgentsNeverTakeEachOthersThread();
                 claudeTranscriptsAreFoundAndKept();
                 visualThreadsAreReadAhead();
@@ -7368,10 +8228,21 @@ int main(int argc, char** argv) {
                 attentionMarksFollowLooking();
                 tabSkipsTurnsAlreadySeen();
                 attentionMarksSurviveARestart();
+                sidebarDotFollowsConfirmedTurns();
                 attentionReplayMarksEachTurnOnce();
+            } else if (selected == QStringLiteral("closing")) {
+                closeEndsTheAgent("exec sleep 600", 0);
+                closeOnHistoryPageEndsTheAgent();
+                closingIsInstant();
+                failedCloseReturnsTheAgent();
+                relaunchMidCloseFinishesTheClose();
             } else if (selected == QStringLiteral("sidebar")) {
                 nextAgentWalksTheSidebar();
                 categoryColorsPersist();
+            } else if (selected == QStringLiteral("agent-links")) {
+                agentLinksNameOpenAgents();
+            } else if (selected == QStringLiteral("agent-view")) {
+                agentViewChoicesPersist();
             } else {
                 reloadStartsAgentsAgain();
                 reloadFailuresRemainRetryable();
@@ -7391,6 +8262,8 @@ int main(int argc, char** argv) {
         restoreAgentIdentity();
         visualConversationFiles();
         agyAgentsKeepTheirOwnConversations();
+        agyOpenedDatabaseNeverStealsHeldPin();
+        agyResumedAgentKeepsItsConversation();
         codexAgentsNeverTakeEachOthersThread();
         claudeTranscriptsAreFoundAndKept();
         visualThreadsAreReadAhead();
@@ -7400,10 +8273,13 @@ int main(int argc, char** argv) {
         failedWritesPreserveState();
         malformedAgentRegistry();
         unknownRegistryVersionsAreRejected();
+        agentLinksNameOpenAgents();
+        agentViewChoicesPersist();
         unseenFollowsTurnsAndSelection();
         attentionMarksFollowLooking();
         tabSkipsTurnsAlreadySeen();
         attentionMarksSurviveARestart();
+        sidebarDotFollowsConfirmedTurns();
         attentionReplayMarksEachTurnOnce();
         tabGoesToTheReadyThenTheOldest();
         tabAttributionFollowsTheNextHandMove();
@@ -7442,6 +8318,9 @@ int main(int argc, char** argv) {
         // An agent that ignores SIGHUP is ended by the SIGTERM escalation.
         closeEndsTheAgent("trap '' HUP; exec sleep 600", 1200);
         closeOnHistoryPageEndsTheAgent();
+        closingIsInstant();
+        failedCloseReturnsTheAgent();
+        relaunchMidCloseFinishesTheClose();
         joinedViewStaysInSync();
         explicitLaunchesUseUpdaterPolicy();
         harnessesUpdateBeforeNewAgents();
@@ -7454,6 +8333,7 @@ int main(int argc, char** argv) {
         reloadStartsAgentsAgain();
         agentsStartAtTheStageSize();
         restoredAgentsStartAtTheStageSize();
+        agentsOffTheStageFollowTheStageGrid();
         reloadFailuresRemainRetryable();
         batchReloadRetainsEarlierFailures();
         startupUpdatesShareOneInstaller();

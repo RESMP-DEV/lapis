@@ -42,13 +42,40 @@ FocusScope {
     // pressReturn() sends the agent one Return, as the key would: the
     // second try for a prompt its input box still holds.
     property var pressReturn: null
+    // typeText(text) pastes into the agent's input box with no Return;
+    // sendKeys(bytes) sends a control chord (never Control-C or -D, which
+    // quit a CLI); typedScreen() is screen() without faint text, so a
+    // placeholder in the input box does not read as text it holds.
+    property var typeText: null
+    property var sendKeys: null
+    property var typedScreen: null
     // lapis's predicted next prompt (Tab), shown in the empty bar.
     property string suggestion: ""
+    property string suggestionKey: ""   // the offer the suggestion belongs to
+    property string suggestionAuthor: "" // who wrote it ("Fable 5.2 · high"); empty when unknown
     property bool suggestionConfident: false
+    // The agent the bar types into (its lapis id). The view is one for every
+    // agent, so what Tab filled, and the check on a sent prompt, belong to
+    // the agent they were for and end when another shows.
+    property string agent: ""
+    onAgentChanged: {
+        filledText = ""
+        filledKey = ""
+        sendCheck.stop()
+        checkingText = ""
+        checkingDraft = null
+        retried = false
+    }
     property bool working: false        // a turn is running: Send becomes Stop
     property bool waiting: false        // a request waits in the terminal
     property string waitingReason: ""
     property bool canSend: true
+    // The agent's CLI has saved nothing yet: the thread is empty and shows
+    // which CLI it is and where it works.
+    property bool blank: false
+    // Its CLI has not drawn its input box yet (starting, or a screen of its
+    // own): what is typed stays in the bar, never sent to it.
+    property bool starting: false
     // What Command-click on a file path opens it with (an editors() id).
     property string editor: "auto"
     // The agent's terminal rows as text (screenLines()), null where there
@@ -58,19 +85,24 @@ FocusScope {
     property var screen: null
     // A link clicked in the thread goes here first; true means it was handled.
     property var openLink: null
-    // Height kept above the composer for the host's own strip (accessory).
-    property real composerInset: 0
-    readonly property alias accessory: accessorySlot
     // The terminal's rows above its input box, read a few times a second
     // while a command or turn runs, to see when the screen goes quiet.
     property var liveRows: []
-    // The running turn's work shows in the live work box, fed by the
+    // The running turn's work shows as step rows under its live header, fed by the
     // transcript's own records as they land; the model knows it is running
     // from here.
     Binding {
         target: root.model
         property: "live"
         value: root.working
+        when: root.model !== null
+    }
+    // A request waiting in the terminal keeps the last turn whole, even one
+    // another agent's message started (which otherwise folds to a row).
+    Binding {
+        target: root.model
+        property: "requestWaiting"
+        value: root.waiting
         when: root.model !== null
     }
     readonly property var liveSteps: model ? model.liveSteps : null
@@ -107,6 +139,13 @@ FocusScope {
     // The bar sent a slash command to a CLI whose dialogs the view cannot
     // see; the window shows that agent's terminal.
     signal terminalNeeded()
+    // The bar's Thread switch (ViewKnob), right of the model and effort
+    // pickers: shown where the window keeps a per-agent view choice, and
+    // threadOff asks it to show this agent's terminal instead.
+    property bool viewKnob: false
+    signal threadOff()
+    // Instant state changes for the switch's dot (the system setting).
+    property bool reducedMotion: false
     Timer {
         interval: 150
         repeat: true
@@ -131,22 +170,61 @@ FocusScope {
         function onRowsInserted() { root.pendingCommand = "" }
         function onModelReset() { root.pendingCommand = "" }
     }
-    onWorkingChanged: if (working) { pendingCommand = ""; sentAt = 0 }
+    // The rows the transcript last appended, and when: a reply recorded
+    // while the view follows the end is revealed as it lands (Entry.fresh).
+    // A reset (another conversation, its history read) reveals nothing; a
+    // click that folds or opens work stops following, so it reveals nothing
+    // either. Only the records, never the terminal's screen.
+    property int insertedFirst: -1
+    property int insertedLast: -1
+    property double insertedAt: 0
+    property double resetAt: 0
+    readonly property int revealDuration: 300
+    Connections {
+        target: root.model
+        function onRowsInserted(parent, first, last) {
+            root.insertedFirst = first
+            root.insertedLast = last
+            root.insertedAt = Date.now()
+        }
+        function onModelReset() {
+            root.insertedFirst = -1
+            root.insertedLast = -1
+            root.resetAt = Date.now()
+        }
+    }
+    function revealsRow(index, kind, inWork) {
+        const now = Date.now()
+        return kind === "reply" && !inWork && root.following && root.visible && !root.reducedMotion
+               && index >= root.insertedFirst && index <= root.insertedLast
+               && now - root.insertedAt < 250 && now - root.resetAt > root.revealDuration
+    }
+    onWorkingChanged: if (working) {
+        pendingCommand = ""
+        sentAt = 0
+        if (model)
+            model.refreshQueueMode() // agy's setting, for this turn's sends
+    }
     // The turn a sent prompt started has ended in the file.
     onTurnEndedChanged: if (turnEnded) sentAt = 0
     // The prompt last sent, checked once it should have been taken: an
     // input box still holding it gets one more Return (only then, so a
-    // Return never lands in anything else); still there, its bubble says
-    // so. The note goes quietly once the box no longer holds it.
+    // Return never lands in anything else). Still there, it comes back to
+    // the bar (the box cleared, so the next send does not join it) with a
+    // note; when the box cannot be cleared, its bubble and the bar say it
+    // was not sent. The bubble's note goes once the box no longer holds it.
     property string checkingText: ""
     property bool retried: false
     property string unsentText: ""
+    // What the bar held for the prompt being checked: {text, attachments}.
+    property var checkingDraft: null
     function checkSent() {
         const holds = root.checkingText.length > 0 && root.screen && root.model && !root.waiting
                       && !root.model.dialogShowing(root.screen())
                       && root.model.composerHolds(root.screen(), root.checkingText)
         if (!holds) {
             root.checkingText = ""
+            root.checkingDraft = null
             return
         }
         if (!root.retried && root.pressReturn) {
@@ -155,10 +233,51 @@ FocusScope {
             sendCheck.restart()
             return
         }
-        root.unsentText = root.checkingText
+        const text = root.checkingText
+        const draft = root.checkingDraft
+        root.unsentText = text
         root.checkingText = ""
+        root.checkingDraft = null
         root.sentAt = 0
         unsentCheck.restart()
+        if (draft && root.sendKeys)
+            takeBackUnsent(text, draft, root.agent, 0)
+        else
+            say(qsTr("Not sent: %1 did not take it · it is in its input box, press Return in the terminal")
+                .arg(root.cliName()))
+    }
+    // Clears the agent's input box of a prompt it did not take (Control-U,
+    // never Control-C or -D) and, once the box reads clear, puts the prompt
+    // back in the bar ahead of anything typed since.
+    function takeBackUnsent(text, draft, agent, tries) {
+        const unsent = qsTr("Not sent: %1 did not take it · it is in its input box, press Return in the terminal")
+                       .arg(root.cliName())
+        if (root.agent !== agent || !root.screen || !root.model)
+            return
+        const lines = Math.max(text.split("\n").length,
+                               root.model.composerText(root.screen()).split("\n").length)
+        if (!root.sendKeys("\u0015".repeat(Math.max(1, Math.min(16, 2 * lines - 1))))) {
+            say(unsent)
+            return
+        }
+        after(400, () => root.agent === agent && root.screen && root.model
+                         && !root.model.composerHolds(root.screen(), text), () => {
+            const typed = input.text
+            input.text = typed.trim().length > 0 ? draft.text + "\n\n" + typed : draft.text
+            input.cursorPosition = input.text.length
+            root.attachments = draft.attachments.concat(
+                        root.attachments.filter(p => draft.attachments.indexOf(p) < 0))
+            root.model.forgetSent(text)
+            root.unsentText = ""
+            say(qsTr("Not sent: %1 did not take it · it is back in the bar").arg(root.cliName()))
+        }, () => {
+            if (root.agent !== agent)
+                return // another agent shows; its bubble keeps the note
+            if (tries + 1 < 3)
+                takeBackUnsent(text, draft, agent, tries + 1)
+            else
+                say(unsent)
+        })
     }
     property int sendCheckMs: 1500 // shorter in the scripted checks
     Timer { id: sendCheck; interval: root.sendCheckMs; onTriggered: root.checkSent() }
@@ -181,7 +300,215 @@ FocusScope {
             if (root.unsentText.length > 0
                     && root.model.pendingPrompts.indexOf(root.unsentText.replace(/\s+/g, " ").trim()) < 0)
                 root.unsentText = ""
+            // A prompt sent now that the CLI recorded (or gave back) goes.
+            const left = {}
+            for (const key in root.urged)
+                if (root.model.pendingPrompts.indexOf(key) >= 0)
+                    left[key] = root.urged[key]
+            root.urged = left
         }
+    }
+
+    // Mid-turn sending, per CLI (verified by hand against Claude Code
+    // 2.1.322, Codex 0.157.1 and agy 1.5.7): Return queues (Claude Code),
+    // steers (Codex) or queues as agy's `queuedMessages` says; "send now"
+    // makes the model take it soonest without discarding work where the CLI
+    // allows. Claude Code: the message, then Control-X Control-S. agy in its
+    // Queue mode: the message with no Return, then Alt-M (Escape m); with no
+    // text, Alt-M sends what it has queued. Codex has no such key: its send
+    // now is "Interrupt and send", Escape once the steer shows waiting.
+    readonly property string cli: model ? model.format : ""
+    readonly property string queueMode: model ? model.queueMode : "queue"
+    readonly property bool midTurn: working && !turnEnded
+    readonly property bool sendsNow: midTurn && (cli === "claude" || cli === "codex"
+                                                 || (cli === "antigravity" && queueMode === "turn-end"))
+    readonly property string sendNowLabel: cli === "codex" ? qsTr("Interrupt and send") : qsTr("Send now")
+    // Prompts sent mid-turn waiting for the CLI (not those sent to an idle
+    // one, nor those already going as a new turn after an interrupt).
+    readonly property bool messageWaiting: model !== null
+                                           && model.pendingEntries.some(p => p.queued && urged[p.key] !== "interrupt")
+    // What Stop (and Escape) does to a waiting message.
+    readonly property string stopLabel: !messageWaiting ? qsTr("Stop")
+                                      : cli === "antigravity" ? qsTr("Stop · queued text returns to the box")
+                                      : qsTr("Interrupt and send")
+    // Waiting prompts sent on at once, by key: "now" (the CLI's send-now
+    // key) or "interrupt" (sent as a new turn after Escape).
+    property var urged: ({})
+    function markUrged(keys, how) {
+        const next = Object.assign({}, urged)
+        keys.forEach(k => next[k] = how)
+        urged = next
+    }
+    function keyOf(text) { return text.replace(/\s+/g, " ").trim() }
+    // The quiet line under a waiting prompt, as its CLI will treat it.
+    function queuedLabel() {
+        return queueMode === "steer" ? qsTr("Steering · read after the current step")
+             : queueMode === "turn-end" ? qsTr("Queued · sent when this turn ends")
+             : queueMode === "immediate" ? qsTr("Sent · read at the next step")
+             : qsTr("Queued · read at the next step")
+    }
+    function pendingLabel(key) {
+        const how = urged[key]
+        return how === "interrupt" ? qsTr("Interrupting · sent as a new turn")
+             : how === "now" ? (cli === "antigravity" ? qsTr("Sending now · read at the next step")
+                                                      : qsTr("Sending now · read in a moment"))
+             : queuedLabel()
+    }
+    // A note in the bar's toolbar; `quiet` for one that reports rather
+    // than warns.
+    property bool noticeQuiet: false
+    function say(text, quiet) {
+        notice = text
+        noticeQuiet = quiet === true
+        noticeTimer.restart()
+    }
+
+    // Steps to take once a condition holds on the agent's screen, or after
+    // a delay: each {due, until, then, otherwise}, checked every 50 ms.
+    property var followUps: []
+    function after(ms, until, then, otherwise) {
+        followUps = followUps.concat([{ due: Date.now() + ms, until: until, then: then,
+                                        otherwise: otherwise || null }])
+    }
+    function runFollowUps() {
+        const now = Date.now()
+        const keep = [], ready = []
+        for (const f of followUps) {
+            if (f.until && f.until())
+                ready.push(f.then)
+            else if (now >= f.due)
+                ready.push(f.until ? f.otherwise : f.then)
+            else
+                keep.push(f)
+        }
+        followUps = keep
+        ready.forEach(fn => { if (fn) fn() })
+    }
+    Timer { interval: 50; repeat: true; running: root.followUps.length > 0; onTriggered: root.runFollowUps() }
+
+    // What the agent's input box holds (Codex and agy, whose boxes keep or
+    // get back text: a draft left there, queued messages Escape returned),
+    // or "". Read from the screen's rows, so a heuristic.
+    function heldText() {
+        if (!model || (cli !== "codex" && cli !== "antigravity") || (!typedScreen && !screen))
+            return ""
+        return model.composerText(typedScreen ? typedScreen() : screen())
+    }
+    // Held text that could not be cleared is not pulled again.
+    property string heldIgnored: ""
+    // Puts what the agent's input box held into the bar, ahead of anything
+    // typed, retires the bubbles it holds, and clears the box with
+    // Control-U (never Control-C or -D) until it reads empty.
+    function pullBack(held) {
+        const typed = input.text
+        input.text = typed.trim().length > 0 ? held + "\n\n" + typed : held
+        input.cursorPosition = input.text.length
+        if (model)
+            model.forgetSent(held)
+        clearAgentBox(held, 0)
+    }
+    // Control-U clears the cursor's line, and on an empty line joins it to
+    // the one above: a draft of n lines takes 2n - 1 presses in Codex 0.157.1,
+    // agy 1.5.7 and Claude Code 2.1.322 (a wrapped line is one), and extra
+    // presses on an empty box do nothing. So each try sends what the text
+    // left needs, at most 16 bytes (TerminalSurface::max_chord_bytes).
+    function clearAgentBox(held, tries) {
+        const left = tries === 0 ? held : heldText()
+        const presses = Math.max(1, Math.min(16, 2 * left.split("\n").length - 1))
+        if (!sendKeys || !sendKeys("\u0015".repeat(presses))) {
+            heldIgnored = held
+            return
+        }
+        after(400, () => heldText().length === 0, null, () => {
+            if (tries + 1 < 4) {
+                clearAgentBox(held, tries + 1)
+            } else {
+                heldIgnored = held
+                say(qsTr("The agent's input box still holds text; clear it in the terminal"))
+            }
+        })
+    }
+    // Before sending: text in the agent's box the view did not put there
+    // would join the message, so it comes into the bar instead. Returns
+    // whether it did (and nothing was sent).
+    function tookLeftover() {
+        const held = heldText()
+        if (held.length === 0 || held === heldIgnored)
+            return false
+        const rows = screen ? screen() : []
+        for (const mine of [checkingText, unsentText])
+            if (mine.length > 0 && model.composerHolds(rows, mine))
+                return false
+        pullBack(held)
+        say(qsTr("The agent's input box held this; it is in the bar now"), true)
+        return true
+    }
+
+    // Stop (the button, or Escape with nothing typed): Escape for the agent.
+    // Claude Code and Codex then send a waiting message as a new turn; agy
+    // puts its queued messages back in its box, which come into the bar.
+    function stop() {
+        if (!interrupt || !interrupt())
+            return false
+        if (messageWaiting && cli !== "antigravity")
+            markUrged(model.pendingEntries.filter(p => p.queued).map(p => p.key), "interrupt")
+        if (cli === "codex" || cli === "antigravity")
+            after(2500, () => heldText().length > 0, () => {
+                pullBack(heldText())
+                say(qsTr("Back in the bar from the agent's input box"), true)
+            }, null)
+        return true
+    }
+    // Command-Return: the message sent now (sendMessage(true)); with
+    // nothing typed, the messages already waiting.
+    function sendNow() {
+        if (message().trim().length === 0)
+            sendQueuedNow()
+        else
+            sendMessage(true)
+    }
+    function sendQueuedNow() {
+        if (!sendsNow || !messageWaiting || !model)
+            return
+        const keys = model.pendingEntries.filter(p => p.queued).map(p => p.key)
+        if (cli === "codex") {
+            stop()
+            return
+        }
+        if (cli === "antigravity" && tookLeftover())
+            return // Alt-M would send that text instead
+        const chord = cli === "claude" ? "\u0018\u0013" : "\u001bm"
+        if (sendKeys && sendKeys(chord))
+            markUrged(keys, "now")
+        else
+            say(qsTr("Not sent now: the agent is not ready for input"))
+    }
+    // After a message sent mid-turn with send now: the CLI's key for it.
+    function urge(text) {
+        const key = keyOf(text)
+        if (cli === "codex") {
+            markUrged([key], "interrupt")
+            after(4000, () => model && screen && model.steerWaiting(screen())
+                              && !model.composerHolds(screen(), text),
+                  () => { if (!interrupt || !interrupt()) markUrged([key], "") },
+                  () => {
+                      markUrged([key], "")
+                      say(qsTr("Codex has not shown the message waiting; it stays a steer"))
+                  })
+            return
+        }
+        markUrged([key], "now")
+        const chord = cli === "claude" ? "\u0018\u0013" : "\u001bm"
+        // A moment after the paste, so the CLI has the text before the key;
+        // longer for a message with an @ mention, whose Return the terminal
+        // sends on its own a moment after the paste
+        // (TerminalSurface::composer_return_ms).
+        after(/(^|\s)@\S/.test(text) ? 900 : 300, null, () => {
+            if (!sendKeys || !sendKeys(chord)) {
+                markUrged([key], "")
+                say(qsTr("Not sent now: the agent is not ready for input"))
+            }
+        })
     }
     // Subagents and background tasks still running (model.running), and
     // whether they keep the agent's work going after its turn ended.
@@ -210,6 +537,9 @@ FocusScope {
     property string folder: ""
     property string harness: ""
     property bool slashCommands: false
+    // The empty thread's line in place of Starting/Ready, when the host has
+    // a better one (a remote agent's conversation still loading).
+    property string blankStatus: ""
 
     // Slash commands: typing "/" and a few letters lists the three best
     // matches above the bar. The list is read once per CLI and agent folder.
@@ -341,29 +671,181 @@ FocusScope {
     }
     readonly property alias composer: input
     // The same controls for every CLI: the models its agent can switch to
-    // ({id, name}), its effort levels, and what it reported last (from the
-    // model). The window turns a choice into that CLI's own command.
+    // (workspace.pickerModels: {id, name, resolved, levels: [{effort, id}]}),
+    // the fallback effort levels for a model its CLI lists none for, and
+    // what it shows now (the model's shownModel and shownEffort). The window
+    // turns a choice into that CLI's own command: `id` the model id to send
+    // (a family's level id), `family` and `effort` what to show at once.
     property var models: []
     property var efforts: []
-    signal modelChosen(string id)
+    signal modelChosen(string id, string family, string effort, string label)
     signal effortChosen(string level)
+    // The model menu opened: the window asks the CLIs for their lists again.
+    signal pickerOpened()
+    // The picker entry for a model as the agent or the person named it: by
+    // id, name, the API model an alias stands for, or a family's level id;
+    // else the entry whose id it holds ("opus" in "claude-opus-5-5").
+    function levelsOf(entry) { return entry && entry.levels ? entry.levels : [] }
+    function names(entry, id) {
+        return entry.id === id || entry.name === id || (entry.resolved && entry.resolved === id)
+               || levelsOf(entry).some(l => l.id === id)
+    }
+    function modelEntry(id) {
+        if (!id)
+            return null
+        return models.find(m => m.id !== "default" && names(m, id))
+               || models.find(m => names(m, id))
+               || models.find(m => m.id !== "default" && id.indexOf(m.id) >= 0) || null
+    }
+    readonly property var currentEntry: modelEntry(root.model ? root.model.shownModel : "")
+    // The current model's own levels; the fallback only for a model its CLI
+    // lists none for (no list yet, or a model the list does not have).
+    readonly property var currentEfforts: levelsOf(currentEntry).length > 0
+                                          ? levelsOf(currentEntry).map(l => l.effort)
+                                          : currentEntry && listsLevels ? [] : efforts
+    // Whether the CLI's list gives levels at all: then a model it lists with
+    // none (agy's orchestrator) offers none, rather than the fallback.
+    readonly property bool listsLevels: models.some(m => levelsOf(m).length > 0)
+    function chooseModel(id) {
+        const entry = models.find(m => m.id === id)
+        if (!entry)
+            return
+        const levels = levelsOf(entry).filter(l => l.id && l.id.length > 0)
+        if (levels.length === 0) {
+            modelChosen(entry.id, entry.id, "", entry.name)
+            return
+        }
+        // A family: the level shown now if it has it, else medium, else its first.
+        const shown = root.model ? root.model.shownEffort : ""
+        const level = levels.find(l => l.effort === shown) || levels.find(l => l.effort === "medium") || levels[0]
+        modelChosen(level.id, entry.id, level.effort, entry.name)
+    }
     // Files to send with the next message, as local paths.
     property var attachments: []
     function attach(path) {
         if (path.length === 0 || attachments.indexOf(path) >= 0)
             return
+        if (root.upload && !root.startUpload(path))
+            return
         attachments = attachments.concat([path])
     }
-    function detach(path) { attachments = attachments.filter(p => p !== path) }
-    // Short model names, as the apps show them: "Opus 5.5", "Fable 5.1".
+    function detach(path) {
+        attachments = attachments.filter(p => p !== path)
+        root.forgetUpload(path)
+    }
+
+    // An agent on another machine: each attachment is copied there first
+    // (Workspace.uploadAttachment) and its entry in `attachments` then
+    // becomes the copy's path there, so message() never names a path on this
+    // Mac. Until every copy is there the message stays in the bar.
+    // `upload(path)` returns {token} or {error}; the host calls
+    // uploadProgress and uploadFinished as the copy goes.
+    property var upload: null
+    property string uploadMachine: ""
+    property var uploads: ({}) // shown path -> {token, local, progress, error}
+    function startUpload(path) {
+        const started = root.upload(path)
+        if (!started || !started.token) {
+            root.say(qsTr("Not attached: %1").arg(started && started.error ? started.error : path))
+            return false
+        }
+        const next = Object.assign({}, uploads)
+        next[path] = { token: started.token, local: path, progress: 0, error: "",
+                       agent: root.agent, machine: root.uploadMachine }
+        uploads = next
+        return true
+    }
+    function forgetUpload(path) {
+        if (!(path in uploads))
+            return
+        const next = Object.assign({}, uploads)
+        delete next[path]
+        uploads = next
+    }
+    function uploadEntry(token) {
+        for (const shown in uploads)
+            if (uploads[shown].token === token)
+                return shown
+        return ""
+    }
+    function uploadProgress(token, fraction) {
+        const shown = uploadEntry(token)
+        if (shown.length === 0)
+            return
+        const next = Object.assign({}, uploads)
+        next[shown] = Object.assign({}, next[shown], { progress: fraction })
+        uploads = next
+    }
+    function uploadFinished(token, remote, error) {
+        const shown = uploadEntry(token)
+        if (shown.length === 0)
+            return
+        const next = Object.assign({}, uploads)
+        if (error.length > 0) {
+            next[shown] = Object.assign({}, next[shown], { error: error })
+            uploads = next
+            root.say(qsTr("Not attached: %1 · remove it or attach it again").arg(error))
+            return
+        }
+        const entry = next[shown]
+        delete next[shown]
+        next[remote] = Object.assign({}, entry, { token: "", progress: 1 })
+        uploads = next
+        attachments = attachments.map(p => p === shown ? remote : p)
+    }
+    // False, with the reason said, while a copy is on its way or failed, or
+    // when an attachment was made for another agent: the bar is shared, and
+    // a file here must never reach a remote agent (nor a copy there another).
+    function attachmentsSendable() {
+        for (const shown of attachments) {
+            const entry = uploads[shown]
+            const name = (entry ? entry.local : shown).split("/").pop()
+            if (root.upload && (!entry || entry.agent !== root.agent)) {
+                root.say(qsTr("Not sent: %1 is not on %2 · remove it and attach it again")
+                         .arg(name).arg(root.uploadMachine))
+                return false
+            }
+            if (!root.upload && entry) {
+                root.say(qsTr("Not sent: %1 was copied for an agent on %2 · remove it")
+                         .arg(name).arg(entry.machine))
+                return false
+            }
+            if (entry && entry.error.length > 0) {
+                root.say(qsTr("Not sent: %1 is not on %2 · remove it or attach it again")
+                         .arg(entry.local.split("/").pop()).arg(root.uploadMachine))
+                return false
+            }
+            if (entry && entry.token.length > 0) {
+                root.say(qsTr("Not sent yet: copying %1 to %2 · the message stays here")
+                         .arg(entry.local.split("/").pop()).arg(root.uploadMachine), true)
+                return false
+            }
+        }
+        return true
+    }
+    // Short model names, as the apps show them: "Opus 5.5", "Fable 5.2 (1M)".
+    // A CLI lists a model named at launch under its raw id
+    // ("claude-fable-5-2[1m]"); that reads as its short name too. A model
+    // the picker does not know shows as its CLI reported it.
+    function tidyModel(id) {
+        const glm = /^glm-(\d+(?:\.\d+)?)(.*)$/i.exec(id || "")
+        if (glm)
+            return "GLM " + glm[1] + glm[2]
+        const m = /^(?:claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?|(opus|sonnet|haiku|fable)(?=\[|$))/.exec(id || "")
+        if (!m)
+            return ""
+        const family = m[1] || m[4]
+        return family.charAt(0).toUpperCase() + family.slice(1) + (m[2] ? " " + m[2] : "")
+               + (m[3] ? "." + m[3] : "") + (/\[1m\]$/i.test(id) ? " (1M)" : "")
+    }
+    function entryLabel(entry) {
+        return tidyModel(entry.name || entry.id) || entry.name || entry.id
+    }
     function modelLabel(id) {
-        for (let i = 0; i < models.length; ++i)
-            if (models[i].id === id && models[i].name)
-                return models[i].name
-        const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id || "")
-        if (m)
-            return m[1].charAt(0).toUpperCase() + m[1].slice(1) + " " + m[2] + (m[3] ? "." + m[3] : "")
-        return id || qsTr("Model")
+        const entry = modelEntry(id)
+        if (entry && entry.name && entry.id !== "default" && (names(entry, id)))
+            return entryLabel(entry)
+        return tidyModel(id) || id || qsTr("Model")
     }
     // An effort level as the Codex app names it: "xhigh" is "Extra High".
     function effortLabel(level) {
@@ -378,12 +860,26 @@ FocusScope {
              : s < 86400 ? Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
              : Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h"
     }
+    // Who sent another agent's message: its title, or the machine it ran
+    // on; with its short id and category for the line over the message.
+    function peerName(peer) {
+        return !peer ? "" : peer.title ? peer.title
+             : peer.host ? qsTr("an agent on %1").arg(peer.host) : qsTr("a peer agent")
+    }
+    function peerCard(peer) {
+        return [peerName(peer), peer ? peer.id : "", peer ? peer.category : ""]
+            .filter(s => s && s.length > 0).join(" · ")
+    }
+    // A time of day ("9:21 pm") for a row, or empty for 0.
+    function clockLabel(ms) {
+        return ms > 0 ? Qt.formatTime(new Date(ms), "h:mm ap") : ""
+    }
     // The quiet line under a prompt: queued, or read mid-turn (steered).
     function promptMark(entry) {
         if (!entry)
             return ""
         if (entry.queued)
-            return qsTr("Queued · the agent reads it at its next step")
+            return pendingLabel(keyOf(entry.body))
         if (!entry.steered)
             return ""
         return entry.waited < 0 ? qsTr("Steered")
@@ -417,10 +913,10 @@ FocusScope {
                                            codeSize: codeSize - 1, codeColor: codeColor,
                                            linkColor: accentColor, inlineCodeColor: inlineCodeColor,
                                            inlineCodeTextColor: mutedTextColor,
-                                           borderColor: borderColor, quoteColor: mutedTextColor })
+                                           borderColor: borderColor })
     // Subagents and background tasks (a step's `task`): what follows the
     // step's target on its line, " · "-joined: its type and model (in the
-    // running strip), how long it ran or has run, its steps or how it ended.
+    // running tasks' rows), how long it ran or has run, its steps or how it ended.
     function taskParts(task, withKind) {
         if (!task)
             return []
@@ -506,11 +1002,14 @@ FocusScope {
              : n >= 1000 ? Math.round(n / 1000) + "k" : String(n)
     }
 
-    // Escape asks to go back to the terminal.
+    // Escape asks to go back to the terminal (escape() decides: with
+    // nothing typed while the agent works, it stops the turn instead).
     signal dismissed()
-    // Tab put the suggestion in the bar, and a second Tab sent it unchanged.
-    signal suggestionFilled()
-    signal suggestionSent()
+    // The guess shows in the empty bar (an impression); Tab put it in the
+    // bar; a second Tab sent it unchanged. `offerKey` is the offer Tab took.
+    signal suggestionShown()
+    signal suggestionFilled(string offerKey)
+    signal suggestionSent(string offerKey)
     // Start a new agent from just before a prompt, with it in the input.
     signal editRequested(string record, string text)
 
@@ -601,7 +1100,15 @@ FocusScope {
     readonly property var proseStyle: ({ sans: sansFamily, mono: monoFamily, size: fontSize, codeSize: codeSize,
                                          codeColor: codeColor, linkColor: accentColor,
                                          inlineCodeColor: inlineCodeColor, inlineCodeTextColor: inlineCodeTextColor,
-                                         borderColor: borderColor, quoteColor: mutedTextColor })
+                                         borderColor: borderColor, headerColor: tableHeaderColor })
+    // A quote's bar: between the quiet border and the muted text, opaque,
+    // so it marks the quote without competing with its words.
+    readonly property color quoteBarColor: Qt.tint(borderColor,
+                                                   Qt.rgba(mutedTextColor.r, mutedTextColor.g, mutedTextColor.b, 0.45))
+    // A table's header: the body's text a step toward the muted tone, so
+    // its weight, not a second color, sets it apart.
+    readonly property color tableHeaderColor: Qt.tint(textColor,
+                                                      Qt.rgba(mutedTextColor.r, mutedTextColor.g, mutedTextColor.b, 0.5))
     // Code inside a sentence stays quiet, as it is read often: a faint step
     // from the page toward the raised surface (never the darker code well)
     // and text one step dimmer than the body's.
@@ -630,7 +1137,15 @@ FocusScope {
     function tint(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
     function copy(text) { if (model) model.copy(text) }
 
-    Keys.onEscapePressed: dismissed()
+    // Escape in the thread: with nothing typed or attached while the agent
+    // works, Stop (as the button); otherwise back to the terminal.
+    function escapePressed() {
+        if (input.text.length === 0 && attachments.length === 0 && sendButton.stops)
+            stop()
+        else
+            dismissed()
+    }
+    Keys.onEscapePressed: escapePressed()
 
     Rectangle {
         anchors.fill: parent
@@ -657,19 +1172,49 @@ FocusScope {
         function onPathChanged() {
             sendCheck.stop()
             root.checkingText = ""
+            root.checkingDraft = null
             root.retried = false
             root.placeView()
         }
         function onReloaded() { root.placeView() }
     }
+    // Following the end keeps the reply to the person's last prompt in view:
+    // when only other agents' folded exchanges (peer rows) come after it
+    // and they would push its end above the view, its end sits at the
+    // view's bottom instead (anchored), the peer rows a short scroll below.
+    // A turn of the person's own follows the end as always. Scrolling while
+    // anchored, or the ↓ button, goes to the real end until the person's
+    // next turn or another thread.
+    property bool landOnPerson: true
+    property bool anchored: false
+    function followEnd() {
+        list.positionViewAtEnd()
+        anchored = false
+        if (!model)
+            return
+        const at = model.personAnchor()
+        if (at < 0) {
+            landOnPerson = true // the person's turn is the newest again
+            return
+        }
+        // A prompt the bar sent waits at the end until the CLI records it.
+        if (!landOnPerson || model.pendingEntries.length > 0 || sentAt > 0)
+            return
+        const item = list.itemAtIndex(at)
+        if (item && item.y + item.height > list.contentY + 1)
+            return
+        list.positionViewAtIndex(at, ListView.End)
+        anchored = true
+    }
     function placeView() {
         const view = model.view()
         following = view.following
+        landOnPerson = true
         // Placed while it has no height, then given its height back: the
         // rows the screen shows are made, and none it does not.
         const place = () => {
             if (following) {
-                list.positionViewAtEnd()
+                root.followEnd()
             } else {
                 list.positionViewAtIndex(view.row, ListView.Beginning)
                 list.contentY += view.offset
@@ -680,7 +1225,7 @@ FocusScope {
         place()
         listCache.restart()
         if (following)
-            Qt.callLater(list.positionViewAtEnd) // once rows have their heights
+            Qt.callLater(root.followEnd) // once rows have their heights
     }
     Timer { id: listCache; interval: 250; onTriggered: list.cacheBuffer = 2000 }
 
@@ -698,12 +1243,35 @@ FocusScope {
         cacheBuffer: 2000
         header: Item { height: 24 }
         footer: liveFooter
-        onCountChanged: if (root.following) Qt.callLater(positionViewAtEnd)
-        onContentHeightChanged: if (root.following) Qt.callLater(positionViewAtEnd)
+        onCountChanged: if (root.following) Qt.callLater(root.followEnd)
+        onContentHeightChanged: if (root.following) Qt.callLater(root.followEnd)
+        // Always drawn while the thread is taller than the view, so there is
+        // something to see and grab; it brightens under the pointer.
         ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
+            id: threadBar
+            objectName: "visualScrollBar"
+            policy: list.contentHeight > list.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            width: 14
+            padding: 3
+            minimumSize: 0.06
             // Following would pull the view back to the end mid-drag.
-            onPressedChanged: root.following = !pressed && list.atYEnd
+            onPressedChanged: {
+                if (pressed && root.anchored)
+                    root.landOnPerson = false
+                root.anchored = false
+                root.following = !pressed && list.atYEnd
+            }
+            contentItem: Rectangle {
+                objectName: "visualScrollThumb"
+                implicitWidth: 8
+                radius: width / 2
+                color: root.textColor
+                opacity: threadBar.pressed ? 0.6 : threadBar.hovered ? 0.45 : 0.22
+            }
+            background: Rectangle {
+                color: root.textColor
+                opacity: threadBar.hovered || threadBar.pressed ? 0.06 : 0
+            }
         }
 
         // One delegate per kind, so a row scrolled out is reused by the next
@@ -720,6 +1288,7 @@ FocusScope {
             DelegateChoice { roleValue: "divider"; delegate: Entry { block: dividerBlock } }
             DelegateChoice { roleValue: "work"; delegate: Entry { block: workBlock } }
             DelegateChoice { roleValue: "live"; delegate: Entry { block: liveBlock } }
+            DelegateChoice { roleValue: "peer"; delegate: Entry { block: peerBlock } }
             DelegateChoice { delegate: Entry { block: otherBlock } }
         }
     }
@@ -751,37 +1320,46 @@ FocusScope {
         required property int waited
         required property int item
         required property var task
+        required property bool opened
+        required property var peer
         property Component block
 
+        // A turn's steps sit one under another, each line carrying its own
+        // breathing room; its interim words and notes keep a gap.
+        readonly property bool stepRow: inWork && (kind === "tool" || kind === "thinking")
         readonly property int gapAbove: index === 0 ? 0
+                                      : stepRow ? 0
                                       : afterStep ? 2
-                                      : inWork ? Math.round(root.fontSize * 0.4)
-                                      : kind === "prompt" ? (steered ? root.fontSize : root.fontSize * 2)
+                                      : inWork ? Math.round(root.fontSize * 0.5)
+                                      // Another agent's exchanges stack close.
+                                      : kind === "peer" ? Math.round(root.fontSize * 0.6)
+                                      : kind === "prompt" ? (steered || peer ? root.fontSize : root.fontSize * 2)
                                       : kind === "work" || kind === "live" ? Math.round(root.fontSize * 0.9)
                                       : kind === "turn" ? 10 : root.fontSize
-        // Opened work sits indented under its "Worked for" row, on a rule.
-        readonly property int indent: inWork ? Math.round(root.fontSize * 0.9) : 0
         readonly property int column: Math.min(root.columnWidth, row.width - 56)
         width: ListView.view ? ListView.view.width : 0
         height: loader.height + gapAbove
-        // A row the list let go of (index -1), or a live box with no running
-        // turn behind it, never draws: Qt can leave a released row where it
-        // was, over the rows that took its place.
+        // A row the list let go of (index -1), or a live header with no
+        // running turn behind it, never draws: Qt can leave a released row
+        // where it was, over the rows that took its place.
         visible: index >= 0 && (kind !== "live" || root.liveShown)
-        // A reused row starts closed, whatever the last item opened.
-        ListView.onReused: if (loader.item && loader.item.open !== undefined) loader.item.open = false
-        Rectangle {
-            visible: row.inWork
-            x: (row.width - row.column) / 2 + 3
-            width: 1
-            height: row.height
-            color: root.borderColor
+        // A reply the transcript just appended (root.revealsRow): its block
+        // reveals it once. Made or reused for a row, it asks again; pooled,
+        // it is no longer fresh.
+        property bool fresh: false
+        Component.onCompleted: fresh = root.revealsRow(index, kind, inWork)
+        ListView.onPooled: fresh = false
+        // A reused command row starts closed, whatever the last item opened.
+        ListView.onReused: {
+            if (loader.item && loader.item.open !== undefined)
+                loader.item.open = false
+            fresh = root.revealsRow(index, kind, inWork)
         }
         Loader {
             id: loader
             y: row.gapAbove
-            width: row.column - row.indent
-            x: (row.width - row.column) / 2 + row.indent
+            width: row.column
+            x: (row.width - row.column) / 2
             sourceComponent: row.block
             property var entry: row
         }
@@ -790,17 +1368,57 @@ FocusScope {
     WheelHandler {
         target: null
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: function(event) {
-            const step = event.pixelDelta.y !== 0 ? event.pixelDelta.y
-                                                  : event.angleDelta.y / 120 * root.fontSize * 4
-            const top = list.originY
-            const bottom = Math.max(top, list.originY + list.contentHeight - list.height)
-            list.contentY = Math.max(top, Math.min(bottom, list.contentY - step))
-            root.following = list.contentY >= bottom - 2
+        onWheel: function(event) { root.scrollThread(event) }
+    }
+    // Scrolls the thread by a wheel or trackpad event's vertical part (a
+    // table scrolling sideways passes its events on here).
+    function scrollThread(event) {
+        const step = event.pixelDelta.y !== 0 ? event.pixelDelta.y
+                                              : event.angleDelta.y / 120 * root.fontSize * 4
+        if (step === 0)
+            return
+        const top = list.originY
+        const bottom = Math.max(top, list.originY + list.contentHeight - list.height)
+        // Scrolled from the person's reply: the end is where it goes.
+        if (root.anchored)
+            root.landOnPerson = false
+        root.anchored = false
+        list.contentY = Math.max(top, Math.min(bottom, list.contentY - step))
+        root.following = list.contentY >= bottom - 2
+    }
+    // The widest a table may be: the thread's width less its margins, past
+    // the reading column.
+    readonly property int tableRoom: list.width - 56
+
+    // Read-only text that selects with the mouse and copies with Command-C.
+    // A markdown quote's mark: a thin rounded bar at its left edge in a quiet
+    // theme color, the height of the lines its blocks take; the text keeps
+    // its color. Places come from the model (quoteBars) and are measured
+    // again when the text is laid out anew.
+    component QuoteBars: Repeater {
+        id: bars
+        required property TextEdit text
+        delegate: Rectangle {
+            required property var modelData
+            objectName: "quoteBar"
+            // Measured only while the text holds the run: the document is
+            // cleared and refilled before the new places arrive.
+            readonly property bool placed: bars.text.contentHeight >= 0 && bars.text.width >= 0
+                                           && modelData.end <= bars.text.length
+            readonly property rect first: placed ? bars.text.positionToRectangle(modelData.start)
+                                                 : Qt.rect(0, 0, 0, 0)
+            readonly property rect last: placed ? bars.text.positionToRectangle(modelData.end)
+                                                : Qt.rect(0, 0, 0, 0)
+            visible: placed
+            x: Math.round(modelData.x)
+            y: Math.round(first.y)
+            width: Math.max(2, Math.round(root.fontSize / 6))
+            height: Math.max(0, Math.round(last.y + last.height - first.y))
+            radius: width / 2
+            color: root.quoteBarColor
         }
     }
 
-    // Read-only text that selects with the mouse and copies with Command-C.
     component Selectable: TextEdit {
         readOnly: true
         selectByMouse: true
@@ -832,10 +1450,14 @@ FocusScope {
                 event.accepted = true
             }
         }
-        // The host may take a link first (the factory view's agent links).
+        // The host may take a link first (links that name an agent).
         onLinkActivated: link => {
-            if (!(root.openLink && root.openLink(link)))
-                Qt.openUrlExternally(link)
+            if (root.openLink && root.openLink(link))
+                return
+            // A remote thread's links to files name that machine's: web only.
+            if (root.model && root.model.remote && !/^(https?|mailto):/i.test(link))
+                return
+            Qt.openUrlExternally(link)
         }
         // A link underlines while the pointer is on it.
         onHoveredLinkChanged: if (textFormat === TextEdit.RichText && root.model)
@@ -944,7 +1566,17 @@ FocusScope {
         id: choiceMenu
         property var choices: []
         property string current: ""
+        // Taller lists scroll (the Basic style's list turns interactive).
+        property real maxHeight: 100000
+        height: Math.min(implicitHeight, maxHeight)
         signal chosen(string id)
+        // Opens above `item`, its bottom kept there while its list lays out.
+        function openAbove(item) {
+            parent = item
+            x = 0
+            y = Qt.binding(() => -height - 6)
+            open()
+        }
         // As wide as its longest label, so none is cut short.
         TextMetrics {
             id: widest
@@ -1467,15 +2099,30 @@ FocusScope {
         Column {
             id: prompt
             readonly property var entry: parent ? parent.entry : null
+            // Another agent's message (lapis-peers), not the person's words:
+            // its sender over a quieter, outlined bubble.
+            readonly property var peer: entry && entry.peer ? entry.peer : null
             spacing: 4
             HoverHandler { id: promptHover }
+            Text {
+                objectName: "peerMessageFrom"
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                visible: prompt.peer !== null
+                text: prompt.peer ? qsTr("From %1").arg(root.peerCard(prompt.peer)) : ""
+                color: root.mutedTextColor
+                font.family: root.sansFamily
+                font.pixelSize: root.codeSize - 1
+            }
             Rectangle {
                 id: bubble
                 anchors.right: parent.right
                 width: Math.min(measure.implicitWidth + 36, parent.width * 0.8)
                 height: promptText.height + 22
                 radius: Math.round(root.fontSize * 1.1)
-                color: root.raisedColor
+                color: prompt.peer ? "transparent" : root.raisedColor
+                border.color: root.borderColor
+                border.width: prompt.peer ? 1 : 0
                 // Sent while the agent worked: quieter until it takes it in.
                 opacity: prompt.entry && prompt.entry.queued ? 0.6 : 1
                 Behavior on opacity { NumberAnimation { duration: 160 } }
@@ -1491,6 +2138,7 @@ FocusScope {
                     x: 18; y: 11
                     width: parent.width - 36
                     text: prompt.entry ? prompt.entry.body : ""
+                    color: prompt.peer ? root.mutedTextColor : root.textColor
                 }
             }
             // Waiting in the CLI's queue, or read by the agent mid-turn.
@@ -1544,15 +2192,45 @@ FocusScope {
         id: replyBlock
         Column {
             id: reply
+            objectName: "replyBlock"
             readonly property var entry: parent ? parent.entry : null
             spacing: Math.round(root.fontSize * 0.6)
+            // A reply just recorded streams in: its lines uncover top to
+            // bottom over root.revealDuration on the animation clock (frame
+            // paced), the thread following its growing end. Reduced motion,
+            // or any other row: shown whole at once.
+            readonly property bool fresh: entry !== null && entry.fresh === true
+            property real shown: 1
+            height: shown >= 1 ? implicitHeight : Math.ceil(implicitHeight * shown)
+            clip: shown < 1
+            function reveal() {
+                if (!fresh || root.reducedMotion)
+                    return
+                revealAnimation.stop()
+                shown = 0
+                revealAnimation.start()
+            }
+            onFreshChanged: if (fresh) reveal(); else if (revealAnimation.running) {
+                revealAnimation.stop()
+                shown = 1
+            }
+            Component.onCompleted: reveal()
+            NumberAnimation {
+                id: revealAnimation
+                target: reply
+                property: "shown"
+                to: 1
+                duration: root.revealDuration
+                easing.type: Easing.OutCubic
+            }
             HoverHandler { id: replyHover }
             Repeater {
                 model: reply.entry && root.model ? root.model.pieces(reply.entry.body) : []
                 delegate: Loader {
                     required property var modelData
                     width: reply.width
-                    sourceComponent: modelData.media ? mediaPiece : modelData.code ? codePiece : prosePiece
+                    sourceComponent: modelData.media ? mediaPiece : modelData.code ? codePiece
+                                     : modelData.table ? tablePiece : prosePiece
                     property var piece: modelData
                 }
             }
@@ -1587,9 +2265,12 @@ FocusScope {
         Selectable {
             id: prose
             readonly property string source: parent && parent.piece ? parent.piece.text : ""
+            property var quotes: []
             function restyle() {
-                if (root.model)
-                    root.model.style(textDocument, source, root.proseStyle)
+                if (!root.model)
+                    return
+                root.model.style(textDocument, source, root.proseStyle)
+                quotes = root.model.quoteBars(textDocument)
             }
             textFormat: TextEdit.RichText
             onSourceChanged: restyle()
@@ -1597,6 +2278,140 @@ FocusScope {
             Connections {
                 target: root
                 function onStyleKeyChanged() { prose.restyle() }
+            }
+            QuoteBars { text: prose; model: prose.quotes }
+        }
+    }
+
+    // A reply's table: columns fit to their text by the model (styleTable),
+    // as wide as the text asks up to the thread's width, so a wide table
+    // leaves the reading column centred on it; wider still, it scrolls
+    // sideways in its frame and never squeezes a column below its minimum.
+    // The header's tint and the rules between rows are drawn behind the
+    // text, which stays one selectable document.
+    Component {
+        id: tablePiece
+        Item {
+            id: tableBox
+            objectName: "replyTable"
+            readonly property string source: parent && parent.piece ? parent.piece.text : ""
+            readonly property real room: Math.max(width, root.tableRoom)
+            property var fit: ({ width: 0, rows: [], header: false })
+            readonly property bool fitted: fit.width > 0
+            readonly property var rows: fitted ? fit.rows : []
+            readonly property bool overflow: fitted && fit.width > room - 2
+            readonly property real maxScroll: Math.max(0, fit.width - (frame.width - 2))
+            property real scrollX: 0
+            implicitHeight: frame.height
+            function refit() {
+                if (!root.model)
+                    return
+                fit = root.model.styleTable(cells.textDocument, source, root.proseStyle, room - 2)
+                scrollX = Math.max(0, Math.min(scrollX, maxScroll))            }
+            onSourceChanged: refit()
+            onRoomChanged: refit()
+            Component.onCompleted: refit()
+            Connections {
+                target: root
+                function onStyleKeyChanged() { tableBox.refit() }
+            }
+
+            Item {
+                id: frame
+                objectName: "replyTableFrame"
+                width: tableBox.fitted ? Math.min(tableBox.fit.width + 2, tableBox.room) : tableBox.width
+                // In the reading column when it fits there, else centred on it.
+                x: width <= tableBox.width ? 0 : Math.round((tableBox.width - width) / 2)
+                height: cells.height + 2 + (tableBox.overflow ? sideBar.height : 0)
+                readonly property int radius: 6
+
+                // The header row: a faint tint of the text's color.
+                Rectangle {
+                    visible: tableBox.fit.header === true && tableBox.rows.length > 1
+                    x: 1
+                    y: 1 + (visible ? tableBox.rows[0] : 0)
+                    width: frame.width - 2
+                    height: visible ? tableBox.rows[1] - tableBox.rows[0] : 0
+                    topLeftRadius: frame.radius - 1
+                    topRightRadius: frame.radius - 1
+                    color: root.tint(root.textColor, root.lightPage ? 0.035 : 0.05)
+                }
+                // A hairline between rows; under the header, a firmer one.
+                Repeater {
+                    model: Math.max(0, tableBox.rows.length - 2)
+                    Rectangle {
+                        required property int index
+                        x: 1
+                        y: 1 + Math.round(tableBox.rows[index + 1])
+                        width: frame.width - 2
+                        height: 1
+                        color: index === 0 && tableBox.fit.header
+                               ? Qt.tint(root.borderColor, root.tint(root.textColor, 0.22))
+                               : root.tint(root.borderColor, 0.75)
+                    }
+                }
+                Item {
+                    x: 1
+                    y: 1
+                    width: frame.width - 2
+                    height: cells.height
+                    clip: tableBox.overflow
+                    Selectable {
+                        id: cells
+                        objectName: "replyTableText"
+                        x: -tableBox.scrollX
+                        // The room, or the table when wider: the width the
+                        // model laid the document out at, so it is not laid
+                        // out again for a new width.
+                        width: tableBox.fitted || tableBox.fit.rows !== undefined
+                               ? Math.max(tableBox.fit.width, tableBox.room - 2) : frame.width - 2
+                        textFormat: TextEdit.RichText
+                    }
+                }
+                Rectangle {
+                    visible: tableBox.fitted
+                    anchors.fill: parent
+                    radius: frame.radius
+                    color: "transparent"
+                    border.width: 1
+                    border.color: root.borderColor
+                }
+                ScrollBar {
+                    id: sideBar
+                    objectName: "replyTableScrollBar"
+                    visible: tableBox.overflow
+                    orientation: Qt.Horizontal
+                    x: 1
+                    width: frame.width - 2
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 1
+                    height: 12
+                    padding: 3
+                    policy: ScrollBar.AlwaysOn
+                    size: tableBox.fitted ? (frame.width - 2) / tableBox.fit.width : 1
+                    position: tableBox.fitted ? tableBox.scrollX / tableBox.fit.width : 0
+                    onPositionChanged: if (pressed) tableBox.scrollX = Math.max(0, Math.min(tableBox.maxScroll, position * tableBox.fit.width))
+                    contentItem: Rectangle {
+                        implicitHeight: 6
+                        radius: height / 2
+                        color: root.textColor
+                        opacity: sideBar.pressed ? 0.6 : sideBar.hovered ? 0.45 : 0.22
+                    }
+                }
+                // Sideways gestures scroll the table; the up-and-down part
+                // still scrolls the thread.
+                WheelHandler {
+                    target: null
+                    enabled: tableBox.overflow
+                    orientation: Qt.Horizontal
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: function(event) {
+                        const step = event.pixelDelta.x !== 0 ? event.pixelDelta.x
+                                                              : event.angleDelta.x / 120 * root.fontSize * 4
+                        tableBox.scrollX = Math.max(0, Math.min(tableBox.maxScroll, tableBox.scrollX - step))
+                        root.scrollThread(event)
+                    }
+                }
             }
         }
     }
@@ -1620,129 +2435,225 @@ FocusScope {
         }
     }
 
-    // A tool call or a stretch of thinking: one quiet line that opens.
+    // A tool call or a stretch of thinking: one quiet line that opens in
+    // place. Whether it is opened is the model's (by item), so it stays
+    // opened while the row is scrolled out and reused, and across switches.
     Component {
         id: stepBlock
         Column {
             id: step
             objectName: "step"
             readonly property var entry: parent ? parent.entry : null
-            readonly property bool thinking: entry && entry.kind === "thinking"
-            // A thought folds to its first sentence, dimmed, in place of "Thought".
-            readonly property string thought: thinking ? root.thoughtLine(entry.body) : ""
-            readonly property bool edit: entry && entry.diff.length > 0
-            readonly property bool command: entry && entry.title === "Ran"
-            // A subagent or background task this step started.
-            readonly property var task: entry && entry.task ? entry.task : null
-            readonly property bool running: entry && !thinking && (task ? task.running : !entry.answered)
-            readonly property bool expandable: entry && (thinking ? entry.body.length > 0
-                                               : task !== null || entry.result.length > 0 || entry.detail.length > 0
-                                                 || edit || command || entry.body.indexOf("\n") >= 0)
-            property bool open: false
-            spacing: 6
+            readonly property bool stepOpened: entry !== null && entry.opened
 
-            Item {
+            StepRow {
+                objectName: "stepRow"
                 width: parent.width
-                height: Math.max(verb.implicitHeight, root.stepSize + 8)
-                MouseArea {
-                    id: hover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    enabled: step.expandable
-                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: step.open = !step.open
-                }
-                Row {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
-                    spacing: 6
-                    Rectangle {
-                        visible: step.running
-                        width: 6; height: 6; radius: 3
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: root.activityColor
-                    }
-                    Text {
-                        id: verb
-                        visible: text.length > 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        // "Subagent · <description>", "Started in background · <command>"
-                        text: !step.entry || step.thought.length > 0 ? ""
-                              : step.entry.title + (step.task ? " ·" : "")
-                        color: step.entry && step.entry.failed ? root.faultColor
-                             : hover.containsMouse ? root.textColor : root.mutedTextColor
-                        font.family: root.sansFamily
-                        font.pixelSize: root.stepSize
-                    }
-                    Text {
-                        id: target
-                        visible: text.length > 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, parent.width - verb.width - counts.width - took.width
-                                                       - taskInfo.width - chevron.width - 42)
-                        text: step.thinking ? step.thought
-                              : step.entry ? step.entry.body.split("\n")[0] : ""
-                        elide: Text.ElideRight
-                        color: step.thinking ? (hover.containsMouse ? root.textColor : root.tint(root.mutedTextColor, 0.9))
-                             : step.entry && step.entry.failed ? root.tint(root.faultColor, 0.85) : root.tint(root.textColor, 0.82)
-                        // A thought, a subagent's description and what a monitor
-                        // watches read as prose.
-                        readonly property bool prose: step.thinking
-                                                      || (!!step.task && step.task.type !== "background")
-                        font.family: prose ? root.sansFamily : root.monoFamily
-                        font.pixelSize: prose ? root.stepSize : root.codeSize
-                    }
-                    // A task's run: "· 4m 10s · 23 steps".
-                    Text {
-                        id: taskInfo
-                        visible: step.task !== null
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: visible ? root.taskLine(step.task, false).slice(1) : ""
-                        color: root.tint(root.mutedTextColor, 0.75)
-                        font.family: root.sansFamily
-                        font.pixelSize: root.stepSize - 2
-                        font.features: { "tnum": 1 }
-                    }
-                    Row {
-                        id: counts
-                        visible: step.edit
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 4
-                        Text { text: step.entry ? "+" + step.entry.added : ""; color: root.addedColor; font.pixelSize: root.codeSize; font.family: root.monoFamily; visible: step.entry && step.entry.added > 0 }
-                        Text { text: step.entry ? "−" + step.entry.removed : ""; color: root.removedColor; font.pixelSize: root.codeSize; font.family: root.monoFamily; visible: step.entry && step.entry.removed > 0 }
-                    }
-                    // How long the step took, once it took a second or more.
-                    Text {
-                        id: took
-                        // Hidden it has no text, so no width: a Row skips it,
-                        // and the target's width can count it either way.
-                        visible: step.entry !== null && (!step.thinking || step.thought.length > 0)
-                                 && !step.task && step.entry.duration >= 1000
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: visible ? root.durationLabel(step.entry.duration) : ""
-                        color: root.tint(root.mutedTextColor, 0.75)
-                        font.family: root.sansFamily
-                        font.pixelSize: root.stepSize - 2
-                        font.features: { "tnum": 1 }
-                    }
-                    Chevron {
-                        id: chevron
-                        visible: step.expandable && (hover.containsMouse || step.open)
-                        anchors.verticalCenter: parent.verticalCenter
-                        turned: step.open
-                    }
-                }
+                entry: step.entry
+                opened: step.stepOpened
+                onClicked: if (step.entry) root.toggleStep(step.entry.index)
             }
 
             // What opens on click is made on click: a collapsed step is one
             // line, an edit included (its diff shows only once opened).
             Loader {
                 width: parent.width
-                active: step.open
+                active: step.stepOpened
                 visible: active
                 sourceComponent: Component {
                     StepDetail { entry: step.entry }
                 }
+            }
+        }
+    }
+    // Opens or closes a step in place. The view stops following the end, so
+    // the row under the pointer stays where it is while its detail opens
+    // under it; scrolling back to the end follows again.
+    function toggleStep(row) {
+        if (!model)
+            return
+        following = false
+        model.toggleStep(row)
+    }
+    function togglePeer(row) {
+        if (!model)
+            return
+        following = false
+        model.togglePeer(row)
+        Qt.callLater(() => {
+            const bottom = Math.max(list.originY, list.originY + list.contentHeight - list.height)
+            if (list.contentY > bottom)
+                list.contentY = bottom
+        })
+    }
+    function toggleWork(row) {
+        if (!model)
+            return
+        following = false
+        model.toggleWork(row)
+        // Folded near the end, the thread can end above the view's bottom:
+        // bring the end back down to the view's.
+        Qt.callLater(() => {
+            const bottom = Math.max(list.originY, list.originY + list.contentHeight - list.height)
+            if (list.contentY > bottom)
+                list.contentY = bottom
+        })
+    }
+
+    // A step's one line: a small mark for its kind (a ring for thinking, a
+    // dot for a call, a square for an edit, a diamond for a subagent or
+    // background task, a gently pulsing accent dot while it runs), its verb
+    // and target ("Ran ctest", "Edited greet.cpp", a thought's first
+    // sentence), its counts or run, how long it took, and a chevron when it
+    // opens. Used for the thread's steps, the running tasks' rows, and a
+    // subagent's own steps.
+    readonly property int stepLineHeight: Math.round(stepSize * 1.6)
+    component StepRow: Item {
+        id: stepRow
+        property var entry: null
+        property bool opened: false
+        property bool withKind: false // a subagent's type and model too
+        signal clicked()
+        readonly property string kind: entry ? entry.kind : ""
+        readonly property bool thinking: kind === "thinking"
+        // A thought folds to its first sentence, dimmed, in place of "Thought".
+        readonly property string thought: thinking ? root.thoughtLine(entry.body) : ""
+        readonly property var task: entry && entry.task ? entry.task : null
+        readonly property bool edit: entry !== null && ((entry.diff && entry.diff.length > 0)
+                                                        || entry.added > 0 || entry.removed > 0)
+        readonly property bool running: kind === "tool" && (task ? task.running : !entry.answered)
+        readonly property bool failed: entry !== null && entry.failed
+        readonly property bool expandable: entry !== null
+                                           && (thinking ? entry.body.length > 0
+                                               : kind !== "tool" || task !== null || entry.result.length > 0
+                                                 || entry.detail.length > 0 || edit || entry.title === "Ran"
+                                                 || entry.body.indexOf("\n") >= 0)
+        // A thought, a reply, a subagent's description and what a monitor
+        // watches read as prose; commands, files and patterns as code.
+        readonly property bool prose: kind === "reply" || thought.length > 0
+                                      || (task !== null && task.type !== "background")
+        implicitHeight: root.stepLineHeight
+        height: implicitHeight
+        MouseArea {
+            id: stepHover
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: stepRow.expandable
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: stepRow.clicked()
+        }
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width
+            spacing: Math.round(root.stepSize * 0.4)
+            KindMark {
+                id: mark
+                anchors.verticalCenter: parent.verticalCenter
+                kind: stepRow.thinking ? "thinking"
+                    : stepRow.task ? "task"
+                    : stepRow.edit ? "edit"
+                    : stepRow.kind === "reply" ? "reply" : "tool"
+                running: stepRow.running
+                failed: stepRow.failed
+            }
+            Text {
+                id: stepVerb
+                visible: text.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                // "Ran", "Subagent ·", "Started in background ·"
+                text: !stepRow.entry || stepRow.kind === "reply" || stepRow.thought.length > 0 ? ""
+                      : stepRow.entry.title + (stepRow.task ? " ·" : "")
+                color: stepRow.failed ? root.faultColor
+                     : stepHover.containsMouse ? root.textColor : root.mutedTextColor
+                font.family: root.sansFamily
+                font.pixelSize: root.stepSize - 1
+            }
+            Text {
+                id: stepTarget
+                visible: text.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, parent.width - mark.width - stepVerb.width - stepCounts.width
+                                               - stepInfo.width - stepChevron.width - 5 * parent.spacing)
+                text: stepRow.thought.length > 0 ? stepRow.thought : root.stepTarget(stepRow.entry)
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                color: stepRow.thought.length > 0
+                       ? (stepHover.containsMouse ? root.textColor : root.tint(root.mutedTextColor, 0.9))
+                     : stepRow.failed ? root.tint(root.faultColor, 0.85)
+                     : root.tint(root.textColor, stepHover.containsMouse ? 0.95 : stepRow.prose ? 0.78 : 0.82)
+                font.family: stepRow.prose ? root.sansFamily : root.monoFamily
+                font.pixelSize: stepRow.prose ? root.stepSize - 1 : root.codeSize - 1
+            }
+            Row {
+                id: stepCounts
+                visible: stepRow.entry !== null && (stepRow.entry.added > 0 || stepRow.entry.removed > 0)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                Text { text: stepRow.entry ? "+" + stepRow.entry.added : ""; visible: stepRow.entry !== null && stepRow.entry.added > 0; color: root.addedColor; font.pixelSize: root.codeSize - 1; font.family: root.monoFamily }
+                Text { text: stepRow.entry ? "−" + stepRow.entry.removed : ""; visible: stepRow.entry !== null && stepRow.entry.removed > 0; color: root.removedColor; font.pixelSize: root.codeSize - 1; font.family: root.monoFamily }
+            }
+            // A task's run ("4m 10s · 23 steps"), else how long the step
+            // took once it took a second or more.
+            Text {
+                id: stepInfo
+                visible: text.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: !stepRow.entry ? ""
+                      : stepRow.task ? root.taskLine(stepRow.task, stepRow.withKind).slice(1)
+                      : (stepRow.kind === "tool" || stepRow.thought.length > 0) && stepRow.entry.duration >= 1000
+                      ? root.durationLabel(stepRow.entry.duration) : ""
+                color: root.tint(root.mutedTextColor, 0.75)
+                font.family: root.sansFamily
+                font.pixelSize: root.stepSize - 2
+                font.features: { "tnum": 1 }
+            }
+            Text {
+                id: stepChevron
+                objectName: "stepChevron"
+                visible: stepRow.expandable
+                anchors.verticalCenter: parent.verticalCenter
+                text: "›"
+                rotation: stepRow.opened ? 90 : 0
+                Behavior on rotation { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                color: stepHover.containsMouse || stepRow.opened ? root.textColor
+                                                                 : root.tint(root.mutedTextColor, 0.6)
+                font.family: root.sansFamily
+                font.pixelSize: root.stepSize
+            }
+        }
+    }
+
+    // A step's kind as a small shape in the mark column.
+    component KindMark: Item {
+        id: kindMark
+        property string kind: "tool"
+        property bool running: false
+        property bool failed: false
+        readonly property color tone: failed ? root.faultColor : root.tint(root.mutedTextColor, 0.75)
+        width: Math.round(root.stepSize * 0.7)
+        height: width
+        Rectangle {
+            readonly property int size: kindMark.running ? 7
+                                      : kindMark.kind === "thinking" ? 8
+                                      : kindMark.kind === "edit" ? 6
+                                      : kindMark.kind === "task" ? 7
+                                      : kindMark.kind === "reply" ? 6 : 5
+            anchors.centerIn: parent
+            width: kindMark.kind === "reply" && !kindMark.running ? size + 3 : size
+            height: kindMark.kind === "reply" && !kindMark.running ? 2 : size
+            radius: kindMark.running || kindMark.kind === "thinking" || kindMark.kind === "tool" ? size / 2
+                  : kindMark.kind === "reply" ? 1 : 1.5
+            rotation: kindMark.kind === "task" && !kindMark.running ? 45 : 0
+            color: kindMark.running ? root.activityColor
+                 : kindMark.kind === "thinking" || kindMark.kind === "task" ? "transparent" : kindMark.tone
+            border.width: !kindMark.running && (kindMark.kind === "thinking" || kindMark.kind === "task") ? 1.3 : 0
+            border.color: kindMark.tone
+            SequentialAnimation on opacity {
+                running: kindMark.running && kindMark.visible
+                loops: Animation.Infinite
+                alwaysRunToEnd: true // stops at full opacity
+                NumberAnimation { to: 0.35; duration: 800; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 1; duration: 800; easing.type: Easing.InOutSine }
             }
         }
     }
@@ -1760,9 +2671,11 @@ FocusScope {
         readonly property int gapBelow: Math.round(root.stepSize * 0.8)
         implicitHeight: detail.height + gapAbove + gapBelow
         height: implicitHeight
+        // The rule runs down from the step's mark; the detail lines up with
+        // its verb.
         Rectangle {
             objectName: "detailRule"
-            x: 3
+            x: Math.round(root.stepSize * 0.35)
             y: stepDetail.gapAbove
             width: 1
             height: detail.height
@@ -1770,7 +2683,7 @@ FocusScope {
         }
         Column {
         id: detail
-        x: Math.round(root.stepSize * 0.85)
+        x: Math.round(root.stepSize * 0.7) + Math.round(root.stepSize * 0.4)
         y: stepDetail.gapAbove
         width: stepDetail.width - x
         readonly property var entry: stepDetail.entry
@@ -1882,9 +2795,14 @@ FocusScope {
             id: thoughtText
             objectName: "thoughtText"
             readonly property string source: detail.thinking ? detail.entry.body : ""
+            property var quotes: []
             function restyle() {
-                if (root.model && source.length > 0)
-                    root.model.style(textDocument, source, root.thoughtStyle)
+                if (!root.model || source.length === 0) {
+                    quotes = []
+                    return
+                }
+                root.model.style(textDocument, source, root.thoughtStyle)
+                quotes = root.model.quoteBars(textDocument)
             }
             visible: source.length > 0
             width: parent.width
@@ -1896,116 +2814,16 @@ FocusScope {
                 target: root
                 function onStyleKeyChanged() { thoughtText.restyle() }
             }
+            QuoteBars { text: thoughtText; model: thoughtText.quotes }
         }
-        }
-    }
-
-    // A step as one line in a box (a subagent's own steps, the running
-    // strip): its verb and target, a task's run after them, a dot while it
-    // runs. Clicking it asks to open it.
-    component StepLine: Item {
-        id: stepLine
-        property var entry: null
-        property bool opened: false
-        property bool withKind: false // a subagent's type and model too
-        signal clicked()
-        readonly property var task: entry && entry.task ? entry.task : null
-        readonly property string thought: entry && entry.kind === "thinking" ? root.thoughtLine(entry.body) : ""
-        readonly property bool prose: entry !== null && (entry.kind === "reply" || thought.length > 0
-                                                         || (task !== null && task.type !== "background"))
-        height: root.liveLineHeight
-        Rectangle {
-            anchors.fill: parent
-            anchors.leftMargin: 4
-            anchors.rightMargin: 4
-            radius: 4
-            color: stepLine.opened ? root.tint(root.textColor, 0.07) : "transparent"
-        }
-        MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: stepLine.clicked()
-        }
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            x: 12
-            width: parent.width - 24
-            spacing: 6
-            Rectangle {
-                visible: !!stepLine.entry && stepLine.entry.kind === "tool"
-                         && (stepLine.task ? stepLine.task.running : !stepLine.entry.answered)
-                width: 6; height: 6; radius: 3
-                anchors.verticalCenter: parent.verticalCenter
-                color: root.activityColor
-            }
-            Text {
-                id: stepLineVerb
-                visible: text.length > 0
-                anchors.verticalCenter: parent.verticalCenter
-                text: !stepLine.entry || stepLine.entry.kind === "reply" || stepLine.thought.length > 0 ? ""
-                      : stepLine.entry.title + (stepLine.task ? " ·" : "")
-                color: stepLine.entry && stepLine.entry.failed ? root.faultColor : root.mutedTextColor
-                font.family: root.sansFamily
-                font.pixelSize: root.stepSize - 1
-            }
-            Text {
-                visible: text.length > 0
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, parent.width - stepLineVerb.width - stepLineInfo.width - 24)
-                text: stepLine.thought.length > 0 ? stepLine.thought : root.stepTarget(stepLine.entry)
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                color: stepLine.thought.length > 0 ? root.tint(root.mutedTextColor, 0.85)
-                     : root.tint(root.textColor, stepLine.prose ? 0.78 : 0.82)
-                font.family: stepLine.prose ? root.sansFamily : root.monoFamily
-                font.pixelSize: stepLine.prose ? root.stepSize - 1 : root.codeSize - 1
-            }
-            Text {
-                id: stepLineInfo
-                visible: text.length > 0
-                anchors.verticalCenter: parent.verticalCenter
-                text: !stepLine.entry ? ""
-                      : stepLine.task ? root.taskLine(stepLine.task, stepLine.withKind).slice(1)
-                      : [stepLine.entry.added > 0 ? "+" + stepLine.entry.added : "",
-                         stepLine.entry.removed > 0 ? "−" + stepLine.entry.removed : "",
-                         stepLine.entry.kind === "tool" && stepLine.entry.duration >= 1000
-                         ? root.durationLabel(stepLine.entry.duration) : ""]
-                        .filter(s => s.length > 0).join(" ")
-                color: root.tint(root.mutedTextColor, 0.75)
-                font.family: root.sansFamily
-                font.pixelSize: root.stepSize - 2
-                font.features: { "tnum": 1 }
-            }
-        }
-    }
-
-    // The wheel over a box of lines scrolls it, past either end the thread.
-    component BoxWheel: WheelHandler {
-        property var view: null
-        target: null
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: function(event) {
-            const step = event.pixelDelta.y !== 0 ? event.pixelDelta.y
-                                                  : event.angleDelta.y / 120 * root.liveLineHeight * 2
-            const top = view.originY
-            const bottom = Math.max(top, view.originY + view.contentHeight - view.height)
-            const next = Math.max(top, Math.min(bottom, view.contentY - step))
-            if (next === view.contentY) {
-                event.accepted = false
-                return
-            }
-            view.contentY = next
-            if (view.follow !== undefined)
-                view.follow = next >= bottom - 2
         }
     }
 
     // What an opened subagent or background task shows: how it stands, what
-    // it was asked or runs, then a subagent's own steps as one-line rows in
-    // a box like the live work box (each opens under it; its own subagents
-    // stay lines) and its final report, or a background command's last
-    // lines of output. Read from its files when opened, and again every two
-    // seconds while it runs.
+    // it was asked or runs, then a subagent's own steps as step rows (each
+    // opens in place under it; its own subagents stay lines) and its final
+    // report, or a background command's last lines of output. Read from its
+    // files when opened, and again every two seconds while it runs.
     component TaskDetail: Column {
         id: taskDetail
         property var entry: null
@@ -2058,48 +2876,48 @@ FocusScope {
             highlighted: true
             textColor: root.codeTextColor
         }
-        Rectangle {
+        // Its newest steps only: the rows are remade each time it is read
+        // again while it runs.
+        readonly property int shownFrom: Math.max(0, steps.length - 150)
+        Text {
+            visible: taskDetail.subagent && taskDetail.shownFrom > 0
+            text: taskDetail.shownFrom === 1 ? qsTr("1 earlier step") : qsTr("%1 earlier steps").arg(taskDetail.shownFrom)
+            color: root.tint(root.mutedTextColor, 0.7)
+            font.family: root.sansFamily
+            font.pixelSize: root.stepSize - 2
+        }
+        Column {
             objectName: "subagentSteps"
             visible: taskDetail.subagent && taskDetail.steps.length > 0
             width: parent.width
-            height: Math.min(taskDetail.steps.length, root.liveBoxLines + 2) * root.liveLineHeight + 12
-            radius: root.radius
-            color: root.tint(root.raisedColor, 0.35)
-            border.color: root.borderColor
-            clip: true
-            ListView {
-                id: subList
-                objectName: "subagentList"
-                property bool follow: true
-                anchors.fill: parent
-                anchors.topMargin: 6
-                anchors.bottomMargin: 6
-                model: taskDetail.steps
-                interactive: false
-                boundsBehavior: Flickable.StopAtBounds
-                clip: true
-                // A running subagent's newest step stays in view; a finished
-                // one opens at its start.
-                function toEnd() { if (follow && taskDetail.task && taskDetail.task.running) positionViewAtEnd() }
-                onCountChanged: Qt.callLater(toEnd)
-                delegate: StepLine {
+            Repeater {
+                model: taskDetail.subagent ? taskDetail.steps.slice(taskDetail.shownFrom) : []
+                delegate: Column {
+                    id: subStep
                     required property var modelData
                     required property int index
-                    width: subList.width
-                    entry: modelData
-                    opened: taskDetail.openStep === index
-                    onClicked: taskDetail.openStep = opened ? -1 : index
+                    readonly property bool opened: taskDetail.openStep === taskDetail.shownFrom + index
+                    width: parent ? parent.width : 0
+                    StepRow {
+                        objectName: "subagentStep"
+                        width: parent.width
+                        entry: subStep.modelData
+                        opened: subStep.opened
+                        onClicked: {
+                            root.following = false
+                            taskDetail.openStep = subStep.opened ? -1 : taskDetail.shownFrom + subStep.index
+                        }
+                    }
+                    Loader {
+                        width: parent.width
+                        active: subStep.opened
+                        visible: active
+                        property var subEntry: subStep.modelData
+                        // By id, so StepDetail and TaskDetail do not hold each other.
+                        sourceComponent: nestedStepDetail
+                    }
                 }
             }
-            BoxWheel { view: subList }
-        }
-        Loader {
-            width: parent.width
-            active: taskDetail.openStep >= 0 && taskDetail.openStep < taskDetail.steps.length
-            visible: active
-            property var subEntry: active ? taskDetail.steps[taskDetail.openStep] : null
-            // By id, so StepDetail and TaskDetail do not hold each other.
-            sourceComponent: nestedStepDetail
         }
         Text {
             visible: taskDetail.subagent && taskDetail.loaded.found !== true
@@ -2147,12 +2965,12 @@ FocusScope {
         }
     }
 
-    // Subagents and background tasks still running, one quiet line each
+    // Subagents and background tasks still running, one step row each
     // ("Subagent · review the parser · general-purpose · 3m 12s · 14
-    // steps", "Background · npm test · 1m 05s"), at most four lines tall and
-    // scrolling past that. More than fit collapse to one line ("3 subagents
-    // and 2 background tasks running") that opens the list. A line opens
-    // its task under the strip; finished ones leave it.
+    // steps", "Background · npm test · 1m 05s") at the thread's end. More
+    // than four collapse to one line ("3 subagents and 2 background tasks
+    // running") that shows the rows. A row opens its task in place under
+    // it; finished ones leave.
     property int stripOpenItem: -1
     property var stripDetail: null
     function refreshStripDetail() {
@@ -2169,14 +2987,13 @@ FocusScope {
         id: strip
         readonly property var tasks: root.runningWork
         property bool expanded: false
-        readonly property bool many: tasks.length > root.liveBoxLines
+        readonly property bool many: tasks.length > 4
         visible: tasks.length > 0
-        spacing: 6
         Item {
             objectName: "runningSummary"
             visible: strip.many
             width: parent.width
-            height: root.liveLineHeight
+            height: root.stepLineHeight
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
@@ -2184,12 +3001,10 @@ FocusScope {
             }
             Row {
                 anchors.verticalCenter: parent.verticalCenter
-                x: 12
-                spacing: 8
-                Rectangle {
+                spacing: Math.round(root.stepSize * 0.4)
+                KindMark {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 6; height: 6; radius: 3
-                    color: root.activityColor
+                    running: true
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
@@ -2204,43 +3019,40 @@ FocusScope {
                 }
             }
         }
-        Rectangle {
+        Column {
             objectName: "runningStrip"
             visible: !strip.many || strip.expanded
             width: parent.width
-            height: Math.min(strip.tasks.length, root.liveBoxLines) * root.liveLineHeight + 8
-            radius: root.radius
-            color: "transparent"
-            border.color: root.borderColor
-            clip: true
-            ListView {
-                id: stripList
-                anchors.fill: parent
-                anchors.topMargin: 4
-                anchors.bottomMargin: 4
+            Repeater {
                 model: strip.tasks
-                interactive: false
-                boundsBehavior: Flickable.StopAtBounds
-                clip: true
-                delegate: StepLine {
+                delegate: Column {
+                    id: stripTask
                     required property var modelData
-                    width: stripList.width
-                    withKind: true
-                    entry: ({ kind: "tool", title: modelData.type === "subagent" ? qsTr("Subagent") : qsTr("Background"),
-                              body: modelData.description, task: modelData, answered: true, failed: false,
-                              added: 0, removed: 0, duration: 0 })
-                    opened: root.stripOpenItem === modelData.item
-                    onClicked: root.stripOpenItem = opened ? -1 : modelData.item
+                    readonly property bool opened: root.stripOpenItem === modelData.item
+                    width: parent ? parent.width : 0
+                    StepRow {
+                        objectName: "runningTask"
+                        width: parent.width
+                        withKind: true
+                        entry: ({ kind: "tool", title: stripTask.modelData.type === "subagent" ? qsTr("Subagent")
+                                                     : stripTask.modelData.type === "monitor" ? qsTr("Monitor") : qsTr("Background"),
+                                  body: stripTask.modelData.description, task: stripTask.modelData, answered: true,
+                                  failed: false, added: 0, removed: 0, duration: 0, result: "", detail: "" })
+                        opened: stripTask.opened
+                        onClicked: {
+                            root.following = false
+                            root.stripOpenItem = stripTask.opened ? -1 : stripTask.modelData.item
+                        }
+                    }
+                    Loader {
+                        width: parent.width
+                        active: stripTask.opened && root.stripDetail !== null
+                        visible: active
+                        sourceComponent: Component {
+                            StepDetail { entry: root.stripDetail }
+                        }
+                    }
                 }
-            }
-            BoxWheel { view: stripList }
-        }
-        Loader {
-            width: parent.width
-            active: root.stripDetail !== null
-            visible: active
-            sourceComponent: Component {
-                StepDetail { entry: root.stripDetail }
             }
         }
     }
@@ -2258,7 +3070,9 @@ FocusScope {
         readonly property string elapsed: since > 0 && root.now - since >= 1000
                                           ? root.durationLabel(root.now - since) : ""
         height: root.stepSize + 10
+        implicitWidth: busyRow.implicitWidth
         Row {
+            id: busyRow
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
             Rectangle {
@@ -2298,266 +3112,79 @@ FocusScope {
         }
     }
 
-    // The step opened under the live work box: its item (stable while the
-    // turn runs) and its roles, refreshed as the step's record changes.
-    property int liveOpenItem: -1
-    property var liveDetail: null
-    function refreshLiveDetail() {
-        const row = liveOpenItem >= 0 && liveSteps ? liveSteps.rowOf(liveOpenItem) : -1
-        if (row < 0) {
-            liveOpenItem = -1
-            liveDetail = null
-        } else {
-            liveDetail = liveSteps.entry(row)
-        }
-    }
-    onLiveOpenItemChanged: refreshLiveDetail()
-    onLiveShownChanged: if (!liveShown) liveOpenItem = -1
-    Connections {
-        target: root.liveSteps
-        function onDataChanged() { if (root.liveOpenItem >= 0) root.refreshLiveDetail() }
-        function onModelReset() { if (root.liveOpenItem >= 0) root.refreshLiveDetail() }
-    }
-    // Lines the live work box shows at once; it never grows past them.
-    readonly property int liveBoxLines: 4
-    readonly property int liveLineHeight: Math.round(stepSize * 1.65)
-
-    // The running turn, while the agent works: its state line, then one
-    // compact box of its steps as the CLI records them ("Read greet.cpp",
-    // "Edited greet_test.cpp +12 −3", "Ran ctest 14s", the model's interim
-    // words), the newest at the bottom, earlier ones rolling up and out.
-    // The box scrolls back through the turn without growing; clicking a
-    // step opens it under the box, and clicking it again closes it. It is
-    // the transcript's own record, never the terminal's screen.
+    // The running turn's header, while the agent works: its state line
+    // ("Working · 2m 10s · 14 steps") over its steps, which are thread rows
+    // like a finished turn's, added as the CLI records them, the newest at
+    // the bottom. It starts folded with its chevron; clicking it shows or
+    // folds those rows. Folded, the newest thought sits under it as one dim,
+    // indented line (two at most) of its first sentence; the whole thought
+    // shows only with the rows opened. It is the transcript's own record,
+    // never the terminal's screen.
     Component {
         id: liveBlock
-        Column {
+        Item {
             id: live
+            objectName: "liveHeader"
             readonly property var entry: parent ? parent.entry : null
-            spacing: 6
-            // Counted from the box itself, so the line and the box agree.
-            BusyLine {
-                width: parent.width
-                steps: liveList.count
+            readonly property bool expanded: entry !== null && entry.expanded
+            height: liveLine.height + (liveThought.visible ? liveThought.height + 2 : 0)
+            MouseArea {
+                id: liveHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (live.entry) root.toggleWork(live.entry.index)
             }
-            Rectangle {
-                id: box
-                objectName: "liveBox"
-                visible: !root.compacting
-                width: parent.width
-                height: root.liveBoxLines * root.liveLineHeight + 12
-                radius: root.radius
-                color: root.tint(root.raisedColor, 0.35)
-                border.color: root.borderColor
-                clip: true
-                ListView {
-                    id: liveList
-                    objectName: "liveList"
-                    property bool follow: true
-                    anchors.fill: parent
-                    anchors.topMargin: 6
-                    anchors.bottomMargin: 6
-                    model: root.liveSteps
-                    interactive: false
-                    boundsBehavior: Flickable.StopAtBounds
-                    clip: true
-                    function toEnd() { if (follow) positionViewAtEnd() }
-                    onCountChanged: Qt.callLater(toEnd)
-                    onContentHeightChanged: Qt.callLater(toEnd)
-                    Component.onCompleted: Qt.callLater(toEnd)
-                    // Claude Code writes a step as it is called and its
-                    // result when done, so after a finished step the model
-                    // is thinking; other CLIs write steps once done.
-                    footer: Text {
-                        readonly property bool shown: root.model !== null && root.model.format === "claude"
-                                                      && (liveList.count === 0 || root.liveLastAnswered)
-                                                      && !root.liveLastThought
-                        width: liveList.width
-                        height: shown || liveList.count === 0 ? root.liveLineHeight : 0
-                        leftPadding: 12
-                        verticalAlignment: Text.AlignVCenter
-                        text: shown ? qsTr("Thinking…") : liveList.count === 0 ? qsTr("Waiting for the first step…") : ""
-                        color: root.tint(root.mutedTextColor, 0.7)
-                        font.family: root.sansFamily
-                        font.pixelSize: root.stepSize - 1
-                    }
-                    delegate: Item {
-                        id: line
-                        required property int index
-                        required property string kind
-                        required property string title
-                        required property string body
-                        required property string detail
-                        required property string result
-                        required property var diff
-                        required property int added
-                        required property int removed
-                        required property bool failed
-                        required property bool answered
-                        required property double duration
-                        required property int item
-                        required property var task
-                        readonly property bool opened: root.liveOpenItem === item
-                        // A thought shows its own words, dimmed: the newest,
-                        // while it is the box's last line, flows over up to
-                        // all lines but one (its latest lines in view); an
-                        // older one is its first sentence.
-                        readonly property bool thinking: kind === "thinking"
-                        readonly property bool flowing: thinking && body.length > 0
-                                                        && index === liveList.count - 1
-                        readonly property bool openable: kind === "thinking" ? body.length > 0
-                                                         : kind !== "tool" || !!task || result.length > 0
-                                                         || detail.length > 0 || diff.length > 0
-                                                         || title === "Ran" || body.indexOf("\n") >= 0
-                                                         || body.indexOf("/") >= 0
-                        width: liveList.width
-                        height: flowing ? Math.min(Math.max(1, flow.lineCount), root.liveBoxLines - 1)
-                                          * root.liveLineHeight
-                                        : root.liveLineHeight
-                        clip: flowing
-                        Text {
-                            id: flow
-                            objectName: "thoughtFlow"
-                            visible: line.flowing
-                            x: 12
-                            width: parent.width - 24
-                            // Its newest lines at the bottom, earlier ones cut
-                            // at the top.
-                            y: parent.height - height
-                            text: line.flowing ? line.body.replace(/[*_`#>]+/g, "") : ""
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            lineHeightMode: Text.FixedHeight
-                            lineHeight: root.liveLineHeight
-                            verticalAlignment: Text.AlignVCenter
-                            color: root.tint(root.mutedTextColor, 0.85)
-                            font.family: root.sansFamily
-                            font.pixelSize: root.stepSize - 1
-                        }
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.leftMargin: 4
-                            anchors.rightMargin: 4
-                            radius: 4
-                            color: line.opened ? root.tint(root.textColor, 0.07) : "transparent"
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: line.openable
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: root.liveOpenItem = line.opened ? -1 : line.item
-                        }
-                        Row {
-                            visible: !line.flowing
-                            anchors.verticalCenter: parent.verticalCenter
-                            x: 12
-                            width: parent.width - 24
-                            spacing: 6
-                            Rectangle {
-                                visible: line.kind === "tool" && (line.task ? line.task.running : !line.answered)
-                                width: 6; height: 6; radius: 3
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: root.activityColor
-                            }
-                            Text {
-                                id: lineVerb
-                                visible: text.length > 0
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: line.kind === "reply" || (line.thinking && line.body.length > 0) ? ""
-                                      : line.title + (line.task ? " ·" : "")
-                                color: line.failed ? root.faultColor : root.mutedTextColor
-                                font.family: root.sansFamily
-                                font.pixelSize: root.stepSize - 1
-                            }
-                            Text {
-                                id: lineTarget
-                                visible: text.length > 0
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: Math.min(implicitWidth, parent.width - lineVerb.width - lineCounts.width
-                                                - lineTook.width - lineChevron.width - 46)
-                                text: line.thinking ? root.thoughtLine(line.body) : root.stepTarget(line)
-                                elide: Text.ElideRight
-                                textFormat: Text.PlainText
-                                color: line.thinking ? root.tint(root.mutedTextColor, 0.85)
-                                     : line.kind === "reply" ? root.tint(root.textColor, 0.78)
-                                     : root.tint(root.textColor, 0.82)
-                                readonly property bool prose: line.kind === "reply" || line.thinking
-                                                              || (!!line.task && line.task.type !== "background")
-                                font.family: prose ? root.sansFamily : root.monoFamily
-                                font.pixelSize: prose ? root.stepSize - 1 : root.codeSize - 1
-                            }
-                            Row {
-                                id: lineCounts
-                                visible: line.added > 0 || line.removed > 0
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 4
-                                Text { text: "+" + line.added; visible: line.added > 0; color: root.addedColor; font.pixelSize: root.codeSize - 1; font.family: root.monoFamily }
-                                Text { text: "−" + line.removed; visible: line.removed > 0; color: root.removedColor; font.pixelSize: root.codeSize - 1; font.family: root.monoFamily }
-                            }
-                            // How long it took; a task's run as its line says it.
-                            Text {
-                                id: lineTook
-                                visible: text.length > 0
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: line.task ? root.taskLine(line.task, false).slice(1)
-                                      : (line.kind === "tool" || (line.thinking && line.body.length > 0))
-                                        && line.duration >= 1000 ? root.durationLabel(line.duration) : ""
-                                color: root.tint(root.mutedTextColor, 0.75)
-                                font.family: root.sansFamily
-                                font.pixelSize: root.stepSize - 2
-                                font.features: { "tnum": 1 }
-                            }
-                            Chevron {
-                                id: lineChevron
-                                visible: line.opened
-                                anchors.verticalCenter: parent.verticalCenter
-                                turned: true
-                            }
-                        }
-                    }
+            Row {
+                spacing: 8
+                BusyLine {
+                    id: liveLine
+                    width: implicitWidth
+                    steps: live.entry ? live.entry.steps : -1
                 }
-                // The wheel or trackpad scrolls back through the turn inside
-                // the box; at either end it scrolls the thread instead.
-                WheelHandler {
-                    target: null
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    onWheel: function(event) {
-                        const step = event.pixelDelta.y !== 0 ? event.pixelDelta.y
-                                                              : event.angleDelta.y / 120 * root.liveLineHeight * 2
-                        const top = liveList.originY
-                        const bottom = Math.max(top, liveList.originY + liveList.contentHeight - liveList.height)
-                        const next = Math.max(top, Math.min(bottom, liveList.contentY - step))
-                        if (next === liveList.contentY) {
-                            event.accepted = false
-                            return
-                        }
-                        liveList.contentY = next
-                        liveList.follow = next >= bottom - 2
-                    }
+                Chevron {
+                    anchors.verticalCenter: parent.verticalCenter
+                    turned: live.expanded
+                    color: liveHover.containsMouse ? root.textColor : root.mutedTextColor
                 }
             }
-            // The step opened from the box, as an opened "Worked for" step.
-            Loader {
-                width: parent.width
-                active: root.liveDetail !== null && !root.compacting
-                visible: active
-                sourceComponent: Component {
-                    StepDetail { entry: root.liveDetail }
-                }
-            }
-            RunningStrip {
-                width: parent.width
+            Text {
+                id: liveThought
+                objectName: "liveThought"
+                visible: !live.expanded && !root.compacting && text.length > 0
+                x: Math.round(root.stepSize * 0.85)
+                y: liveLine.height + 2
+                width: Math.max(0, live.width - x)
+                text: root.thoughtLine(root.liveThoughtBody)
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: root.tint(root.mutedTextColor, 0.85)
+                font.family: root.sansFamily
+                font.pixelSize: root.stepSize - 1
             }
         }
     }
-    // The newest step in the box is done (or is not a tool call).
+    // The running turn's newest step is done (or is not a tool call).
     property bool liveLastAnswered: false
-    // ...and is a thought with words, already flowing in the box.
+    // ...and is a thought with words.
     property bool liveLastThought: false
+    // The running turn's newest thought with words, or "": what its folded
+    // live header shows under it.
+    property string liveThoughtBody: ""
     function checkLiveLast() {
-        const last = liveSteps && liveSteps.count > 0 ? liveSteps.entry(liveSteps.count - 1) : null
+        const count = liveSteps ? liveSteps.count : 0
+        const last = count > 0 ? liveSteps.entry(count - 1) : null
         liveLastAnswered = last !== null && (last.kind !== "tool" || last.answered)
         liveLastThought = last !== null && last.kind === "thinking" && last.body.length > 0
+        let thought = ""
+        for (let i = count - 1; i >= 0 && thought.length === 0; --i) {
+            const step = i === count - 1 ? last : liveSteps.entry(i)
+            if (step.kind === "thinking")
+                thought = step.body
+        }
+        liveThoughtBody = thought
     }
     Connections {
         target: root.liveSteps
@@ -2570,6 +3197,7 @@ FocusScope {
     // row will draw it: "Queued" when sent while the agent worked, and a
     // note when it was found still in the agent's input box.
     component PendingPrompt: Column {
+        id: pendingPrompt
         required property var modelData
         required property int index
         readonly property bool unsent: root.unsentText.length > 0
@@ -2608,15 +3236,41 @@ FocusScope {
                 font.pixelSize: root.fontSize
             }
         }
-        Text {
+        // How the CLI will take it, and for a waiting one not yet sent on,
+        // the CLI's way to send it now.
+        Row {
+            id: pendingNote
             anchors.right: parent.right
             anchors.rightMargin: 6
-            visible: text.length > 0
-            text: parent.unsent ? qsTr("Not sent yet · press Return in the terminal")
-                : modelData.queued ? qsTr("Queued · the agent reads it at its next step") : ""
-            color: parent.unsent ? root.faultColor : root.mutedTextColor
-            font.family: root.sansFamily
-            font.pixelSize: root.codeSize - 1
+            spacing: 10
+            readonly property bool waiting: !pendingPrompt.unsent && pendingPrompt.modelData.queued
+            Text {
+                objectName: "pendingSendNow"
+                anchors.verticalCenter: parent.verticalCenter
+                visible: pendingNote.waiting && root.sendsNow && !root.urged[pendingPrompt.modelData.key]
+                text: root.sendNowLabel
+                color: sendNowMouse.containsMouse ? root.textColor : root.accentColor
+                font.family: root.sansFamily
+                font.pixelSize: root.codeSize - 1
+                MouseArea {
+                    id: sendNowMouse
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.sendQueuedNow()
+                }
+            }
+            Text {
+                objectName: "pendingLabel"
+                anchors.verticalCenter: parent.verticalCenter
+                visible: text.length > 0
+                text: pendingPrompt.unsent ? qsTr("Not sent yet · press Return in the terminal")
+                    : pendingPrompt.modelData.queued ? root.pendingLabel(pendingPrompt.modelData.key) : ""
+                color: pendingPrompt.unsent ? root.faultColor : root.mutedTextColor
+                font.family: root.sansFamily
+                font.pixelSize: root.codeSize - 1
+            }
         }
     }
 
@@ -2644,14 +3298,36 @@ FocusScope {
                     model: root.model ? root.model.pendingEntries.filter(p => !p.queued) : []
                     delegate: PendingPrompt {}
                 }
-                // With no live box: the agent busy, or idle while its
-                // subagents and background tasks run ("Waiting on ...").
+                // With no running turn's header: the agent busy, or idle
+                // while its subagents and background tasks run ("Waiting on ...").
                 BusyLine {
                     visible: (root.busy || root.waitingOnWork) && !root.liveShown
                     width: parent.width
                 }
+                // Under a running turn's steps: Claude Code writes a step as
+                // it is called and its result when done, so after a finished
+                // step the model is thinking; other CLIs write steps once done.
+                Row {
+                    objectName: "liveHint"
+                    readonly property bool thinking: root.model !== null && root.model.format === "claude"
+                                                     && root.liveLastAnswered && !root.liveLastThought
+                    readonly property bool none: root.liveSteps !== null && root.liveSteps.count === 0
+                    visible: root.liveShown && !root.compacting && (thinking || none)
+                    height: root.stepLineHeight
+                    spacing: Math.round(root.stepSize * 0.4)
+                    KindMark {
+                        anchors.verticalCenter: parent.verticalCenter
+                        running: true
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: parent.none ? qsTr("Waiting for the first step…") : qsTr("Thinking…")
+                        color: root.tint(root.mutedTextColor, 0.7)
+                        font.family: root.sansFamily
+                        font.pixelSize: root.stepSize - 1
+                    }
+                }
                 RunningStrip {
-                    visible: !root.liveShown && root.runningWork.length > 0
                     width: parent.width
                 }
                 Repeater {
@@ -2662,26 +3338,28 @@ FocusScope {
         }
     }
 
-    // A finished turn's work, folded: "Worked for 3m 12s · 14 steps". Click
-    // to show the thinking and steps between the prompt and the reply; each
-    // step then opens on its own.
+    // A finished turn's header: "Worked for 3m 12s", one plain line over its
+    // steps. Clicking it folds or shows them as a group; folded, it says
+    // what the work did, as the Codex app sums it up ("ran 4 commands,
+    // edited 2 files"; a turn of only thinking counts its steps).
     Component {
         id: workBlock
         Item {
             id: work
+            objectName: "workHeader"
             readonly property var entry: parent ? parent.entry : null
-            readonly property int line: Math.max(workText.implicitHeight, root.stepSize + 10)
-            height: line + (workSummary.visible ? workSummary.implicitHeight + 2 : 0)
+            readonly property bool expanded: entry !== null && entry.expanded
+            height: Math.max(workText.implicitHeight, root.stepSize + 10)
             MouseArea {
                 id: workHover
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: if (work.entry && root.model) root.model.toggleWork(work.entry.index)
+                onClicked: if (work.entry) root.toggleWork(work.entry.index)
             }
             Row {
                 id: workRow
-                y: (work.line - height) / 2
+                anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
                 Text {
                     id: workText
@@ -2693,31 +3371,108 @@ FocusScope {
                 }
                 Chevron {
                     anchors.verticalCenter: parent.verticalCenter
-                    turned: work.entry !== null && work.entry.expanded
+                    turned: work.expanded
                     color: workHover.containsMouse ? root.textColor : root.mutedTextColor
                 }
             }
+            Text {
+                id: workSummary
+                objectName: "workSummary"
+                visible: !work.expanded && text.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                x: workRow.width + 12
+                width: Math.max(0, parent.width - x)
+                elide: Text.ElideRight
+                text: !work.entry || work.entry.steps <= 0 ? ""
+                      : work.entry.detail !== "" ? work.entry.detail
+                      : work.entry.steps === 1 ? qsTr("1 step") : qsTr("%1 steps").arg(work.entry.steps)
+                color: root.tint(root.mutedTextColor, 0.7)
+                font.family: root.sansFamily
+                font.pixelSize: root.stepSize - 2
+            }
+            // Shown, a hairline runs on from the header.
             Rectangle {
-                y: work.line / 2
+                visible: work.expanded
+                anchors.verticalCenter: parent.verticalCenter
                 x: workRow.width + 14
-                width: parent.width - x
+                width: Math.max(0, parent.width - x)
                 height: 1
                 color: root.borderColor
             }
-            // What the work did, as the Codex app sums it up, shown only once
-            // the work is opened; a turn of only thinking counts its steps.
+        }
+    }
+
+    // Another agent's exchange (a lapis-peers message, the work it caused
+    // and the agent's answer) folded to one quiet line: who sent it, when,
+    // and the answer's first line ("working…" while the turn runs). It sits
+    // under the person's own thread as a work header does; clicking it shows
+    // the whole exchange in place under it, and again folds it.
+    Component {
+        id: peerBlock
+        Item {
+            id: peerRow
+            objectName: "peerRow"
+            readonly property var entry: parent ? parent.entry : null
+            readonly property var peer: entry && entry.peer ? entry.peer : null
+            readonly property bool expanded: entry !== null && entry.expanded
+            height: Math.max(peerFrom.implicitHeight, root.stepSize + 10)
+            MouseArea {
+                id: peerHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (peerRow.entry) root.togglePeer(peerRow.entry.index)
+            }
+            Row {
+                id: peerLead
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+                Text {
+                    id: peerFrom
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("From %1").arg(root.peerName(peerRow.peer))
+                    color: peerHover.containsMouse ? root.textColor : root.mutedTextColor
+                    font.family: root.sansFamily
+                    font.pixelSize: root.stepSize - 1
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: text.length > 0
+                    text: peerRow.entry ? root.clockLabel(peerRow.entry.at) : ""
+                    color: root.tint(root.mutedTextColor, 0.7)
+                    font.family: root.sansFamily
+                    font.pixelSize: root.stepSize - 2
+                    font.features: { "tnum": 1 }
+                }
+                Chevron {
+                    anchors.verticalCenter: parent.verticalCenter
+                    turned: peerRow.expanded
+                    color: peerHover.containsMouse ? root.textColor : root.mutedTextColor
+                }
+            }
             Text {
-                id: workSummary
-                visible: work.entry !== null && work.entry.expanded && work.entry.steps > 0
-                y: work.line
-                width: parent.width
-                wrapMode: Text.Wrap
-                text: !work.entry ? ""
-                      : work.entry.detail !== "" ? work.entry.detail
-                      : work.entry.steps === 1 ? qsTr("1 step") : qsTr("%1 steps").arg(work.entry.steps)
-                color: root.tint(root.mutedTextColor, 0.75)
+                objectName: "peerReply"
+                visible: !peerRow.expanded
+                anchors.verticalCenter: parent.verticalCenter
+                x: peerLead.width + 12
+                width: Math.max(0, parent.width - x)
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: !peerRow.peer || !peerRow.entry ? ""
+                      : peerRow.peer.working ? qsTr("working…")
+                      : peerRow.entry.body.length > 0 ? peerRow.entry.body : qsTr("no reply")
+                color: root.tint(root.mutedTextColor, 0.7)
                 font.family: root.sansFamily
-                font.pixelSize: root.stepSize - 1
+                font.pixelSize: root.stepSize - 2
+            }
+            // Shown, a hairline runs on from the line, as under a work header.
+            Rectangle {
+                visible: peerRow.expanded
+                anchors.verticalCenter: parent.verticalCenter
+                x: peerLead.width + 14
+                width: Math.max(0, parent.width - x)
+                height: 1
+                color: root.borderColor
             }
         }
     }
@@ -2841,7 +3596,54 @@ FocusScope {
 
     // The bar to type in, as in the Codex and Claude apps: Return sends to
     // the agent, Shift-Return starts a new line, Tab takes lapis's guess.
-    property bool filledFromSuggestion: false
+    // What Tab put in the bar and the offer it came from, until it is sent,
+    // edited at all, or another agent shows. Taking the guess retires its
+    // offer (NextPrompt::used), so `suggestion` is empty by the second Tab:
+    // that Tab compares the bar with this, never with the suggestion.
+    property string filledText: ""
+    property string filledKey: ""
+    readonly property bool filledFromSuggestion: filledText.length > 0 && input.text === filledText
+                                                 && attachments.length === 0
+    // The guess is on screen in the empty bar of the active window.
+    readonly property bool offerShown: suggestion.length > 0 && !waiting && input.text.length === 0
+                                       && input.preeditText.length === 0 && visible && Window.active
+    onOfferShownChanged: if (offerShown) suggestionShown()
+    onSuggestionKeyChanged: if (offerShown) suggestionShown()
+    // Tab, as one key for the whole round: into an empty bar it puts the
+    // guess (to edit); on that guess, unchanged, it sends it; on an empty bar
+    // with nothing offered it moves to the next agent that needs the person,
+    // whose own guess is then offered, so Tab goes on from there. Text the
+    // person edited waits for Return. A held key's repeats do nothing, and a
+    // composition (IME) in progress keeps Tab. A request is never answered:
+    // the bar offers no guess over one and sends nothing to it.
+    function tabStep(repeat) {
+        if (repeat || input.preeditText.length > 0)
+            return
+        if (filledFromSuggestion) {
+            if (waiting) {
+                say(qsTr("Answer the request in the terminal first (Esc)"))
+                return
+            }
+            const key = filledKey
+            if (sendMessage(false))
+                suggestionSent(key)
+            return
+        }
+        if (input.text.length > 0 || attachments.length > 0)
+            return
+        if (suggestion.length > 0 && !waiting) {
+            const key = suggestionKey
+            suggestionShown() // what Tab took was on screen
+            input.text = suggestion
+            input.cursorPosition = input.text.length
+            filledText = input.text
+            filledKey = key
+            suggestionFilled(key)
+            return
+        }
+        if (tabAway && !tabAway())
+            say(qsTr("Nothing else is waiting"), true)
+    }
     property string notice: ""
     // Attached files go as @ mentions, which the CLI reads whatever their
     // type (images are seen as images); quoted when the path has spaces.
@@ -2852,16 +3654,25 @@ FocusScope {
              : text.length === 0 ? mentions.join(" ")
              : input.text.replace(/\s+$/, "") + "\n\n" + mentions.join(" ")
     }
-    function send() {
+    function send() { sendMessage(false) }
+    // `now`: Command-Return, the message taken soonest (see urge); an
+    // ordinary send when the agent is idle or for a slash command. Returns
+    // whether the message went to the agent.
+    function sendMessage(now) {
+        if (!root.attachmentsSendable()) return false // remote copies (startUpload)
         const text = message()
         if (text.trim().length === 0 || !root.submit)
-            return
+            return false
+        if (root.starting) {
+            root.say(qsTr("Not sent: %1 is still starting · the message stays here").arg(root.cliName()))
+            return false
+        }
         // A dialog in the terminal (a picker, settings) would take these
         // keys as its own, so show it instead and keep the message here.
         if (!root.waiting && root.slashCommands && root.screen && root.model
                 && root.model.dialogShowing(root.screen())) {
             root.dialogFound()
-            return
+            return false
         }
         const command = root.slashCommands && /^\/[^\s\/]+/.test(text.trim()) ? text.trim().split(/\s/)[0] : ""
         // A CLI whose screen the view cannot read (any but Claude Code) may
@@ -2872,7 +3683,14 @@ FocusScope {
                          && root.answersInTerminal(text.trim().split(/\s/)[0].slice(1))
         // A turn the file shows ended is not working, whatever the status.
         const working = root.working && !root.turnEnded
-        if (root.submit(text)) {
+        if (!root.waiting && root.tookLeftover())
+            return false
+        if (now === true && working && root.cli === "antigravity" && root.model)
+            root.model.refreshQueueMode()
+        const urgent = now === true && working && command.length === 0 && root.sendsNow
+        // agy sends now by Alt-M on text in its box, with no Return.
+        const typed = urgent && root.cli === "antigravity"
+        if (typed ? (root.typeText !== null && root.typeText(text)) : root.submit(text)) {
             // The prompt shows at once, at the thread's end, until the CLI
             // records it (queued when the agent was working), and is then
             // checked for having been taken.
@@ -2883,9 +3701,12 @@ FocusScope {
                     sentTimeout.restart()
                 }
                 root.checkingText = text
+                root.checkingDraft = { text: input.text, attachments: root.attachments.slice() }
                 root.retried = false
                 root.unsentText = ""
                 sendCheck.restart()
+                if (urgent)
+                    root.urge(text)
             }
             if (uncovers)
                 root.terminalNeeded()
@@ -2895,19 +3716,19 @@ FocusScope {
                 root.quietTicks = 0
                 root.commandSent(text.trim())
             }
-            if (root.filledFromSuggestion && text === root.suggestion)
-                root.suggestionSent()
-            root.filledFromSuggestion = false
+            root.filledText = ""
+            root.filledKey = ""
             root.attachments = []
             input.clear()
             root.following = true
-            list.positionViewAtEnd()
+            root.landOnPerson = true
+            root.followEnd()
             root.notice = ""
-        } else {
-            root.notice = root.waiting ? qsTr("Answer the request in the terminal first (Esc)")
-                                       : qsTr("Not sent: the agent is not ready for input")
-            noticeTimer.restart()
+            return true
         }
+        root.say(root.waiting ? qsTr("Answer the request in the terminal first (Esc)")
+                              : qsTr("Not sent: the agent is not ready for input"))
+        return false
     }
     Timer { id: noticeTimer; interval: 4000; onTriggered: root.notice = "" }
 
@@ -2916,17 +3737,7 @@ FocusScope {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: root.composerInset + composerBox.height + Math.round(root.fontSize * 0.8) + hints.height + 6
-
-        // Room the host keeps above the composer (the factory view's gate
-        // strip); what it puts in `accessory` is laid over it.
-        Item {
-            id: accessorySlot
-            objectName: "visualComposerAccessory"
-            x: composerBox.x
-            width: composerBox.width
-            height: Math.max(0, root.composerInset - 6)
-        }
+        height: composerBox.height + Math.round(root.fontSize * 0.8) + hints.height + 6
 
         // The slash commands that best match what is typed, three at most.
         Rectangle {
@@ -2991,7 +3802,7 @@ FocusScope {
             id: composerBox
             width: Math.min(root.columnWidth, parent.width - 56)
             x: (parent.width - width) / 2
-            y: root.composerInset
+            y: 0
             height: chips.height + inputScroll.height + toolbar.height + 30
             radius: Math.round(root.fontSize * 0.9)
             color: root.raisedColor
@@ -3012,6 +3823,10 @@ FocusScope {
                         id: chip
                         required property string modelData
                         readonly property bool image: root.model ? root.model.isImage(modelData) : false
+                        // A copy on a remote agent's machine: the file here
+                        // gives its picture and name.
+                        readonly property var copy: root.uploads[modelData] || null
+                        readonly property string local: copy ? copy.local : modelData
                         height: Math.round(root.codeSize * 2.2)
                         width: chipRow.implicitWidth + 16
                         radius: 8
@@ -3027,19 +3842,33 @@ FocusScope {
                                 width: visible ? chip.height - 8 : 0
                                 height: chip.height - 8
                                 anchors.verticalCenter: parent.verticalCenter
-                                source: chip.image ? "file://" + chip.modelData : ""
+                                source: chip.image ? "file://" + chip.local : ""
                                 sourceSize.height: 64
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: chip.modelData.split("/").pop()
+                                text: chip.local.split("/").pop()
                                 width: Math.min(implicitWidth, 220)
                                 elide: Text.ElideMiddle
                                 color: root.textColor
                                 font.family: root.sansFamily
                                 font.pixelSize: root.codeSize
+                            }
+                            // Copying to the agent's machine: how far, or that it failed.
+                            Text {
+                                objectName: "attachmentCopy"
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: chip.copy !== null && (chip.copy.token.length > 0
+                                                                || chip.copy.error.length > 0)
+                                text: !chip.copy ? ""
+                                      : chip.copy.error.length > 0 ? qsTr("not copied")
+                                      : qsTr("copying %1%").arg(Math.round(chip.copy.progress * 100))
+                                color: chip.copy && chip.copy.error.length > 0 ? root.faultColor
+                                                                               : root.mutedTextColor
+                                font.family: root.sansFamily
+                                font.pixelSize: root.codeSize - 1
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -3102,13 +3931,22 @@ FocusScope {
                     selectedTextColor: root.textColor
                     font.family: root.sansFamily
                     font.pixelSize: root.fontSize
-                    onTextChanged: if (text.length === 0) root.filledFromSuggestion = false
+                    // Any edit, even one undone, makes it the person's text.
+                    onTextChanged: if (text !== root.filledText) { root.filledText = ""; root.filledKey = "" }
                     Keys.onPressed: function(event) {
                         // AppKit marks arrows as keypad keys; lapis keeps
                         // Command as Meta and Control as Control.
                         const mods = event.modifiers & ~Qt.KeypadModifier
                         const plain = mods === Qt.NoModifier
                         const isReturn = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                        // Tab's round (tabStep); a guess that is a slash
+                        // command still sends on the second Tab.
+                        if (event.key === Qt.Key_Tab && plain
+                                && (root.slashMatches.length === 0 || root.filledFromSuggestion)) {
+                            root.tabStep(event.isAutoRepeat)
+                            event.accepted = true
+                            return
+                        }
                         // The slash list takes arrows, Tab, Return and Escape.
                         if (root.slashMatches.length > 0 && plain) {
                             const count = root.slashMatches.length
@@ -3132,8 +3970,11 @@ FocusScope {
                                 return
                             }
                         }
-                        if (isReturn && (plain || mods === Qt.MetaModifier)) {
+                        if (isReturn && plain) {
                             root.send()
+                            event.accepted = true
+                        } else if (isReturn && mods === Qt.MetaModifier) {
+                            root.sendNow()
                             event.accepted = true
                         } else if (isReturn && mods === Qt.ShiftModifier) {
                             // A plain newline: Qt's own Shift-Return puts a
@@ -3143,18 +3984,6 @@ FocusScope {
                             insert(cursorPosition, "\n")
                             event.accepted = true
                         } else if (root.editKey(input, event.key, mods)) {
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_Tab && plain) {
-                            if (root.suggestion.length > 0 && text.length === 0) {
-                                text = root.suggestion
-                                cursorPosition = text.length
-                                root.filledFromSuggestion = true
-                                root.suggestionFilled()
-                            } else if (root.filledFromSuggestion && text === root.suggestion) {
-                                root.send()
-                            } else if (text.length === 0 && root.tabAway) {
-                                root.tabAway()
-                            }
                             event.accepted = true
                         } else if (event.matches(StandardKey.Copy) && selectedText.length > 0) {
                             root.copy(selectedText)
@@ -3197,42 +4026,69 @@ FocusScope {
                         menuOpen: attachMenu.opened
                         onTriggered: attachMenu.popup(this, 0, -attachMenu.implicitHeight - 6)
                     }
+                    // A choice shows at once, with "…" until the CLI
+                    // confirms it (TranscriptModel::choicePending).
                     BarButton {
                         objectName: "visualModel"
-                        visible: root.model !== null && root.model.model.length > 0
-                        label: root.modelLabel(root.model ? root.model.model : "")
+                        visible: root.model !== null && (root.model.shownModel.length > 0 || root.models.length > 0)
+                        label: root.modelLabel(root.model ? root.model.shownModel : "")
+                               + (root.model && root.model.choicePending ? "…" : "")
                         menu: root.models.length > 0
                         menuOpen: modelMenu.opened
-                        onTriggered: if (root.models.length > 0) modelMenu.popup(this, 0, -modelMenu.implicitHeight - 6)
+                        onTriggered: if (root.models.length > 0) {
+                            root.pickerOpened()
+                            modelMenu.openAbove(this)
+                        }
                     }
                     BarButton {
                         objectName: "visualEffort"
-                        visible: root.efforts.length > 0 || (root.model !== null && root.model.effort.length > 0)
-                        label: (root.model && root.model.effort.length > 0
-                                ? root.effortLabel(root.model.effort)
+                        visible: root.currentEfforts.length > 0 || (root.model !== null && root.model.shownEffort.length > 0)
+                        label: (root.model && root.model.shownEffort.length > 0
+                                ? root.effortLabel(root.model.shownEffort) + (root.model.choicePending ? "…" : "")
                                 : qsTr("Effort"))
-                        menu: root.efforts.length > 0
+                        menu: root.currentEfforts.length > 0
                         menuOpen: effortMenu.opened
-                        onTriggered: if (root.efforts.length > 0) effortMenu.popup(this, 0, -effortMenu.implicitHeight - 6)
+                        onTriggered: if (root.currentEfforts.length > 0) effortMenu.openAbove(this)
+                    }
+                    // This agent's thread, on: turning it off shows this
+                    // agent's terminal (the window's choice, per agent).
+                    ViewKnob {
+                        objectName: "visualViewKnob"
+                        visible: root.viewKnob
+                        anchors.verticalCenter: parent.verticalCenter
+                        on: true
+                        textColor: root.textColor
+                        mutedColor: root.mutedTextColor
+                        fontFamily: root.sansFamily
+                        pixelSize: root.codeSize
+                        barHeight: Math.round(root.fontSize * 1.6)
+                        motion: root.reducedMotion ? 0 : 120
+                        onToggled: root.threadOff()
+                    }
+                    // Why the CLI refused the last choice, in its own words.
+                    Text {
+                        objectName: "visualChoiceRefusal"
+                        visible: root.model !== null && root.model.choiceRefusal.length > 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, Math.max(80, toolbar.width * 0.35))
+                        elide: Text.ElideRight
+                        text: root.model ? root.model.choiceRefusal : ""
+                        color: root.mutedTextColor
+                        font.family: root.sansFamily
+                        font.pixelSize: root.codeSize
                     }
                 }
                 ChoiceMenu {
                     id: modelMenu
+                    objectName: "visualModelMenu"
+                    // Every entry; a long list scrolls.
+                    maxHeight: Math.max(160, root.height * 0.6)
                     // The CLI's own default entry carries a sentence for a
                     // name; it is just "Default" here.
                     choices: root.models.map(m => ({ id: m.id, label: m.id === "default" ? qsTr("Default")
-                                                                                         : (m.name || m.id) }))
-                    // The model the agent reports, matched to an entry by its
-                    // id or its family ("opus" in "claude-opus-5-5").
-                    current: {
-                        const running = root.model ? root.model.model : ""
-                        const exact = root.models.find(m => m.id === running)
-                        if (exact)
-                            return exact.id
-                        const family = root.models.find(m => m.id !== "default" && running.indexOf(m.id) >= 0)
-                        return family ? family.id : ""
-                    }
-                    onChosen: id => root.modelChosen(id)
+                                                                                         : root.entryLabel(m) }))
+                    current: root.currentEntry ? root.currentEntry.id : ""
+                    onChosen: id => root.chooseModel(id)
                 }
                 ChoiceMenu {
                     id: attachMenu
@@ -3241,8 +4097,9 @@ FocusScope {
                 }
                 ChoiceMenu {
                     id: effortMenu
-                    choices: root.efforts.map(e => ({ id: e, label: root.effortLabel(e) }))
-                    current: root.model ? root.model.effort : ""
+                    objectName: "visualEffortMenu"
+                    choices: root.currentEfforts.map(e => ({ id: e, label: root.effortLabel(e) }))
+                    current: root.model ? root.model.shownEffort : ""
                     onChosen: id => root.effortChosen(id)
                 }
                 // How full the context window is: a ring, the share used and
@@ -3253,7 +4110,7 @@ FocusScope {
                     readonly property real used: root.model && root.model.contextWindow > 0
                                                  ? Math.min(1, root.model.contextTokens / root.model.contextWindow) : 0
                     visible: root.model !== null && root.model.contextTokens > 0
-                    anchors.right: sendButton.left
+                    anchors.right: midTurnRow.left
                     anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
                     width: visible ? ring.width + percent.implicitWidth + 6 : 0
@@ -3299,9 +4156,27 @@ FocusScope {
                         font.features: { "tnum": 1 }
                     }
                 }
+                // Who wrote the offered guess, in the guess's own tint, before
+                // the keys that take it; nothing when that is not known.
                 Text {
+                    id: suggestionAuthorText
+                    objectName: "visualSuggestionAuthor"
                     anchors.left: controls.right
                     anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: visible ? Math.min(implicitWidth, parent.width / 3) : 0
+                    visible: root.suggestionAuthor.length > 0 && root.suggestion.length > 0
+                             && root.notice.length === 0 && !root.waiting && input.text.length === 0
+                    text: qsTr("from %1").arg(root.suggestionAuthor)
+                    elide: Text.ElideRight
+                    color: root.tint(root.textColor, 0.62)
+                    font.family: root.sansFamily
+                    font.pixelSize: Math.max(11, root.codeSize - 1)
+                }
+                Text {
+                    objectName: "visualHint"
+                    anchors.left: suggestionAuthorText.visible ? suggestionAuthorText.right : controls.right
+                    anchors.leftMargin: suggestionAuthorText.visible ? 14 : 8
                     anchors.right: contextMeter.left
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
@@ -3309,12 +4184,47 @@ FocusScope {
                     text: root.notice.length > 0 ? root.notice
                         : root.waiting ? (root.waitingReason.length > 0 ? root.waitingReason
                                                                          : qsTr("The agent is waiting on a request"))
-                        : root.suggestion.length > 0 && input.text.length === 0 ? qsTr("Tab to use the suggestion")
+                        : root.suggestion.length > 0 && input.text.length === 0
+                          ? qsTr("Tab to use · again to send · then the next agent")
                         : root.filledFromSuggestion ? qsTr("Tab or Return to send")
                         : ""
-                    color: root.notice.length > 0 || root.waiting ? root.faultColor : root.mutedTextColor
+                    color: (root.notice.length > 0 && !root.noticeQuiet) || root.waiting
+                           ? root.faultColor : root.mutedTextColor
                     font.family: root.sansFamily
                     font.pixelSize: Math.max(11, root.codeSize - 1)
+                }
+                // Mid-turn, beside Stop: "Send now" for what is typed, and
+                // what Stop does to a message already waiting.
+                Row {
+                    id: midTurnRow
+                    readonly property bool offersSendNow: root.sendsNow && root.canSend && !root.waiting
+                                                          && (input.text.trim().length > 0
+                                                              || root.attachments.length > 0)
+                    readonly property bool notesStop: sendButton.stops && root.messageWaiting && !offersSendNow
+                    anchors.right: sendButton.left
+                    anchors.rightMargin: visible ? 6 : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: notesStop || offersSendNow
+                    width: visible ? implicitWidth : 0
+                    spacing: 6
+                    Text {
+                        id: stopNote
+                        objectName: "stopNote"
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: midTurnRow.notesStop
+                        text: root.stopLabel
+                        color: root.mutedTextColor
+                        font.family: root.sansFamily
+                        font.pixelSize: Math.max(11, root.codeSize - 1)
+                    }
+                    BarButton {
+                        id: sendNowButton
+                        objectName: "visualSendNow"
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: midTurnRow.offersSendNow
+                        label: root.sendNowLabel
+                        onTriggered: root.sendNow()
+                    }
                 }
                 // Send, or Stop while a turn runs: Return sends (a message
                 // typed mid-turn queues for the agent), so the button stops.
@@ -3322,9 +4232,11 @@ FocusScope {
                     id: sendButton
                     objectName: "visualSend"
                     readonly property bool stops: root.working && root.interrupt !== null
+                    Accessible.role: Accessible.Button
+                    Accessible.name: stops ? root.stopLabel : qsTr("Send")
                     readonly property bool ready: stops
                                                   || ((input.text.trim().length > 0 || root.attachments.length > 0)
-                                                      && root.canSend && !root.waiting)
+                                                      && root.canSend && !root.waiting && !root.starting)
                     anchors.right: parent.right
                     width: Math.round(root.fontSize * 1.75)
                     height: width
@@ -3354,7 +4266,7 @@ FocusScope {
                         hoverEnabled: true
                         enabled: sendButton.ready
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: sendButton.stops ? root.interrupt() : root.send()
+                        onClicked: sendButton.stops ? root.stop() : root.send()
                     }
                 }
             }
@@ -3365,25 +4277,83 @@ FocusScope {
             anchors.top: composerBox.bottom
             anchors.topMargin: 6
             anchors.horizontalCenter: composerBox.horizontalCenter
-            text: qsTr("Return to send · Shift-Return for a new line · ⌘-click a path to open it · Esc for the terminal")
+            objectName: "visualHints"
+            // Mid-turn: what Return, Command-Return and Escape do for this CLI.
+            text: !root.midTurn || root.cli === ""
+                  ? qsTr("Return to send · Shift-Return for a new line · ⌘-click a path to open it · Esc for the terminal")
+                  : [root.queueMode === "steer" ? qsTr("Return to steer")
+                     : root.queueMode === "immediate" ? qsTr("Return to send") : qsTr("Return to queue"),
+                     root.sendsNow ? qsTr("⌘-Return to %1").arg(root.sendNowLabel.toLowerCase()) : "",
+                     input.text.length > 0 || root.attachments.length > 0 ? qsTr("Esc for the terminal")
+                     : root.messageWaiting ? qsTr("Esc: %1").arg(root.stopLabel.charAt(0).toLowerCase() + root.stopLabel.slice(1))
+                     : qsTr("Esc to stop")].filter(s => s.length > 0).join(" · ")
             color: root.tint(root.mutedTextColor, 0.8)
             font.family: root.sansFamily
             font.pixelSize: Math.max(11, root.codeSize - 3)
         }
     }
 
+    // The CLI's name for a person: what the empty thread and notes call it.
+    function cliName() {
+        return harness === "codex" || cli === "codex" ? qsTr("Codex")
+             : harness === "agy" || cli === "antigravity" ? qsTr("Antigravity")
+             : qsTr("Claude Code")
+    }
     Text {
-        visible: root.model !== null && root.model.count === 0 && !root.model.loading
+        visible: root.model !== null && root.model.count === 0 && !root.model.loading && !root.blank
         anchors.centerIn: parent
         text: qsTr("Nothing saved in this conversation yet")
         color: root.mutedTextColor
         font.family: root.sansFamily
         font.pixelSize: root.stepSize
     }
+    // A new session: which CLI, where, and whether it is ready, until the
+    // first prompt shows.
+    Column {
+        objectName: "visualBlankState"
+        visible: root.blank && root.model !== null && root.model.count === 0
+                 && root.model.pendingEntries.length === 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.max(0, (composerArea.y - height) / 2)
+        width: Math.min(root.columnWidth, parent.width - 56)
+        spacing: Math.round(root.fontSize * 0.4)
+        Text {
+            objectName: "visualBlankTitle"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: root.cliName()
+            color: root.textColor
+            font.family: root.sansFamily
+            font.pixelSize: Math.round(root.fontSize * 1.15)
+            font.weight: Font.DemiBold
+        }
+        Text {
+            objectName: "visualBlankFolder"
+            width: parent.width
+            visible: root.folder.length > 0
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideMiddle
+            text: root.folder
+            color: root.mutedTextColor
+            font.family: root.monoFamily
+            font.pixelSize: root.codeSize
+        }
+        Text {
+            objectName: "visualBlankStatus"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: root.blankStatus.length > 0 ? root.blankStatus
+                  : root.starting ? qsTr("Starting…") : qsTr("Ready for your first message")
+            color: root.tint(root.mutedTextColor, 0.75)
+            font.family: root.sansFamily
+            font.pixelSize: root.stepSize - 1
+        }
+    }
 
     // Back to the newest item; the view follows from there.
     Rectangle {
-        visible: !root.following && list.count > 0
+        objectName: "jumpToLatest"
+        visible: (!root.following || root.anchored) && list.count > 0
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: composerArea.top
         anchors.bottomMargin: 12
@@ -3394,7 +4364,13 @@ FocusScope {
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: { root.following = true; list.positionViewAtEnd() }
+            // To the real end, past other agents' exchanges too.
+            onClicked: {
+                root.landOnPerson = false
+                root.anchored = false
+                root.following = true
+                list.positionViewAtEnd()
+            }
         }
     }
 }

@@ -22,7 +22,6 @@ if(LAPIS_PACKAGE AND LAPIS_SPARKLE_FRAMEWORK)
 endif()
 add_library(lapis_desktop_core STATIC
     src/workspace.cpp src/workspace.hpp src/category_colors.hpp
-    src/workspace_factory.cpp src/factory_state.cpp src/factory_state.hpp
     src/harness_catalog.cpp src/harness_catalog.hpp
     src/workspace_control.cpp src/workspace_control.hpp
     src/alerts.cpp src/alerts.hpp
@@ -33,6 +32,7 @@ add_library(lapis_desktop_core STATIC
     src/platform/process_files.cpp src/platform/process_files.hpp
     src/terminals.cpp src/terminals.hpp
     src/next_prompt.cpp src/next_prompt.hpp
+    src/remote_threads.cpp src/remote_threads.hpp
     src/tab_ranker.cpp src/tab_ranker.hpp
     src/agent_state.cpp src/agent_state.hpp
     src/harness_models.cpp src/harness_models.hpp
@@ -56,6 +56,7 @@ add_library(lapis_desktop_core STATIC
     src/transcript.cpp src/transcript.hpp src/transcript_parts.hpp
     src/transcript_codex.cpp src/transcript_antigravity.cpp
     src/transcript_math.cpp src/transcript_math.hpp
+    src/transcript_table.cpp src/transcript_table.hpp
     src/code_highlight.cpp src/code_highlight.hpp
     src/slash_commands.cpp src/slash_commands.hpp)
 target_include_directories(lapis_desktop_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -77,6 +78,10 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/next_prompt.py)
 file(READ src/next_prompt.py LAPIS_NEXT_PROMPT_SCRIPT)
 configure_file(src/next_prompt_script.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/next_prompt_script.hpp" @ONLY)
+# The remote thread helper, sent to another machine's python3 on stdin.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/remote_thread.py)
+file(READ src/remote_thread.py LAPIS_REMOTE_THREAD_SCRIPT)
+configure_file(src/remote_thread_script.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/remote_thread_script.hpp" @ONLY)
 target_include_directories(lapis_desktop_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(lapis_desktop_core PRIVATE lapis_project_options lapis_session_platform
     lapis_claude_adapter lapis_terminal_hook_relay
@@ -99,7 +104,7 @@ if(APPLE)
     target_link_libraries(lapis_desktop PRIVATE "-framework AppKit")
 endif()
 target_link_libraries(lapis_desktop PRIVATE lapis_project_options lapis_desktop_core Qt6::QuickControls2)
-qt_add_resources(lapis_desktop desktop_qml PREFIX "/" FILES qml/Main.qml qml/Settings.qml qml/AttentionDialog.qml qml/Commands.qml qml/AgentMark.qml qml/Resume.qml qml/Tools.qml qml/Transcript.qml qml/MediaPlayback.qml qml/SettingsPreview.qml qml/FactoryBoard.qml)
+qt_add_resources(lapis_desktop desktop_qml PREFIX "/" FILES qml/Main.qml qml/Settings.qml qml/AttentionDialog.qml qml/Commands.qml qml/AgentMark.qml qml/Resume.qml qml/Tools.qml qml/Transcript.qml qml/MediaPlayback.qml qml/SettingsPreview.qml qml/ViewKnob.qml)
 # A development bundle has its own identity, so macOS never mistakes it for
 # the installed app: `open` would otherwise bring the installed lapis forward,
 # and the two would share notification and preference state.
@@ -179,6 +184,9 @@ if(BUILD_TESTING)
     add_executable(lapis_transcript_tests tests/transcript_test.cpp)
     target_link_libraries(lapis_transcript_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME transcript COMMAND lapis_transcript_tests)
+    add_executable(lapis_transcript_table_tests tests/transcript_table_test.cpp)
+    target_link_libraries(lapis_transcript_table_tests PRIVATE lapis_project_options lapis_desktop_core)
+    add_test(NAME transcript-table COMMAND lapis_transcript_table_tests)
     set_tests_properties(transcript PROPERTIES TIMEOUT 20)
     # The other CLIs' readers, against the synthetic conversations in tests/visual.
     add_executable(lapis_transcript_clis_tests tests/transcript_clis_test.cpp)
@@ -208,7 +216,8 @@ if(BUILD_TESTING)
     set_tests_properties(transcript-keys PROPERTIES TIMEOUT 30)
     add_test(NAME transcript-live COMMAND lapis_transcript_capture --live-checks)
     add_test(NAME transcript-media COMMAND lapis_transcript_capture --media-checks)
-    set_tests_properties(transcript-live transcript-media PROPERTIES TIMEOUT 30)
+    add_test(NAME transcript-picker COMMAND lapis_transcript_capture --picker-checks --height 360)
+    set_tests_properties(transcript-live transcript-media transcript-picker PROPERTIES TIMEOUT 30)
     add_executable(lapis_cell_shapes_tests tests/cell_shapes_test.cpp)
     target_link_libraries(lapis_cell_shapes_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME cell-shapes COMMAND lapis_cell_shapes_tests)
@@ -256,11 +265,37 @@ if(BUILD_TESTING)
     add_test(NAME workspace-sidebar COMMAND lapis_workspace_tests --case sidebar)
     set_tests_properties(workspace-sidebar PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # Links that name an agent, and a registry with the retired homeAgent pin.
+    add_test(NAME workspace-agent-links COMMAND lapis_workspace_tests --case agent-links)
+    set_tests_properties(workspace-agent-links PROPERTIES TIMEOUT 30
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # An agent's own view (its Thread switch) saved with it and read back.
+    add_test(NAME workspace-agent-view COMMAND lapis_workspace_tests --case agent-view)
+    set_tests_properties(workspace-agent-view PROPERTIES TIMEOUT 30
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The visual view's files, with stand-in processes and a restore through
     # the real session service; windowless.
     add_test(NAME workspace-visual-files COMMAND lapis_workspace_tests --case visual-files)
     set_tests_properties(workspace-visual-files PROPERTIES TIMEOUT 60
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # Closing: instant removal, a failed close returning, a relaunch mid-close;
+    # stand-in CLIs under the real session service, windowless.
+    add_test(NAME workspace-closing COMMAND lapis_workspace_tests --case closing)
+    set_tests_properties(workspace-closing PROPERTIES TIMEOUT 90
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # Claude Code agents on another machine: conversation identity and the
+    # mirrored thread, against a stand-in ssh that runs everything here in a
+    # fixture home; windowless, and nothing connects anywhere.
+    add_executable(lapis_remote_thread_tests tests/remote_thread_test.cpp)
+    target_link_libraries(lapis_remote_thread_tests PRIVATE lapis_project_options lapis_desktop_core
+        Qt6::QuickControls2)
+    target_compile_definitions(lapis_remote_thread_tests PRIVATE
+        LAPIS_QML_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml"
+        LAPIS_REMOTE_THREAD_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/src/remote_thread.py")
+    add_dependencies(lapis_remote_thread_tests lapis_session_service)
+    add_test(NAME remote-thread COMMAND lapis_remote_thread_tests)
+    set_tests_properties(remote-thread PROPERTIES TIMEOUT 120
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_STYLE=Basic")
     # These launch the real desktop host or QML windows. On a Mac someone is
     # using they would show windows, so they run only on request.
     set_tests_properties(workspace workspace-remote-hooks workspace-retired-plans
@@ -289,20 +324,20 @@ if(BUILD_TESTING)
     add_test(NAME config COMMAND lapis_config_tests)
     set_tests_properties(config PROPERTIES TIMEOUT 20)
 
-    # The factory view: the judge's file, stage rules, the orchestrator and
-    # the workspace requests; and its window, always offscreen and software.
-    add_executable(lapis_factory_tests tests/factory_test.cpp)
-    target_link_libraries(lapis_factory_tests PRIVATE lapis_project_options lapis_desktop_core)
-    add_test(NAME factory COMMAND lapis_factory_tests)
-    set_tests_properties(factory PROPERTIES TIMEOUT 30
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    add_executable(lapis_factory_ui_tests tests/factory_ui_test.cpp)
-    target_link_libraries(lapis_factory_ui_tests PRIVATE lapis_project_options lapis_desktop_core
+    # The production window's visual view, always offscreen and software: the
+    # sidebar with no bottom block and agent links, a new session opening on
+    # its thread, Tab, Tab, Tab in the thread's bar, and the per-agent Thread
+    # switch.
+    add_executable(lapis_visual_ui_tests tests/visual_ui_test.cpp tests/tab_flow_guesses.hpp)
+    target_link_libraries(lapis_visual_ui_tests PRIVATE lapis_project_options lapis_desktop_core
         Qt6::QuickControls2)
-    target_compile_definitions(lapis_factory_ui_tests PRIVATE
+    target_compile_definitions(lapis_visual_ui_tests PRIVATE
         LAPIS_QML_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/qml/Main.qml")
-    add_test(NAME factory-ui COMMAND lapis_factory_ui_tests --background)
-    set_tests_properties(factory-ui PROPERTIES TIMEOUT 60 RESOURCE_LOCK "qt_gui"
+    add_test(NAME visual-ui COMMAND lapis_visual_ui_tests --background)
+    add_test(NAME visual-new-session COMMAND lapis_visual_ui_tests --background --new-session)
+    add_test(NAME visual-tab-flow COMMAND lapis_visual_ui_tests --background --tab-flow)
+    add_test(NAME visual-view-knob COMMAND lapis_visual_ui_tests --background --view-knob)
+    set_tests_properties(visual-ui visual-new-session visual-tab-flow visual-view-knob PROPERTIES TIMEOUT 60 RESOURCE_LOCK "qt_gui"
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_STYLE=Basic")
 
     add_executable(lapis_tool_status_tests tests/tool_status_test.cpp)

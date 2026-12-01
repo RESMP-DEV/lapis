@@ -1,10 +1,12 @@
 #include "transcript.hpp"
 
 #include "code_highlight.hpp"
+#include "conversation_owner.hpp"
 #include "platform/published_task.hpp"
 #include "slash_commands.hpp"
 #include "transcript_math.hpp"
 #include "transcript_parts.hpp"
+#include "transcript_table.hpp"
 #include <QClipboard>
 #include <QColor>
 #include <QDateTime>
@@ -42,6 +44,7 @@
 #include <algorithm>
 #include <atomic>
 #include <iterator>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -85,7 +88,117 @@ QString duration_text(qint64 ms) {
     return QStringLiteral("%1d %2h").arg(seconds / 86400).arg((seconds % 86400) / 3600);
 }
 
+namespace {
+constexpr QLatin1StringView peer_lead("[lapis-peers message from ");
+
+// What a hook wake says, or a null string: Claude Code records a Stop hook
+// that blocks as "<task-notification><summary>...</summary>
+// </task-notification><system-reminder>Stop hook blocking error from command
+// "...": REASON</system-reminder>".
+QString hook_wake(const QString& text) {
+    static const QRegularExpression wake(
+        QStringLiteral(R"(\A\s*<task-notification>\s*<summary>[^<]*</summary>\s*)"
+                       R"(</task-notification>\s*<system-reminder>\s*\w+ hook blocking error )"
+                       R"(from command "[^\n]*?": (.*?)\s*</system-reminder>\s*\z)"),
+        QRegularExpression::DotMatchesEverythingOption);
+    const auto match = wake.match(text);
+    return match.hasMatch() ? match.captured(1) : QString();
+}
+
+// A lapis-peers message a hook wake delivers: the inbox's preface paragraph
+// ("lapis-peers inbox (not an error): ..."), then the envelope and message.
+// Found by the envelope anywhere in the reason, or by the preface alone (a
+// sender then unknown); the preface is never part of the message.
+std::optional<PeerMessage> peer_wake(const QString& text) {
+    const auto reason = hook_wake(text);
+    if (reason.isNull())
+        return std::nullopt;
+    if (const auto at = reason.indexOf(peer_lead); at >= 0)
+        if (auto message = peer_message(reason.mid(at)))
+            return message;
+    if (!reason.startsWith(QLatin1String("lapis-peers inbox (not an error):")))
+        return std::nullopt;
+    const auto end = reason.indexOf(QLatin1String("\n\n"));
+    PeerMessage out;
+    out.body = end < 0 ? QString() : reason.mid(end + 2).trimmed();
+    return out;
+}
+} // namespace
+
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+std::optional<PeerMessage> peer_message(const QString& text) {
+    if (QStringView(text).trimmed().startsWith(QLatin1String("<task-notification>")))
+        return peer_wake(text);
+    const auto& lead = peer_lead;
+    qsizetype at = 0;
+    while (at < text.size() && text.at(at).isSpace())
+        ++at;
+    if (!QStringView(text).mid(at).startsWith(lead))
+        return std::nullopt;
+    at += lead.size();
+    PeerMessage out;
+    // The sender: "agent 'TITLE' (abcd1234, CATEGORY)", the title as Python
+    // writes a string (in double quotes when it holds a single one,
+    // backslashes escaping), or "an agent on HOST".
+    static const auto agent = QStringLiteral("agent ");
+    static const auto host = QStringLiteral("an agent on ");
+    static const auto reply = QStringLiteral(". Reply with:");
+    qsizetype rest = at;
+    if (QStringView(text).mid(at).startsWith(agent) && at + agent.size() < text.size() &&
+        (text.at(at + agent.size()) == QLatin1Char('\'') ||
+         text.at(at + agent.size()) == QLatin1Char('"'))) {
+        const QChar quote = text.at(at + agent.size());
+        qsizetype i = at + agent.size() + 1;
+        QString title;
+        for (; i < text.size() && text.at(i) != quote && text.at(i) != QLatin1Char('\n'); ++i) {
+            if (text.at(i) == QLatin1Char('\\') && i + 1 < text.size())
+                ++i;
+            title += text.at(i);
+        }
+        if (i >= text.size() || text.at(i) != quote)
+            return std::nullopt;
+        out.from.title = title;
+        rest = i + 1;
+        static const QRegularExpression card(QStringLiteral(R"( \(([^,()\s]*), ([^\n]*?)\)\. )"));
+        if (const auto match = card.match(text, rest, QRegularExpression::NormalMatch,
+                                          QRegularExpression::AnchorAtOffsetMatchOption);
+            match.hasMatch()) {
+            out.from.id = match.captured(1);
+            out.from.category = match.captured(2);
+        }
+    } else if (QStringView(text).mid(at).startsWith(host)) {
+        const auto end = text.indexOf(reply, at);
+        const auto line = text.indexOf(QLatin1Char('\n'), at);
+        if (end >= 0 && (line < 0 || end < line))
+            out.from.host = text.mid(at + host.size(), end - at - host.size()).trimmed();
+    }
+    // The envelope ends at the first "]" that ends its line; the message
+    // follows after a blank line.
+    qsizetype end = -1;
+    for (auto i = text.indexOf(QLatin1Char(']'), rest); i >= 0;
+         i = text.indexOf(QLatin1Char(']'), i + 1))
+        if (i + 1 == text.size() || text.at(i + 1) == QLatin1Char('\n') ||
+            text.at(i + 1) == QLatin1Char('\r')) {
+            end = i;
+            break;
+        }
+    if (end < 0)
+        return std::nullopt;
+    out.body = text.mid(end + 1).trimmed();
+    return out;
+}
+
 namespace detail {
+void mark_peer(Item& prompt) {
+    auto message = peer_message(prompt.body);
+    if (!message)
+        return;
+    prompt.peer = true;
+    prompt.from = std::move(message->from);
+    prompt.body = std::move(message->body);
+}
+
 QString clip(QString text, qsizetype limit) {
     if (text.size() <= limit)
         return text;
@@ -195,8 +308,13 @@ using namespace detail;
 // is "claude-opus-5-5[1m]"; an API name stays as it is.
 QString model_id(QString shown) {
     shown = without_escapes(shown).remove(QLatin1Char('`')).trimmed();
-    if (shown.startsWith(QLatin1String("claude-")))
+    if (shown.startsWith(QLatin1String("claude-")) ||
+        shown.startsWith(QLatin1String("glm-"), Qt::CaseInsensitive))
         return shown.section(QLatin1Char(' '), 0, 0);
+    static const QRegularExpression glm(QStringLiteral(R"(^GLM (\d+(?:\.\d+)?))"),
+                                        QRegularExpression::CaseInsensitiveOption);
+    if (const auto match = glm.match(shown); match.hasMatch())
+        return QStringLiteral("glm-") + match.captured(1);
     static const QRegularExpression name(QStringLiteral(R"(^([A-Za-z]+) (\d+)(?:\.(\d+))?)"));
     const auto match = name.match(shown);
     if (!match.hasMatch())
@@ -480,9 +598,30 @@ std::vector<Piece> pieces(const QString& markdown, bool* missing) {
         add_prose(prose.mid(from));
         prose.clear();
     };
+    // A table runs from its header to the first blank line or line without
+    // a pipe.
+    QStringList table;
+    const auto flush_table = [&] {
+        if (!table.isEmpty())
+            out.push_back({false, {}, table.join(QLatin1Char('\n')), {}, true});
+        table.clear();
+    };
     for (const auto& line : markdown.split(QLatin1Char('\n'))) {
         const auto trimmed = line.trimmed();
         if (fence.isEmpty()) {
+            if (!table.isEmpty()) {
+                if (!trimmed.isEmpty() && trimmed.contains(QLatin1Char('|'))) {
+                    table << line;
+                    continue;
+                }
+                flush_table();
+            }
+            if (!prose.isEmpty() && table_delimiter(line) && table_header(prose.last(), line)) {
+                const auto header = prose.takeLast();
+                flush_prose();
+                table = QStringList{header, line};
+                continue;
+            }
             if (trimmed.startsWith(QLatin1String("```")) ||
                 trimmed.startsWith(QLatin1String("~~~"))) {
                 flush_prose();
@@ -505,6 +644,7 @@ std::vector<Piece> pieces(const QString& markdown, bool* missing) {
     }
     if (!fence.isEmpty()) // an unclosed block still reads as code
         out.push_back({true, language, code.join(QLatin1Char('\n')), {}});
+    flush_table();
     flush_prose();
     return out;
 }
@@ -621,13 +761,15 @@ QStringList Reader::sent() const {
     return out;
 }
 
-void Reader::carry_sent(const Reader& from) {
+void Reader::carry_sent(const Reader& from, bool fresh) {
     if (from.sent_.empty())
         return;
     // Where each was sent, found again by the record of the item before it
     // (the history above a tail moves every index); the end without one.
     const auto size = static_cast<int>(items_.size());
-    const auto place = [this, &from, size](int at) {
+    const auto place = [this, &from, size, fresh](int at) {
+        if (fresh)
+            return 0;
         if (at <= 0 || std::cmp_greater(at, from.items_.size()))
             return size;
         const auto& record = from.items_[static_cast<size_t>(at - 1)].record;
@@ -672,7 +814,27 @@ QString prompt_words(const QString& text) {
     static const QRegularExpression mention(QStringLiteral(R"((^|\s)@("[^"]*"|\S+))"));
     return QString(text).replace(mention, QStringLiteral(" ")).simplified();
 }
+
+// A text's non-empty lines as prompt_words makes them.
+QStringList prompt_lines(const QString& text) {
+    QStringList out;
+    for (const auto& line : text.split(QLatin1Char('\n')))
+        if (auto words = prompt_words(line); !words.isEmpty())
+            out << std::move(words);
+    return out;
+}
 } // namespace
+
+bool holds_prompt(const QString& record, const QString& sent) {
+    const auto lines = prompt_lines(record);
+    const auto wanted = prompt_lines(sent);
+    if (wanted.isEmpty() || wanted.size() > lines.size())
+        return false;
+    for (qsizetype start = 0; start + wanted.size() <= lines.size(); ++start)
+        if (std::equal(wanted.begin(), wanted.end(), lines.begin() + start))
+            return true;
+    return false;
+}
 
 void Reader::taken(Item& prompt) {
     if (sent_.empty())
@@ -687,15 +849,34 @@ void Reader::taken(Item& prompt) {
         return simple == words ||
                (n >= 40 && QStringView(simple).left(n) == QStringView(words).left(n));
     };
-    const auto match = std::find_if(sent_.begin(), sent_.end(), same);
-    if (match == sent_.end())
-        return;
+    auto first = std::find_if(sent_.begin(), sent_.end(), same);
+    auto last = first;
+    if (first == sent_.end()) {
+        // One record holding several sent prompts, joined by the CLI: each
+        // it holds is taken. The sent text keeps its lines (written).
+        const auto held = [&prompt](const Sent& sent) {
+            return holds_prompt(prompt.body, sent.written);
+        };
+        first = std::find_if(sent_.begin(), sent_.end(), held);
+        if (first == sent_.end())
+            return;
+        last = std::find_if(std::make_reverse_iterator(sent_.end()),
+                            std::make_reverse_iterator(first), held)
+                   .base() -
+               1;
+    }
     if (prompt.steered)
         prompt.waited = static_cast<int>(
-            std::count_if(items_.begin() + std::min(match->at, static_cast<int>(items_.size())),
+            std::count_if(items_.begin() + std::min(first->at, static_cast<int>(items_.size())),
                           items_.end(), [](const Item& item) { return item.kind == Kind::tool; }));
     // Prompts are read in order: any sent before it are not coming.
-    sent_.erase(sent_.begin(), match + 1);
+    sent_.erase(sent_.begin(), last + 1);
+}
+
+int Reader::drop_sent(const QString& text) {
+    const auto before = sent_.size();
+    std::erase_if(sent_, [&text](const Sent& sent) { return holds_prompt(text, sent.written); });
+    return static_cast<int>(before - sent_.size());
 }
 
 int Reader::start_task(Task task) {
@@ -732,8 +913,10 @@ int Reader::end_task(Task& task, const QString& status, qint64 at_ms) {
 bool task_running(const Task& task, qint64 alive_ms, qint64 now_ms) {
     if (!task.status.isEmpty())
         return false;
-    if (task.expires_ms > 0 && now_ms >= task.expires_ms)
-        return false;
+    if (task.expires_ms > 0)
+        // A timer or monitor with its own end is waiting until then, however
+        // quiet: one set for three hours is not lost after one.
+        return now_ms < task.expires_ms;
     return now_ms - std::max({alive_ms, task.seen_ms, task.started_ms}) < task_silence_ms;
 }
 
@@ -964,25 +1147,322 @@ bool dialog_showing(const QStringList& screen) {
     return true;
 }
 
-bool composer_holds(const QStringList& screen, const QString& text, Format format) {
+namespace {
+// The CLI's input box as its screen rows show it: the marked row and the
+// lines it holds (blank lines kept), or row -1 when none shows.
+struct InputBox {
+    qsizetype row = -1;
+    QStringList lines;
+};
+
+// Observed under tmux against Claude Code 2.1.322, Codex 0.157.1 and agy
+// 1.5.7 (apps/desktop/tests/transcript_test.cpp, input_boxes_are_read):
+// - Claude Code: "❯" between two rules, continued lines indented.
+// - Codex: "›" with continued lines indented, a blank row, then its status
+//   line ("model · folder · title") and hint row at the screen's foot. A
+//   blank line in a draft is a blank row too. Its echoed prompts' "›" and
+//   its placeholder are faint, so a typed screen drops them.
+// - agy: ">" between two rules (its echoed prompts have a rule above but
+//   none under), blank lines in a draft kept as blank rows. Its placeholder
+//   ("Auto mode: ... (shift+tab to cycle)") is a colour, not faint.
+// agy draws inline, so on a short conversation its box sits high on the
+// screen: the search starts at the lowest row with text, not the screen's
+// last row.
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+InputBox input_box(const QStringList& screen, Format format) {
     const QChar mark = format == Format::claude  ? QChar(0x276F) // ❯
                        : format == Format::codex ? QChar(0x203A) // ›
                                                  : QLatin1Char('>');
-    const auto first_line = text.trimmed().section(QLatin1Char('\n'), 0, 0).simplified();
-    if (first_line.isEmpty())
-        return false;
-    for (qsizetype row = screen.size() - 1; row >= std::max<qsizetype>(0, screen.size() - 16);
-         --row) {
+    // Codex's hint row under its box ("? for shortcuts", "esc to interrupt",
+    // "42% context left") is indented as a continued line would be.
+    static const QRegularExpression hint(
+        QStringLiteral(R"(for shortcuts|context left|esc to |tab to |ctrl\s*\+|enter to )"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto rule = [](const QString& row) {
+        const auto trimmed = row.trimmed();
+        return !trimmed.isEmpty() && trimmed.at(0) == QChar(0x2500);
+    };
+    auto last = screen.size() - 1;
+    while (last >= 0 && screen.at(last).trimmed().isEmpty())
+        --last;
+    // Codex's footer after a blank row: its hint row, its status line
+    // (items joined by " · "), or anything on the screen's last two rows,
+    // where Codex keeps them.
+    const auto codex_footer = [&](qsizetype at) {
+        const auto& text = screen.at(at);
+        return hint.match(text).hasMatch() || text.contains(QStringLiteral(" · ")) ||
+               at >= screen.size() - 2;
+    };
+    for (qsizetype row = last; row >= std::max<qsizetype>(0, last - 15); --row) {
         const auto line = screen.at(row).trimmed();
         if (!line.startsWith(mark))
             continue;
-        // The box's row: what follows the mark, as typed.
-        const auto held = line.mid(1).simplified();
-        const auto n = std::min<qsizetype>({first_line.size(), held.size(), 40});
-        return n > 0 && (n == first_line.size() || n >= 8) &&
-               QStringView(held).left(n) == QStringView(first_line).left(n);
+        QStringList lines{line.mid(1).trimmed()};
+        qsizetype blanks = 0;
+        bool closed = false;
+        for (auto next = row + 1; next < screen.size(); ++next) {
+            const auto& below = screen.at(next);
+            if (below.trimmed().isEmpty()) {
+                // Claude Code's box ends at its rule; a blank row is past it.
+                if (format == Format::claude)
+                    break;
+                ++blanks;
+                continue;
+            }
+            if (rule(below)) {
+                closed = true;
+                break;
+            }
+            if (!below.startsWith(QLatin1Char(' ')) ||
+                (format == Format::codex &&
+                 (blanks > 0 ? codex_footer(next) : hint.match(below).hasMatch())))
+                break;
+            for (; blanks > 0; --blanks)
+                lines << QString();
+            lines << below.trimmed();
+        }
+        // agy's box is closed by a rule; a marked row without one is a
+        // prompt it echoed, and its box is not showing.
+        if (format == Format::antigravity && !closed)
+            continue;
+        return {row, lines};
+    }
+    return {};
+}
+
+// A CLI's placeholder in an empty input box, which the screen may not draw
+// faint.
+bool placeholder(const QString& text, Format format) {
+    static const QRegularExpression agy_mode(
+        QStringLiteral(R"(^[A-Z][A-Za-z-]* mode: .*(?:\(shift\+tab to cycle\)|\.\.\.|…)$)"));
+    const auto truncated = [&](QLatin1StringView full) {
+        if (text == full)
+            return true;
+        const auto strip = text.endsWith(QLatin1String("...")) ? 3
+                           : text.endsWith(QChar(0x2026))      ? 1
+                                                               : 0;
+        if (strip == 0 || text.size() - strip < 8)
+            return false;
+        return full.startsWith(QStringView(text).left(text.size() - strip));
+    };
+    switch (format) {
+    case Format::codex:
+        return truncated(QLatin1StringView("Ask Codex to do anything")) ||
+               truncated(QLatin1StringView("Ask a follow-up question"));
+    case Format::antigravity:
+        return agy_mode.match(text).hasMatch();
+    case Format::claude:
+        break;
     }
     return false;
+}
+} // namespace
+
+bool composer_holds(const QStringList& screen, const QString& text, Format format) {
+    const auto first_line = text.trimmed().section(QLatin1Char('\n'), 0, 0).simplified();
+    if (first_line.isEmpty())
+        return false;
+    const auto box = input_box(screen, format);
+    if (box.row < 0)
+        return false;
+    // The box's row: what follows the mark, as typed.
+    const auto held = box.lines.first().simplified();
+    // Claude Code 2.1.323 shows a long or many-line paste as one
+    // "[Pasted text #1 +16 lines]", counting the paste's line breaks.
+    if (format == Format::claude) {
+        static const QRegularExpression pasted(
+            QStringLiteral(R"(^\[Pasted text #\d+(?: \+(\d+) lines?)?\])"));
+        const auto match = pasted.match(held);
+        if (match.hasMatch()) {
+            if (!match.hasCaptured(1))
+                return true;
+            const auto breaks = match.captured(1).toLongLong();
+            return breaks == text.count(QLatin1Char('\n')) ||
+                   breaks == text.trimmed().count(QLatin1Char('\n'));
+        }
+    }
+    const auto n = std::min<qsizetype>({first_line.size(), held.size(), 40});
+    return n > 0 && (n == first_line.size() || n >= 8) &&
+           QStringView(held).left(n) == QStringView(first_line).left(n);
+}
+
+QString composer_text(const QStringList& screen, Format format) {
+    const auto box = input_box(screen, format);
+    auto text = box.lines.join(QLatin1Char('\n')).trimmed();
+    return placeholder(text, format) ? QString() : text;
+}
+
+bool input_box_showing(const QStringList& screen, Format format) {
+    // The CLIs' own menus (trust, login, update, theme) mark their chosen
+    // line with the same glyph: "› 1. Yes, allow Codex ...", "❯ 1. Claude
+    // account". A marked numbered choice is a menu, not the input box.
+    static const QRegularExpression choice(QStringLiteral(R"(^\d{1,2}[.)]\s)"));
+    const auto box = input_box(screen, format);
+    return box.row >= 0 && !choice.match(box.lines.first()).hasMatch();
+}
+
+bool steer_waiting(const QStringList& screen) {
+    return std::any_of(screen.begin(), screen.end(), [](const QString& row) {
+        return row.contains(QLatin1String("Messages to be submitted after next tool call"));
+    });
+}
+
+QString queue_mode(Format format, bool agy_immediate) {
+    switch (format) {
+    case Format::codex:
+        return QStringLiteral("steer");
+    case Format::antigravity:
+        return agy_immediate ? QStringLiteral("immediate") : QStringLiteral("turn-end");
+    case Format::claude:
+        break;
+    }
+    return QStringLiteral("queue");
+}
+
+bool antigravity_sends_immediately(const QString& settings_path) {
+    QFile file(settings_path);
+    // A settings file is a few kilobytes; a larger one is not agy's.
+    constexpr qint64 most_bytes = qint64{1024} * 1024;
+    if (!file.open(QIODevice::ReadOnly) || file.size() > most_bytes)
+        return false;
+    const auto value = QJsonDocument::fromJson(file.readAll())
+                           .object()
+                           .value(QLatin1String("queuedMessages"))
+                           .toString();
+    return value == QLatin1String("send-immediately");
+}
+
+QStringList efforts(const QString& harness) {
+    // FALLBACK only: the bar uses each model's own levels from its CLI's
+    // listing and comes here when that listing is empty (not yet answered,
+    // or the CLI failed to answer).
+    if (harness == QLatin1String("claude"))
+        return {QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high"),
+                QStringLiteral("xhigh"), QStringLiteral("max")};
+    if (harness == QLatin1String("agy"))
+        return {QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")};
+    return {};
+}
+
+Choice split_level(const QString& shown) {
+    static const QRegularExpression level(QStringLiteral(R"(^(.*?)\s*\(([^()]+)\)$)"));
+    const auto text = shown.trimmed();
+    const auto split = level.match(text);
+    if (!split.hasMatch() || split.captured(1).isEmpty())
+        return {.model = text, .effort = {}};
+    auto effort = split.captured(2).toLower().remove(QLatin1Char(' '));
+    if (effort == QLatin1String("extrahigh"))
+        effort = QStringLiteral("xhigh");
+    return {.model = split.captured(1), .effort = effort};
+}
+
+std::vector<ScreenChoice> screen_choices(const QStringList& screen, Format format) {
+    // A decoration the CLIs draw before a message: ⎿ • ● ✓ ✗ ! and spaces.
+    static const QRegularExpression lead(QStringLiteral(R"(^[^\p{L}]*)"));
+    static const QRegularExpression claude_model(
+        QStringLiteral(R"(^Set model to (.+?)(?: and saved.*| for this session.*)?$)"));
+    static const QRegularExpression claude_effort(QStringLiteral(R"(^Set effort level to (\S+))"));
+    static const QRegularExpression agy_model(
+        QStringLiteral(R"(^Model (?:already )?set to (.+?)\.?$)"));
+    static const QRegularExpression agy_effort(QStringLiteral(R"(^Effort set to (\S+?)\.?$)"));
+    static const QRegularExpression agy_refused(QStringLiteral(
+        R"re((?: has no ".+" effort \(available: |^Invalid model |^Unknown model ID: |^unknown model ))re"));
+    static const QRegularExpression codex_model(
+        QStringLiteral(R"(^Model changed to (\S+)(?: (\S+))?(?: for this conversation)?$)"));
+    std::vector<ScreenChoice> found;
+    for (const auto& row : screen) {
+        const auto text = QString(row).remove(lead).trimmed();
+        if (text.isEmpty())
+            continue;
+        ScreenChoice choice{
+            .kind = ScreenChoice::Kind::model, .model = {}, .effort = {}, .text = text};
+        switch (format) {
+        case Format::claude:
+            if (const auto set = claude_model.match(text); set.hasMatch()) {
+                const auto id = model_id(set.captured(1));
+                choice.model = id.isEmpty() ? set.captured(1).trimmed() : id;
+            } else if (const auto level = claude_effort.match(text); level.hasMatch()) {
+                choice.kind = ScreenChoice::Kind::effort;
+                choice.effort = level.captured(1);
+            } else {
+                continue;
+            }
+            break;
+        case Format::antigravity:
+            if (agy_refused.match(text).hasMatch()) {
+                choice.kind = ScreenChoice::Kind::refused;
+            } else if (const auto set = agy_model.match(text); set.hasMatch()) {
+                const auto split = split_level(set.captured(1));
+                choice.model = split.model;
+                choice.effort = split.effort;
+            } else if (const auto level = agy_effort.match(text); level.hasMatch()) {
+                choice.kind = ScreenChoice::Kind::effort;
+                choice.effort = level.captured(1).toLower();
+            } else {
+                continue;
+            }
+            break;
+        case Format::codex:
+            if (const auto set = codex_model.match(text); set.hasMatch()) {
+                choice.model = set.captured(1);
+                choice.effort = set.captured(2);
+            } else {
+                continue;
+            }
+            break;
+        }
+        found.push_back(std::move(choice));
+    }
+    return found;
+}
+
+Choice screen_model(const QStringList& screen, Format format) {
+    // Box edges and the CLIs' marks before the text.
+    static const QRegularExpression lead(QStringLiteral(R"(^[^\p{L}]*)"));
+    static const QRegularExpression trail(QStringLiteral(R"([\s│|╮╯]*$)"));
+    static const QRegularExpression claude_line(QStringLiteral(
+        R"(^((?:[A-Z][a-z]+) \d+(?:\.\d+)?(?: \(1M context\))?) · (?:Claude|API)\b)"));
+    static const QRegularExpression codex_line(QStringLiteral(
+        R"(^model:\s+([A-Za-z0-9][A-Za-z0-9._:/-]*)(?:\s+(minimal|low|medium|high|xhigh|max))?(?:\s|$))"));
+    for (const auto& row : screen) {
+        const auto text = QString(row).remove(lead).remove(trail);
+        if (text.isEmpty())
+            continue;
+        if (format == Format::claude) {
+            if (const auto match = claude_line.match(text); match.hasMatch())
+                if (const auto id = model_id(match.captured(1)); !id.isEmpty())
+                    return {.model = id, .effort = {}};
+        } else if (format == Format::codex) {
+            if (const auto match = codex_line.match(text); match.hasMatch())
+                return {.model = match.captured(1), .effort = match.captured(2)};
+        }
+    }
+    return {};
+}
+
+bool same_model(const QString& named, const QString& resolved, const QString& reported) {
+    if (named.isEmpty() || reported.isEmpty())
+        return false;
+    if (reported == named || (!resolved.isEmpty() && reported == resolved))
+        return true;
+    // "claude-opus-5-5[1m]" is "claude-opus-5-5" with its context suffix.
+    static const QRegularExpression suffix(QStringLiteral(R"(\[[^\[\]]*\]$)"));
+    if (suffix.match(reported).hasMatch())
+        return false;
+    const auto bare = [](QString id) { return id.remove(suffix); };
+    return bare(named) == reported || (!resolved.isEmpty() && bare(resolved) == reported);
+}
+
+QString antigravity_model_setting(const QString& settings_path) {
+    QFile file(settings_path);
+    constexpr qint64 most_bytes = qint64{1024} * 1024; // as antigravity_sends_immediately
+    if (!file.open(QIODevice::ReadOnly) || file.size() > most_bytes)
+        return {};
+    return QJsonDocument::fromJson(file.readAll())
+        .object()
+        .value(QLatin1String("model"))
+        .toString();
 }
 
 // Cohesive parser/test flow; branching stays local.
@@ -1036,9 +1516,42 @@ QString work_summary(const std::vector<Item>& items, int first, int last, int ex
     return parts.join(QStringLiteral(", "));
 }
 
+int expand_from(const Layout& layout) {
+    if constexpr (expanded_finished_turns <= 0)
+        return expand_none;
+    int finished = 0;
+    for (auto t = layout.turns.size(); t-- > 0;) {
+        // A turn with no end recorded may still be running, whether or not
+        // the view knows the agent works yet.
+        // A turn with no steps (a plain answer) has nothing to show.
+        // Another agent's exchange is not the turn the person comes back to.
+        if (layout.turns[t].live || !layout.turns[t].closed || layout.turns[t].steps == 0 ||
+            layout.turns[t].peer)
+            continue;
+        if (++finished >= expanded_finished_turns)
+            return layout.turns[t].start;
+    }
+    return 0;
+}
+
+int person_anchor(const Layout& layout) {
+    auto row = layout.rows.size();
+    // Back over the folded peer rows at the end...
+    while (row > 0 && layout.rows[row - 1].peer && !layout.rows[row - 1].expanded)
+        --row;
+    if (row == layout.rows.size() || row == 0)
+        return -1;
+    // ...to the last row of a turn the person started.
+    const auto& last = layout.rows[row - 1];
+    if (last.turn < 0 || layout.turns[static_cast<size_t>(last.turn)].peer)
+        return -1;
+    return static_cast<int>(row - 1);
+}
+
 // Cohesive parser/test flow; branching stays local.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
-Layout lay_out(const std::vector<Item>& items, const QSet<int>& expanded, bool live) {
+Layout lay_out(const std::vector<Item>& items, const QSet<int>& toggled, bool live, int expand_from,
+               const QSet<int>& peers_open, bool request_waiting) {
     Layout out;
     const int count = static_cast<int>(items.size());
     std::vector<int> turn_of(items.size(), -1);
@@ -1118,7 +1631,7 @@ Layout lay_out(const std::vector<Item>& items, const QSet<int>& expanded, bool l
         }
         turn.parts.back().last = turn.last;
         // The final reply is the last part's last reply; a running turn's
-        // replies so far are interim, listed in the live box.
+        // replies so far are interim, listed with its steps.
         for (int i = turn.last; !turn.live && i >= turn.parts.back().first; --i)
             if (items[static_cast<size_t>(i)].kind == Kind::reply &&
                 !items[static_cast<size_t>(i)].dropped) {
@@ -1161,6 +1674,24 @@ Layout lay_out(const std::vector<Item>& items, const QSet<int>& expanded, bool l
         }
         if (turn.closed && turn.steps > 0)
             turn.summary = work_summary(items, end + 1, turn.last, turn.final_reply);
+        // Another agent's message starts a peer turn, which folds to one row
+        // unless something in it is for the person: a prompt of theirs it
+        // read mid-turn, a question to them with no answer yet, or (the last
+        // turn) a request waiting in the terminal.
+        const auto& lead = items[static_cast<size_t>(turn.start)];
+        turn.peer = lead.kind == Kind::prompt && lead.peer;
+        if (!turn.peer)
+            continue;
+        turn.held = request_waiting && t + 1 == out.turns.size();
+        for (int i = end + 1; i <= turn.last && !turn.held; ++i) {
+            const auto& item = items[static_cast<size_t>(i)];
+            if (item.dropped)
+                continue;
+            turn.held =
+                (item.kind == Kind::prompt && !item.queued && !item.peer) ||
+                (item.kind == Kind::tool && !item.answered && item.title == QLatin1String("Asked"));
+        }
+        turn.folded = !turn.held && !peers_open.contains(turn.start);
     }
 
     out.rows.reserve(items.size());
@@ -1182,6 +1713,22 @@ Layout lay_out(const std::vector<Item>& items, const QSet<int>& expanded, bool l
             // A background task's wake-up starts a turn but is not worth a line.
             return !item.dropped && !item.quiet && item.kind != Kind::turn;
         };
+        // Prompts still waiting in the CLI's queue come last, in order.
+        const auto queued_rows = [&] {
+            for (int at = header_end[static_cast<size_t>(t)] + 1; at <= turn.last; ++at) {
+                const auto& item = items[static_cast<size_t>(at)];
+                if (item.kind == Kind::prompt && item.queued && !item.dropped)
+                    out.rows.push_back({.item = at, .turn = t});
+            }
+        };
+        if (turn.peer && !turn.held) {
+            out.rows.push_back(
+                {.item = turn.start, .turn = t, .expanded = !turn.folded, .peer = true});
+            if (turn.folded) {
+                queued_rows();
+                continue;
+            }
+        }
         for (int at = turn.start; at <= header_end[static_cast<size_t>(t)]; ++at)
             if (shown(at))
                 out.rows.push_back({.item = at, .turn = t});
@@ -1192,15 +1739,16 @@ Layout lay_out(const std::vector<Item>& items, const QSet<int>& expanded, bool l
                 for (int at = part.lead; at < part.first; ++at)
                     if (shown(at))
                         out.rows.push_back({.item = at, .turn = t});
-            if (turn.live && p + 1 == turn.parts.size()) {
-                out.rows.push_back({.item = -1, .turn = t, .part = number, .live = true});
+            const bool running = turn.live && p + 1 == turn.parts.size();
+            if (part.steps == 0 && !running)
                 continue;
-            }
-            if (part.steps == 0)
+            const bool expanded = (part.lead >= expand_from) != toggled.contains(part.lead);
+            out.rows.push_back(
+                {.item = -1, .turn = t, .part = number, .live = running, .expanded = expanded});
+            if (!expanded)
                 continue;
-            out.rows.push_back({.item = -1, .turn = t, .part = number});
-            if (!expanded.contains(part.lead))
-                continue;
+            // A running part's replies so far are interim: final_reply is
+            // -1, so they list with its steps.
             for (int at = part.first; at <= part.last; ++at) {
                 const auto& item = items[static_cast<size_t>(at)];
                 if (at != turn.final_reply && item.kind != Kind::prompt && shown(at))
@@ -1210,12 +1758,7 @@ Layout lay_out(const std::vector<Item>& items, const QSet<int>& expanded, bool l
         // The final reply closes the turn, after any work shown above it.
         if (turn.final_reply >= 0 && !turn.live)
             out.rows.push_back({.item = turn.final_reply, .turn = t});
-        // Prompts still waiting in the CLI's queue come last, in order.
-        for (int at = header_end[static_cast<size_t>(t)] + 1; at <= turn.last; ++at) {
-            const auto& item = items[static_cast<size_t>(at)];
-            if (item.kind == Kind::prompt && item.queued && !item.dropped)
-                out.rows.push_back({.item = at, .turn = t});
-        }
+        queued_rows();
     }
     return out;
 }
@@ -1531,9 +2074,28 @@ int ClaudeReader::add(const QByteArray& line) {
             auto item = make(Kind::prompt, {}, clip(unwrap_pastes(text).trimmed(), body_chars));
             item.queued = true;
             taken(item);
+            mark_peer(item);
             queued_.emplace_back(text, first);
             push(std::move(item));
             return first;
+        }
+        if (operation == QLatin1String("popAll")) {
+            // The whole queue taken at once (an interrupt sends it on as one
+            // prompt, or it goes back to the input box): every entry its
+            // content holds, or all of them when it names none.
+            int changed_at = -1;
+            std::erase_if(queued_, [&](const auto& entry) {
+                if (!text.trimmed().isEmpty() && !holds_prompt(text, entry.first))
+                    return false;
+                if (entry.second >= 0) {
+                    auto& item = items_[static_cast<size_t>(entry.second)];
+                    item.queued = false;
+                    item.dropped = true;
+                    changed_at = changed_at < 0 ? entry.second : std::min(changed_at, entry.second);
+                }
+                return true;
+            });
+            return changed_at;
         }
         auto waiting = queued_.begin();
         if (operation != QLatin1String("dequeue") || !text.isEmpty())
@@ -1611,6 +2173,19 @@ int ClaudeReader::add(const QByteArray& line) {
             push(make(Kind::notice, QStringLiteral("Interrupted")));
             return;
         }
+        if (raw.startsWith(QLatin1String("<task-notification>")) && peer_message(raw)) {
+            // Another agent's message delivered by a hook wake reads as one
+            // pasted in: a peer prompt starting its turn.
+            status_.compacting_since = 0;
+            compact_item_ = -1;
+            auto item = make(Kind::prompt, {}, raw);
+            item.starts_turn = true;
+            mark_peer(item); // whole: a clipped wake would lose its end
+            item.body = clip(item.body, body_chars);
+            push(std::move(item));
+            prompted = true;
+            return;
+        }
         if (raw.startsWith(QLatin1String("<task-notification>"))) {
             // It ends (or, for a monitor's event, checks) its task, whose
             // step shows the result when opened.
@@ -1653,7 +2228,10 @@ int ClaudeReader::add(const QByteArray& line) {
         compact_item_ = -1;
         auto item = make(Kind::prompt, {}, clip(unwrap_pastes(text).trimmed(), body_chars));
         item.starts_turn = true;
+        // Matched as sent first: a message lapis pasted in for another
+        // agent is waited for with its envelope.
         taken(item);
+        mark_peer(item);
         push(std::move(item));
         prompted = true;
     };
@@ -1878,7 +2456,8 @@ void trim_to_turns(Layout& layout) {
 
 bool same_content(const Layout& a, const std::vector<Item>& a_items, const Row& x, const Layout& b,
                   const std::vector<Item>& b_items, const Row& y) {
-    if (x.in_work != y.in_work || x.live != y.live || (x.item < 0) != (y.item < 0))
+    if (x.in_work != y.in_work || x.live != y.live || x.peer != y.peer ||
+        (x.peer && x.expanded != y.expanded) || (x.item < 0) != (y.item < 0))
         return false;
     const auto same_item = [&](int i, int j) {
         const auto& p = a_items[static_cast<size_t>(i)];
@@ -1886,8 +2465,15 @@ bool same_content(const Layout& a, const std::vector<Item>& a_items, const Row& 
         return p.kind == q.kind && p.record == q.record && p.title == q.title && p.body == q.body &&
                p.result == q.result && p.answered == q.answered && p.failed == q.failed &&
                p.queued == q.queued && p.steered == q.steered && p.at_ms == q.at_ms &&
-               p.duration_ms == q.duration_ms && (p.task < 0) == (q.task < 0);
+               p.duration_ms == q.duration_ms && (p.task < 0) == (q.task < 0) && p.peer == q.peer &&
+               p.from == q.from;
     };
+    if (x.peer) {
+        // A peer turn's row also shows its reply.
+        const int r = a.turns[static_cast<size_t>(x.turn)].final_reply;
+        const int s = b.turns[static_cast<size_t>(y.turn)].final_reply;
+        return same_item(x.item, y.item) && (r < 0) == (s < 0) && (r < 0 || same_item(r, s));
+    }
     if (x.item >= 0)
         return same_item(x.item, y.item);
     const auto& s = a.turns[static_cast<size_t>(x.turn)];
@@ -1904,6 +2490,9 @@ qint64 Reader::footprint() const {
     for (const auto& item : items_) {
         bytes += text(item.title) + text(item.body) + text(item.detail) + text(item.result) +
                  text(item.tool_id) + text(item.record);
+        if (item.peer)
+            bytes += text(item.from.title) + text(item.from.id) + text(item.from.category) +
+                     text(item.from.host);
         bytes += static_cast<qint64>(item.diff.capacity()) * static_cast<qint64>(sizeof(DiffLine));
         for (const auto& line : item.diff)
             bytes += text(line.text);
@@ -2035,20 +2624,68 @@ void TranscriptModel::drain() {
 }
 
 transcript::Format TranscriptModel::format_for(const QString& path) const {
-    return forced_format_ ? *forced_format_ : transcript::format_of(path);
+    if (forced_format_)
+        return *forced_format_;
+    if (path.isEmpty() && blank_format_)
+        return *blank_format_;
+    return transcript::format_of(path);
 }
 
 int TranscriptModel::rowCount(const QModelIndex& parent) const {
     return parent.isValid() ? 0 : static_cast<int>(layout_.rows.size());
 }
 
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 QVariant TranscriptModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || std::cmp_greater_equal(index.row(), layout_.rows.size()))
         return {};
     const auto& row = layout_.rows[static_cast<size_t>(index.row())];
+    if (row.peer) {
+        // A peer turn's row: who wrote, when, and the first line of the
+        // agent's answer to it.
+        const auto& turn = layout_.turns[static_cast<size_t>(row.turn)];
+        const auto& items = reader_->items();
+        const auto& message = items[static_cast<size_t>(row.item)];
+        switch (role) {
+        case KindRole:
+            return QStringLiteral("peer");
+        case TitleRole:
+            return !message.from.title.isEmpty() ? message.from.title
+                   : !message.from.host.isEmpty()
+                       ? QStringLiteral("an agent on %1").arg(message.from.host)
+                       : QStringLiteral("a peer agent");
+        case BodyRole:
+            return turn.final_reply >= 0
+                       ? transcript::detail::first_line(
+                             items[static_cast<size_t>(turn.final_reply)].body.trimmed())
+                       : QString();
+        case DetailRole:
+            return turn.summary;
+        case ExpandedRole:
+            return row.expanded;
+        case StepsRole:
+            return turn.steps;
+        case DurationRole:
+            return turn.duration_ms;
+        case PeerRole: {
+            auto peer = item_value(message, row.item, PeerRole).toMap();
+            peer.insert(QStringLiteral("working"), !turn.closed && turn.final_reply < 0);
+            peer.insert(QStringLiteral("message"), transcript::detail::first_line(message.body));
+            return peer;
+        }
+        case InWorkRole:
+        case OpenedRole:
+        case QueuedRole:
+        case SteeredRole:
+            return false;
+        default:
+            return item_data(row.item, role);
+        }
+    }
     if (row.item < 0) {
-        // A part's "Worked for" row, standing for its folded work, or the
-        // running turn's live work box.
+        // A part's "Worked for" header over its steps, or the running
+        // turn's live header.
         const auto& turn = layout_.turns[static_cast<size_t>(row.turn)];
         const auto& part = turn.parts[static_cast<size_t>(row.part)];
         switch (role) {
@@ -2069,7 +2706,7 @@ QVariant TranscriptModel::data(const QModelIndex& index, int role) const {
         case DurationRole:
             return part.duration_ms;
         case ExpandedRole:
-            return !row.live && expanded_.contains(part.lead);
+            return row.expanded;
         case DiffRole:
             return QVariantList{};
         case AddedRole:
@@ -2087,6 +2724,7 @@ QVariant TranscriptModel::data(const QModelIndex& index, int role) const {
         case AfterStepRole:
         case InWorkRole:
         case SteeredRole:
+        case OpenedRole:
             return false;
         default:
             return QString();
@@ -2095,6 +2733,8 @@ QVariant TranscriptModel::data(const QModelIndex& index, int role) const {
     switch (role) {
     case InWorkRole:
         return row.in_work;
+    case OpenedRole:
+        return opened_.contains(row.item);
     case ExpandedRole:
         return false;
     case StepsRole:
@@ -2182,7 +2822,8 @@ QString TranscriptModel::task_file(const transcript::Task& task) const {
     using transcript::Format;
     using transcript::Task;
     const QFileInfo here(path_);
-    if (path_.isEmpty())
+    // A remote thread's task files are on that machine: not mirrored.
+    if (path_.isEmpty() || remote())
         return {};
     if (task.type != Task::Type::subagent || task.id.isEmpty()) {
         // agy names its task logs as file:// URLs.
@@ -2486,6 +3127,7 @@ QVariant TranscriptModel::item_value(const transcript::Item& item, int index, in
         return {};
     case InWorkRole:
     case ExpandedRole:
+    case OpenedRole:
         return false;
     case StepsRole:
         return 0;
@@ -2527,6 +3169,13 @@ QVariant TranscriptModel::item_value(const transcript::Item& item, int index, in
         return item.at_ms;
     case DurationRole:
         return item.duration_ms;
+    case PeerRole:
+        if (!item.peer)
+            return {};
+        return QVariantMap{{QStringLiteral("title"), item.from.title},
+                           {QStringLiteral("id"), item.from.id},
+                           {QStringLiteral("category"), item.from.category},
+                           {QStringLiteral("host"), item.from.host}};
     default:
         return {};
     }
@@ -2543,7 +3192,8 @@ QHash<int, QByteArray> TranscriptModel::role_names() {
         {RecordRole, "record"},     {ExpandedRole, "expanded"}, {InWorkRole, "inWork"},
         {StepsRole, "steps"},       {QueuedRole, "queued"},     {AtRole, "at"},
         {DurationRole, "duration"}, {SteeredRole, "steered"},   {WaitedRole, "waited"},
-        {ItemRole, "item"},         {TaskRole, "task"}};
+        {ItemRole, "item"},         {TaskRole, "task"},         {OpenedRole, "opened"},
+        {PeerRole, "peer"}};
 }
 
 QVariantMap TranscriptModel::itemEntry(int item) const {
@@ -2616,6 +3266,9 @@ namespace {
 // A row's identity across layouts: its item; for a part's "Worked for" row,
 // minus (its lead + 1); for the live row, that less 2^40.
 qint64 row_key(const transcript::Layout& layout, const transcript::Row& row) {
+    // A peer turn's row stands apart from its message's own row under it.
+    if (row.peer)
+        return -(row.item + 1) - qint64{2'199'023'255'552}; // 2^41
     if (row.item >= 0)
         return row.item;
     const auto& turn = layout.turns[static_cast<size_t>(row.turn)];
@@ -2624,7 +3277,7 @@ qint64 row_key(const transcript::Layout& layout, const transcript::Row& row) {
 }
 // The last item a row's look depends on.
 int row_depends_on(const transcript::Layout& layout, const transcript::Row& row) {
-    return row.item >= 0 ? row.item : layout.turns[static_cast<size_t>(row.turn)].last;
+    return row.item >= 0 && !row.peer ? row.item : layout.turns[static_cast<size_t>(row.turn)].last;
 }
 bool same_row(const transcript::Layout& a, const transcript::Row& x, const transcript::Layout& b,
               const transcript::Row& y) {
@@ -2663,8 +3316,12 @@ void TranscriptModel::relayout(int changed) {
     // Rows kept whose item, or whose turn's timing, changed are redrawn.
     int first = -1;
     int last = -1;
+    // The last turn's peer row is redrawn every time: its reply line follows
+    // the agent's working state too, which no item records.
+    const auto last_turn = static_cast<int>(layout_.turns.size()) - 1;
     for (size_t i = 0; i < layout_.rows.size(); ++i)
-        if (row_depends_on(layout_, layout_.rows[i]) >= changed) {
+        if (row_depends_on(layout_, layout_.rows[i]) >= changed ||
+            (layout_.rows[i].peer && layout_.rows[i].turn == last_turn)) {
             if (first < 0)
                 first = static_cast<int>(i);
             last = static_cast<int>(i);
@@ -2678,7 +3335,10 @@ void TranscriptModel::relayout(int changed) {
 }
 
 void TranscriptModel::showLive(int changed) {
-    const bool running = !layout_.turns.empty() && layout_.turns.back().live;
+    // Another agent's exchange folded to its row shows no live header: the
+    // row says it is working.
+    const bool running =
+        !layout_.turns.empty() && layout_.turns.back().live && !layout_.turns.back().folded;
     if (!running)
         live_steps_.clear();
     else
@@ -2703,8 +3363,11 @@ void TranscriptModel::setLive(bool live) {
 }
 
 void TranscriptModel::noteSent(const QString& text, bool queued) {
-    if (path_.isEmpty())
+    // Nothing shown; an agent whose CLI saved nothing yet still waits.
+    if (path_.isEmpty() && !blank_format_)
         return;
+    if (queued)
+        refreshQueueMode(); // agy's setting can change while it runs
     reader_->note_sent(text, queued);
     notePending();
 }
@@ -2734,7 +3397,7 @@ void TranscriptModel::toggleWork(int row) {
     if (row < 0 || std::cmp_greater_equal(row, layout_.rows.size()))
         return;
     const auto& shown = layout_.rows[static_cast<size_t>(row)];
-    if (shown.item >= 0 || shown.live)
+    if (shown.item >= 0)
         return;
     const int lead =
         layout_.turns[static_cast<size_t>(shown.turn)].parts[static_cast<size_t>(shown.part)].lead;
@@ -2742,6 +3405,38 @@ void TranscriptModel::toggleWork(int row) {
         expanded_.insert(lead);
     relayout(std::numeric_limits<int>::max());
     emit dataChanged(index(row), index(row), {ExpandedRole});
+}
+
+void TranscriptModel::togglePeer(int row) {
+    if (row < 0 || std::cmp_greater_equal(row, layout_.rows.size()))
+        return;
+    const auto& shown = layout_.rows[static_cast<size_t>(row)];
+    if (!shown.peer)
+        return;
+    const int item = shown.item;
+    if (!opened_.remove(item))
+        opened_.insert(item);
+    relayout(std::numeric_limits<int>::max());
+    emit dataChanged(index(row), index(row), {ExpandedRole});
+}
+
+void TranscriptModel::setRequestWaiting(bool waiting) {
+    if (waiting == request_waiting_)
+        return;
+    request_waiting_ = waiting;
+    relayout(std::numeric_limits<int>::max());
+    emit requestWaitingChanged();
+}
+
+void TranscriptModel::toggleStep(int row) {
+    if (row < 0 || std::cmp_greater_equal(row, layout_.rows.size()))
+        return;
+    const int item = layout_.rows[static_cast<size_t>(row)].item;
+    if (item < 0)
+        return;
+    if (!opened_.remove(item))
+        opened_.insert(item);
+    emit dataChanged(index(row), index(row), {OpenedRole});
 }
 
 QStringList TranscriptModel::pastedFiles() const {
@@ -2831,6 +3526,7 @@ const TranscriptModel::ReplyParts& TranscriptModel::reply_parts(const QString& m
             QVariantMap{{QStringLiteral("code"), piece.code},
                         {QStringLiteral("language"), piece.language},
                         {QStringLiteral("text"), piece.text},
+                        {QStringLiteral("table"), piece.table},
                         {QStringLiteral("media"),
                          media ? QVariant(media_map(piece.media)) : QVariant::fromValue(nullptr)}});
     }
@@ -2846,10 +3542,14 @@ const TranscriptModel::ReplyParts& TranscriptModel::reply_parts(const QString& m
 }
 
 QVariantList TranscriptModel::pieces(const QString& markdown) const {
+    if (remote())
+        return remotePieces(markdown);
     return reply_parts(markdown).pieces;
 }
 
 QVariantList TranscriptModel::replyMedia(const QString& markdown) const {
+    if (remote())
+        return {};
     return reply_parts(markdown).media;
 }
 
@@ -2862,8 +3562,59 @@ void TranscriptModel::style(QQuickTextDocument* target, const QString& markdown,
     // The reply is put together in a document of its own, which nothing
     // lays out, and then copied into the view's in one edit: the view lays
     // the text out once, not after the import and again after the styling.
-    QTextDocument& shown = *target->textDocument();
     QTextDocument document;
+    transcript::detail::compose(document, markdown, style);
+
+    // Tables left in prose (inside a list or quote; a reply's own tables are
+    // pieces of their own): a thin grid in the theme's quiet border color,
+    // roomy cells and a bolder header. (Qt Quick draws only a table's whole
+    // grid, not rules per cell or full cell backgrounds.)
+    const auto size = std::max(8, style.value(QStringLiteral("size")).toInt());
+    const auto border = style.value(QStringLiteral("borderColor")).value<QColor>();
+    QTextCursor cursor(&document);
+    cursor.beginEditBlock();
+    for (auto* frame : document.rootFrame()->childFrames()) {
+        auto* table = qobject_cast<QTextTable*>(frame);
+        if (table == nullptr)
+            continue;
+        auto format = table->format();
+        format.setBorderCollapse(true);
+        format.setBorder(1);
+        format.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+        if (border.isValid())
+            format.setBorderBrush(border);
+        format.setCellSpacing(0);
+        format.setCellPadding(size * 0.5);
+        format.setTopMargin(size * 0.3);
+        format.setBottomMargin(size * 0.3);
+        table->setFormat(format);
+        for (int column = 0; column < table->columns(); ++column) {
+            QTextCursor header_cell = table->cellAt(0, column).firstCursorPosition();
+            header_cell.setPosition(table->cellAt(0, column).lastPosition(),
+                                    QTextCursor::KeepAnchor);
+            QTextCharFormat bold;
+            bold.setFontWeight(QFont::DemiBold);
+            header_cell.mergeCharFormat(bold);
+        }
+    }
+    cursor.endEditBlock();
+    transcript::detail::present(*target->textDocument(), document, style);
+}
+
+namespace {
+// A block's markdown quote depth, 0 outside quotes.
+int quote_level(const QTextBlockFormat& format) {
+    return std::max(0, format.intProperty(QTextFormat::BlockQuoteLevel));
+}
+// How far each quote level sets its text in at body size `size`: room for
+// the bar the view draws at its left edge and a gap after it.
+qreal quote_margin(int size) { return std::round(size * 0.9); }
+} // namespace
+
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void transcript::detail::compose(QTextDocument& document, const QString& markdown,
+                                 const QVariantMap& style) {
     document.setUndoRedoEnabled(false);
     const auto size = std::max(8, style.value(QStringLiteral("size")).toInt());
     const auto code_size = std::max(8, style.value(QStringLiteral("codeSize")).toInt());
@@ -2915,6 +3666,13 @@ void TranscriptModel::style(QQuickTextDocument* target, const QString& markdown,
                                      : level > 0                   ? size * 0.3
                                      : block.textList() != nullptr ? size * 0.25
                                                                    : size * 0.65);
+        // A quote keeps the reply's color and is set in by a narrow margin
+        // per level, not the importer's 40 px, where the view draws its bar
+        // (quoteBars).
+        if (const int quote = quote_level(block_format); quote > 0) {
+            block_format.setLeftMargin(quote * quote_margin(size));
+            block_format.setRightMargin(0);
+        }
         first = false;
         // A code block the reply's pieces did not split out (indented, or
         // fenced inside a quote) keeps the code well; code inside a sentence
@@ -2977,50 +3735,60 @@ void TranscriptModel::style(QQuickTextDocument* target, const QString& markdown,
         found.mergeCharFormat(format);
     }
 
-    // Tables: a thin grid in the theme's quiet border color, roomy cells and
-    // a bolder header. (Qt Quick draws only a table's whole grid, not rules
-    // per cell or full cell backgrounds, so a rows-only look is not
-    // available here.)
-    const auto border = style.value(QStringLiteral("borderColor")).value<QColor>();
-    for (auto* frame : document.rootFrame()->childFrames()) {
-        auto* table = qobject_cast<QTextTable*>(frame);
-        if (table == nullptr)
-            continue;
-        auto format = table->format();
-        format.setBorderCollapse(true);
-        format.setBorder(1);
-        format.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-        if (border.isValid())
-            format.setBorderBrush(border);
-        format.setCellSpacing(0);
-        format.setCellPadding(size * 0.5);
-        format.setTopMargin(size * 0.3);
-        format.setBottomMargin(size * 0.3);
-        table->setFormat(format);
-        for (int column = 0; column < table->columns(); ++column) {
-            QTextCursor header_cell = table->cellAt(0, column).firstCursorPosition();
-            header_cell.setPosition(table->cellAt(0, column).lastPosition(),
-                                    QTextCursor::KeepAnchor);
-            QTextCharFormat bold;
-            bold.setFontWeight(QFont::DemiBold);
-            header_cell.mergeCharFormat(bold);
-        }
-    }
-
-    // A quote reads quieter than the reply around it.
-    const auto quote = style.value(QStringLiteral("quoteColor")).value<QColor>();
-    if (quote.isValid())
-        for (auto block = document.begin(); block.isValid(); block = block.next())
-            if (block.blockFormat().hasProperty(QTextFormat::BlockQuoteLevel) &&
-                block.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) > 0) {
-                QTextCursor quoted(block);
-                quoted.select(QTextCursor::BlockUnderCursor);
-                QTextCharFormat format;
-                format.setForeground(quote);
-                quoted.mergeCharFormat(format);
-            }
     cursor.endEditBlock();
+}
 
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+QVariantList TranscriptModel::quoteBars(QQuickTextDocument* target) const {
+    QVariantList bars;
+    if (target == nullptr || target->textDocument() == nullptr)
+        return bars;
+    const auto& document = *target->textDocument();
+    // One bar per level for each run of blocks at that level or deeper:
+    // nested quotes show a bar each, side by side.
+    struct Open {
+        int start{};
+        int end{};
+        qreal x{};
+    };
+    std::vector<Open> open; // open[level - 1]
+    const auto close = [&](size_t keep) {
+        while (open.size() > keep) {
+            const auto& bar = open.back();
+            bars.append(QVariantMap{{QStringLiteral("start"), bar.start},
+                                    {QStringLiteral("end"), bar.end},
+                                    {QStringLiteral("x"), bar.x},
+                                    {QStringLiteral("level"), static_cast<int>(open.size())}});
+            open.pop_back();
+        }
+    };
+    for (auto block = document.begin(); block.isValid(); block = block.next()) {
+        const auto format = block.blockFormat();
+        const int level = quote_level(format);
+        close(static_cast<size_t>(level));
+        if (level == 0)
+            continue;
+        // The quote's own margin, past the indent of a list it sits in. A
+        // list inside the quote is indented within it, so its bar stays at
+        // the quote's edge.
+        const qreal step = format.leftMargin() / level;
+        const qreal base =
+            block.textList() == nullptr ? format.indent() * document.indentWidth() : 0;
+        const int end = block.position() + std::max(0, block.length() - 1);
+        for (auto& bar : open)
+            bar.end = end;
+        while (static_cast<int>(open.size()) < level)
+            open.push_back({block.position(), end, base + step * static_cast<qreal>(open.size())});
+    }
+    close(0);
+    return bars;
+}
+
+void transcript::detail::present(QTextDocument& shown, const QTextDocument& document,
+                                 const QVariantMap& style) {
+    QFont base(style.value(QStringLiteral("sans")).toString());
+    base.setPixelSize(std::max(8, style.value(QStringLiteral("size")).toInt()));
     shown.setUndoRedoEnabled(false);
     shown.clear(); // before the font changes, so the old text is not laid out again
     shown.setDefaultFont(base);
@@ -3044,10 +3812,15 @@ void TranscriptModel::style(QQuickTextDocument* target, const QString& markdown,
 }
 
 QVariantList TranscriptModel::slashCommands(const QString& harness, const QString& folder) const {
+    // Another machine's commands and skills are not on this Mac: the CLI's own.
+    if (remote())
+        return slash_commands(harness, {}, {});
     return slash_commands(harness, QDir::homePath(), folder);
 }
 
 QVariantList TranscriptModel::media(const QString& text) const {
+    if (remote())
+        return {};
     QVariantList out;
     for (const auto& item : transcript::find_media(text))
         out.append(media_map(item));
@@ -3160,7 +3933,9 @@ void TranscriptModel::hoverLink(QQuickTextDocument* target, const QString& link)
 
 QString TranscriptModel::pathAt(QQuickTextDocument* source, int position,
                                 const QString& folder) const {
-    if (source == nullptr || source->textDocument() == nullptr)
+    // A remote thread's paths are that machine's; a same-named file here
+    // must never open.
+    if (source == nullptr || source->textDocument() == nullptr || remote())
         return {};
     return transcript::path_at(source->textDocument()->toPlainText(), position, folder);
 }
@@ -3205,6 +3980,8 @@ QVariantList TranscriptModel::editors() const {
 // Cohesive positional parser flow; callers and tests pin it.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters,readability-function-cognitive-complexity)
 bool TranscriptModel::openPath(const QString& target, const QString& choice) const {
+    if (remote()) // another machine's path: nothing here opens for it
+        return false;
     static const QRegularExpression line(QStringLiteral(R"((:\d+){1,2}$)"));
     const auto suffix = line.match(target).captured(0);
     auto path = target.left(target.size() - suffix.size());
@@ -3274,6 +4051,222 @@ bool TranscriptModel::dialogShowing(const QStringList& screen) const {
 
 bool TranscriptModel::composerHolds(const QStringList& screen, const QString& text) const {
     return transcript::composer_holds(screen, text, format());
+}
+
+QString TranscriptModel::composerText(const QStringList& screen) const {
+    return transcript::composer_text(screen, format());
+}
+
+bool TranscriptModel::inputBoxShowing(const QStringList& screen) const {
+    return transcript::input_box_showing(screen, format());
+}
+
+bool TranscriptModel::steerWaiting(const QStringList& screen) const {
+    return format() == transcript::Format::codex && transcript::steer_waiting(screen);
+}
+
+QStringList TranscriptModel::efforts(const QString& harness) const {
+    return transcript::efforts(harness);
+}
+
+void TranscriptModel::refreshQueueMode() {
+    // Only agy's depends on a setting; a small file, read when asked.
+    const bool immediate = format() == transcript::Format::antigravity &&
+                           transcript::antigravity_sends_immediately(agySettingsPath());
+    auto mode = transcript::queue_mode(format(), immediate);
+    if (mode == queue_mode_)
+        return;
+    queue_mode_ = std::move(mode);
+    emit queueModeChanged();
+}
+
+QString TranscriptModel::agySettingsPath() const {
+    return agy_settings_.isEmpty() ? QDir(conversation_owner::antigravity_home())
+                                         .filePath(QStringLiteral("settings.json"))
+                                   : agy_settings_;
+}
+
+// A choice stands while the records report what they did when it was made;
+// once they report something else (the next answer, Claude Code's "Set
+// model to" record), the records are shown again.
+QString TranscriptModel::choiceKey() const {
+    if (!path_.isEmpty() || shown_agent_.isEmpty())
+        return path_;
+    return QStringLiteral("agent:") + shown_agent_;
+}
+
+const TranscriptModel::Chosen* TranscriptModel::chosen() const {
+    const auto key = choiceKey();
+    if (key.isEmpty())
+        return nullptr;
+    const auto found = chosen_.constFind(key);
+    return found == chosen_.cend() ? nullptr : &found.value();
+}
+
+TranscriptModel::Started TranscriptModel::known() const {
+    auto started = started_;
+    if (started.from == QLatin1String("launch") || shown_agent_.isEmpty())
+        return started;
+    // What the CLI's own start screen said beats a default lapis looked up.
+    const auto screen = screen_models_.constFind(shown_agent_);
+    if (screen == screen_models_.cend() || screen->model.isEmpty())
+        return started;
+    if (screen->model != started.model)
+        started.resolved.clear();
+    started.model = screen->model;
+    if (!screen->effort.isEmpty() || started.effort.isEmpty())
+        started.effort = screen->effort;
+    started.from = QStringLiteral("screen");
+    return started;
+}
+
+QString TranscriptModel::shownModel() const {
+    const auto* choice = chosen();
+    if (choice && !choice->model.isEmpty() && choice->reported_model == model())
+        return choice->model;
+    // Before the records report a model, what it was started with; after,
+    // that name while they report the same model by its API id, so the
+    // label does not change for the same model.
+    const auto started = known();
+    if (model().isEmpty() || transcript::same_model(started.model, started.resolved, model()))
+        return started.model.isEmpty() ? model() : started.model;
+    return model();
+}
+
+QString TranscriptModel::shownEffort() const {
+    const auto* choice = chosen();
+    if (choice && !choice->effort.isEmpty() && choice->reported_effort == effort())
+        return choice->effort;
+    if (!effort().isEmpty())
+        return effort();
+    // The level it was started with, while it still runs that model.
+    const auto started = known();
+    return model().isEmpty() || transcript::same_model(started.model, started.resolved, model())
+               ? started.effort
+               : QString();
+}
+
+bool TranscriptModel::choicePending() const {
+    const auto* choice = chosen();
+    return choice && choice->pending &&
+           ((!choice->model.isEmpty() && choice->reported_model == model()) ||
+            (!choice->effort.isEmpty() && choice->reported_effort == effort()));
+}
+
+QString TranscriptModel::choiceRefusal() const {
+    // Until the next choice, or the records report a change.
+    const auto* choice = chosen();
+    return choice && choice->reported_model == model() && choice->reported_effort == effort()
+               ? choice->refusal
+               : QString();
+}
+
+namespace {
+QHash<QString, int> choice_lines(const std::vector<transcript::ScreenChoice>& choices) {
+    QHash<QString, int> lines;
+    for (const auto& choice : choices)
+        ++lines[choice.text];
+    return lines;
+}
+} // namespace
+
+void TranscriptModel::choose(const QString& model, const QString& effort, const QString& label,
+                             const QStringList& screen) {
+    const auto key = choiceKey();
+    if (key.isEmpty() || (model.isEmpty() && effort.isEmpty()))
+        return;
+    auto& choice = chosen_[key];
+    // An earlier choice the records have since moved past no longer shows.
+    if (choice.reported_model != this->model())
+        choice.model.clear();
+    if (choice.reported_effort != this->effort())
+        choice.effort.clear();
+    choice.reported_model = this->model();
+    choice.reported_effort = this->effort();
+    choice.before_model = choice.model;
+    choice.before_effort = choice.effort;
+    if (!model.isEmpty())
+        choice.model = model;
+    // A model sent with no level takes the CLI's own level for it, which
+    // the records or the screen will say.
+    choice.effort = effort;
+    choice.pending = true;
+    choice.refusal.clear();
+    choice.seen = choice_lines(transcript::screen_choices(screen, format()));
+    choice.setting = format() == transcript::Format::antigravity && !label.isEmpty()
+                         ? transcript::antigravity_model_setting(agySettingsPath())
+                         : QString();
+    emit statusChanged();
+}
+
+void TranscriptModel::watchChoice(const QStringList& screen) {
+    const auto found = chosen_.find(choiceKey());
+    if (found == chosen_.end() || !found->pending)
+        return;
+    auto& choice = found.value();
+    // The newest line not already showing at the choice answers it.
+    auto seen = choice.seen;
+    const auto lines = transcript::screen_choices(screen, format());
+    std::optional<transcript::ScreenChoice> answer;
+    for (const auto& line : lines) {
+        if (seen.value(line.text) > 0)
+            --seen[line.text];
+        else
+            answer = line;
+    }
+    // agy's /model <name> saves the model as its default: a new saved
+    // default is the same answer when the screen's line was missed.
+    if (!answer && format() == transcript::Format::antigravity && !choice.model.isEmpty()) {
+        const auto setting = transcript::antigravity_model_setting(agySettingsPath());
+        if (!setting.isEmpty() && setting != choice.setting) {
+            const auto split = transcript::split_level(setting);
+            answer = transcript::ScreenChoice{.kind = transcript::ScreenChoice::Kind::model,
+                                              .model = split.model,
+                                              .effort = split.effort,
+                                              .text = setting};
+        }
+    }
+    if (!answer)
+        return;
+    choice.pending = false;
+    switch (answer->kind) {
+    case transcript::ScreenChoice::Kind::refused:
+        // What showed before the choice again, with the CLI's reason.
+        choice.model = choice.before_model;
+        choice.effort = choice.before_effort;
+        choice.refusal = answer->text;
+        break;
+    case transcript::ScreenChoice::Kind::model:
+        // What the CLI says it set, as it names it.
+        choice.model = answer->model;
+        choice.reported_model = model();
+        if (!answer->effort.isEmpty()) {
+            choice.effort = answer->effort;
+            choice.reported_effort = effort();
+        }
+        break;
+    case transcript::ScreenChoice::Kind::effort:
+        choice.effort = answer->effort;
+        choice.reported_effort = effort();
+        break;
+    }
+    emit statusChanged();
+}
+
+void TranscriptModel::readStartScreen(const QStringList& screen) {
+    if (shown_agent_.isEmpty() || !path_.isEmpty() || started_.from == QLatin1String("launch") ||
+        screen_models_.contains(shown_agent_))
+        return;
+    const auto named = transcript::screen_model(screen, format());
+    if (named.model.isEmpty())
+        return;
+    screen_models_.insert(shown_agent_, named);
+    emit statusChanged();
+}
+
+void TranscriptModel::forgetSent(const QString& text) {
+    if (reader_->drop_sent(text) > 0)
+        notePending();
 }
 
 QVariantMap TranscriptModel::fonts() const {
@@ -3392,8 +4385,16 @@ QString transcript::selection_text(const QTextDocument& document, int start, int
     return clean_copy(out);
 }
 
-transcript::Layout TranscriptModel::layoutNow() const {
-    auto layout = transcript::lay_out(reader_->items(), expanded_, live_);
+transcript::Layout TranscriptModel::layoutNow() const { return layoutOf(*reader_); }
+
+transcript::Layout TranscriptModel::layoutOf(const transcript::Reader& reader) const {
+    if (expand_from_ < 0) {
+        // First laid out: fix where turns start open (the turns lay out the
+        // same whatever is open, so a folded layout finds them).
+        expand_from_ = transcript::expand_from(transcript::lay_out(reader.items(), {}, live_));
+    }
+    auto layout = transcript::lay_out(reader.items(), expanded_, live_, expand_from_, opened_,
+                                      request_waiting_);
     if (tail_)
         transcript::trim_to_turns(layout);
     return layout;
@@ -3423,7 +4424,86 @@ bool read_on(const QString& path, transcript::Reader& reader, qint64& offset, QB
 // One cohesive switch state machine; the reader/layout reset stays local.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void TranscriptModel::setPath(const QString& path) {
-    if (path == path_)
+    // A path set directly (tools, tests) names no agent.
+    const bool was_blank = blank_format_.has_value();
+    shown_agent_.clear();
+    blank_format_.reset();
+    const bool had_started = started_ != Started{};
+    started_ = {};
+    showPath(path, was_blank && path.isEmpty());
+    if (had_started)
+        emit statusChanged();
+}
+
+QVariantMap TranscriptModel::shown() const {
+    if (shown_agent_.isEmpty() && path_.isEmpty())
+        return {};
+    return {{QStringLiteral("agent"), shown_agent_},
+            {QStringLiteral("harness"),
+             blank_format_ ? transcript::format_name(*blank_format_) : QString()},
+            {QStringLiteral("path"), path_}};
+}
+
+void TranscriptModel::setShown(const QVariantMap& shown) {
+    const auto agent = shown.value(QStringLiteral("agent")).toString();
+    const auto path = shown.value(QStringLiteral("path")).toString();
+    const auto harness = shown.value(QStringLiteral("harness")).toString();
+    const auto blank =
+        path.isEmpty() && !agent.isEmpty() ? transcript::format_named(harness) : std::nullopt;
+    const auto given = shown.value(QStringLiteral("started")).toMap();
+    Started started;
+    if (!agent.isEmpty())
+        started = {.model = given.value(QStringLiteral("model")).toString(),
+                   .effort = given.value(QStringLiteral("effort")).toString(),
+                   .resolved = given.value(QStringLiteral("resolved")).toString(),
+                   .from = given.value(QStringLiteral("from")).toString()};
+    if (agent == shown_agent_ && path == path_ && blank == blank_format_) {
+        // The same conversation; its CLI's list may have answered since.
+        if (started != started_) {
+            started_ = std::move(started);
+            emit statusChanged();
+        }
+        return;
+    }
+    started_ = std::move(started);
+    // A choice made before the CLI saved a file is that file's once it shows.
+    if (const auto waiting = chosen_.find(QStringLiteral("agent:") + agent);
+        !agent.isEmpty() && !path.isEmpty() && waiting != chosen_.end()) {
+        // A copy: erasing the entry ends the reference.
+        auto choice = waiting.value();
+        chosen_.erase(waiting);
+        if (!chosen_.contains(path))
+            chosen_.insert(path, std::move(choice));
+    }
+    // Prompts sent before this agent's CLI saved anything wait for it, kept
+    // apart from whatever shows next.
+    if (path_.isEmpty() && blank_format_ && !shown_agent_.isEmpty() && !reader_->sent().empty())
+        blank_sent_[shown_agent_] = reader_->clone();
+    const bool restart = path.isEmpty() && path_.isEmpty();
+    shown_agent_ = agent;
+    blank_format_ = blank;
+    showPath(path, restart);
+    // This agent's started model and choice, never the one shown before.
+    emit statusChanged();
+    const auto waiting = blank_sent_.find(agent);
+    if (agent.isEmpty() || waiting == blank_sent_.end())
+        return;
+    if (path.isEmpty()) {
+        if (waiting->second->format() == reader_->format())
+            reader_->carry_sent(*waiting->second);
+    } else {
+        // The file the CLI started: the prompts it already holds are taken.
+        reader_->carry_sent(*waiting->second, true);
+    }
+    blank_sent_.erase(waiting);
+    relayout(std::numeric_limits<int>::max());
+    notePending();
+}
+
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void TranscriptModel::showPath(const QString& path, bool force) {
+    if (path == path_ && !force)
         return;
     ++generation_;
     const bool was_loading = loading_;
@@ -3439,6 +4519,8 @@ void TranscriptModel::setPath(const QString& path) {
         saved.expanded = expanded_;
         saved.view = view_;
         saved.shown = ++shown_clock_;
+        saved.opened = opened_;
+        saved.expand_from = expand_from_;
         keep(std::move(saved));
     } else if (!path_.isEmpty()) {
         // Keep the in-flight reading (and every prompt sent to it) for the
@@ -3449,6 +4531,8 @@ void TranscriptModel::setPath(const QString& path) {
             in_flight->reader->carry_sent(*reader_);
             in_flight->expanded = expanded_;
             in_flight->view = view_;
+            in_flight->opened = opened_;
+            in_flight->expand_from = expand_from_;
             in_flight->tail = tail_;
         } else {
             Parsed saved;
@@ -3459,13 +4543,35 @@ void TranscriptModel::setPath(const QString& path) {
             saved.expanded = expanded_;
             saved.view = view_;
             saved.shown = ++shown_clock_;
+            saved.opened = opened_;
+            saved.expand_from = expand_from_;
             saved.tail = tail_;
             saved.catch_up_shown = true;
             keep(std::move(saved));
         }
     }
     const auto format = format_for(path);
+    // Keep what was read whole; a tail is dropped, and the whole reading
+    // still under way is kept when it arrives.
+    if (!path_.isEmpty() && !tail_ && !loading_) {
+        // Named field by field: main's tail/catch_up_shown default to false,
+        // and the thread's opened rows and expansion point carry over.
+        Parsed whole;
+        whole.path = path_;
+        whole.reader = reader_->clone();
+        whole.offset = offset_;
+        whole.pending = pending_;
+        whole.expanded = expanded_;
+        whole.view = view_;
+        whole.bytes = 0;
+        whole.shown = ++shown_clock_;
+        whole.opened = opened_;
+        whole.expand_from = expand_from_;
+        keep(std::move(whole));
+    }
     expanded_.clear();
+    opened_.clear();
+    expand_from_ = -1;
     view_.clear();
     tail_ = false;
     loading_ = false;
@@ -3503,6 +4609,8 @@ void TranscriptModel::setPath(const QString& path) {
             offset_ = hit->offset;
             pending_ = hit->pending;
             expanded_ = hit->expanded;
+            opened_ = hit->opened;
+            expand_from_ = hit->expand_from;
             view_ = hit->view;
             loading_ = true;
             hit->catch_up_shown = true;
@@ -3513,6 +4621,8 @@ void TranscriptModel::setPath(const QString& path) {
             offset_ = hit->offset;
             pending_ = std::move(hit->pending);
             expanded_ = std::move(hit->expanded);
+            opened_ = std::move(hit->opened);
+            expand_from_ = hit->expand_from;
             view_ = std::move(hit->view);
             kept_.erase(hit);
             // What the CLI wrote since it was last shown, before the rows are
@@ -3523,6 +4633,8 @@ void TranscriptModel::setPath(const QString& path) {
                 offset_ = 0;
                 pending_.clear();
                 expanded_.clear();
+                opened_.clear();
+                expand_from_ = -1;
                 view_.clear();
             }
         }
@@ -3537,11 +4649,11 @@ void TranscriptModel::setPath(const QString& path) {
         loading_ = read.tail;
         background_load = tail_ && !loads_.contains(path);
     }
+    // Each conversation shows its own choice (shownModel).
+    const bool chose = chosen_.contains(path_) || chosen_.contains(path);
     path_ = path;
     live_tasks_.clear();
-    auto next = transcript::lay_out(next_reader->items(), expanded_, live_);
-    if (tail_)
-        transcript::trim_to_turns(next);
+    auto next = layoutOf(*next_reader);
     // The old reader and rows stay consistent through reset notification; both
     // are swapped only after that notification has begun.
     beginResetModel();
@@ -3555,9 +4667,12 @@ void TranscriptModel::setPath(const QString& path) {
         emit loadingChanged();
     emit countChanged();
     noteStatus();
+    if (chose)
+        emit statusChanged();
     showLive(0);
     updateRunning();
     notePending();
+    refreshQueueMode();
     auto* watcher = findChild<QFileSystemWatcher*>();
     if (watcher == nullptr) {
         watcher = new QFileSystemWatcher(this);
@@ -3633,6 +4748,8 @@ void TranscriptModel::received(const QString& path, transcript::Read read, bool 
         whole.offset = read.offset;
         whole.pending = std::move(read.pending);
         whole.shown = ahead ? 0 : ++shown_clock_;
+        whole.opened = {};
+        whole.expand_from = -1;
         keep(std::move(whole));
     }
     if (!tail)
@@ -3644,20 +4761,35 @@ void TranscriptModel::adopt(transcript::Read read, bool appended) {
     read.reader->carry_sent(*reader_);
     const auto& old_items = reader_->items();
     const auto& new_items = read.reader->items();
-    // Opened work stays open where its items line up at the end.
-    QSet<int> expanded = expanded_;
-    if (!appended) {
-        expanded.clear();
-        const auto shift = static_cast<int>(new_items.size()) - static_cast<int>(old_items.size());
-        for (const int lead : std::as_const(expanded_)) {
-            const int moved = lead + shift;
-            if (moved >= 0 && std::cmp_less(moved, new_items.size()) &&
-                new_items[static_cast<size_t>(moved)].record ==
-                    old_items[static_cast<size_t>(lead)].record)
-                expanded.insert(moved);
+    // Shown or folded work and opened steps stay so where their items line
+    // up at the end, and turns open by default from the same item. A reading
+    // that only appended to the shown one (a warm catch-up) keeps every item
+    // where it was, so its state carries over unchanged.
+    const auto shift =
+        appended ? 0 : static_cast<int>(new_items.size()) - static_cast<int>(old_items.size());
+    const auto moved = [&](const QSet<int>& marked) {
+        if (appended)
+            return marked;
+        QSet<int> out;
+        for (const int at : marked) {
+            const int to = at + shift;
+            if (to >= 0 && std::cmp_less(to, new_items.size()) &&
+                std::cmp_less(at, old_items.size()) &&
+                new_items[static_cast<size_t>(to)].record ==
+                    old_items[static_cast<size_t>(at)].record)
+                out.insert(to);
         }
-    }
-    auto next = transcript::lay_out(new_items, expanded, live_);
+        return out;
+    };
+    auto expanded = moved(expanded_);
+    auto opened = moved(opened_);
+    // expand_none is no item: it stays, never shifted (nor overflowed).
+    if (expand_from_ < 0)
+        expand_from_ = transcript::expand_from(transcript::lay_out(new_items, {}, live_));
+    else if (expand_from_ != transcript::expand_none)
+        expand_from_ = std::max(0, expand_from_ + shift);
+    auto next =
+        transcript::lay_out(new_items, expanded, live_, expand_from_, opened, request_waiting_);
     if (read.tail)
         transcript::trim_to_turns(next);
     // The view notes its place, the rows are replaced at once, and it goes
@@ -3672,6 +4804,7 @@ void TranscriptModel::adopt(transcript::Read read, bool appended) {
     const auto old_reader = std::exchange(reader_, std::move(read.reader));
     layout_ = std::move(next);
     expanded_ = std::move(expanded);
+    opened_ = std::move(opened);
     offset_ = read.offset;
     pending_ = std::move(read.pending);
     tail_ = read.tail;
@@ -3856,6 +4989,7 @@ void TranscriptModel::apply(std::unique_ptr<transcript::Reader> reader, qint64 o
     reader_ = std::move(reader);
     live_tasks_.clear();
     tail_ = false;
+    expand_from_ = -1; // the whole file: its items may sit elsewhere than the tail's
     layout_ = layoutNow();
     offset_ = offset;
     pending_ = std::move(pending);
@@ -3898,5 +5032,49 @@ void TranscriptModel::noteStatus() {
         return;
     shown_status_ = reader_->status();
     emit statusChanged();
+}
+
+// Remote threads (remote_threads.hpp) ----------------------------------------
+
+QVariantList TranscriptModel::remotePieces(const QString& markdown) const {
+    // Prose and code as pieces() splits them, with no media: a path a reply
+    // names is that machine's, so it is never looked up here and stays text.
+    QVariantList out;
+    QStringList lines;
+    QString fence;
+    QString language;
+    const auto add = [&out](bool code, const QString& kind, const QString& text) {
+        if (!code && text.trimmed().isEmpty())
+            return;
+        out.append(QVariantMap{{QStringLiteral("code"), code},
+                               {QStringLiteral("language"), kind},
+                               {QStringLiteral("text"), code ? text : text.trimmed()},
+                               {QStringLiteral("media"), QVariant::fromValue(nullptr)}});
+    };
+    for (const auto& line : markdown.split(QLatin1Char('\n'))) {
+        const auto trimmed = line.trimmed();
+        if (fence.isEmpty()) {
+            if (trimmed.startsWith(QLatin1String("```")) ||
+                trimmed.startsWith(QLatin1String("~~~"))) {
+                add(false, {}, lines.join(QLatin1Char('\n')));
+                lines.clear();
+                qsizetype length = 0;
+                while (length < trimmed.size() && trimmed[length] == trimmed[0])
+                    ++length;
+                fence = trimmed.left(length);
+                language = trimmed.mid(length).trimmed().section(QLatin1Char(' '), 0, 0);
+                continue;
+            }
+            lines << line;
+        } else if (trimmed.startsWith(fence) && trimmed.mid(fence.size()).trimmed().isEmpty()) {
+            add(true, language, lines.join(QLatin1Char('\n')));
+            lines.clear();
+            fence.clear();
+        } else {
+            lines << line;
+        }
+    }
+    add(!fence.isEmpty(), language, lines.join(QLatin1Char('\n')));
+    return out;
 }
 } // namespace lapis::desktop

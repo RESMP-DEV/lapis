@@ -15,7 +15,7 @@ ApplicationWindow {
     minimumWidth: 640
     minimumHeight: 480
     objectName: "workspaceWindow"
-    color: backgroundColor
+    color: chrome.base
     title: windowTitle
 
     // Context objects: workspace, app and config are always objects (a window
@@ -47,6 +47,67 @@ ApplicationWindow {
     readonly property color paneColor: backgroundColor
     readonly property int chromeRadius: appearance ? appearance.cornerRadius : 2
     readonly property int motionDuration: appearance ? appearance.motionDuration : 100
+    // Every eased colour change in the chrome (hover, press, selection, a drop
+    // target, a status) takes this one transition. It starts on the change
+    // and is retargeted by the next, so it never holds input back.
+    readonly property int colorDuration: 150
+    readonly property bool colorMotion: motionEnabled && !chromeSwapping
+
+    // The chrome's colours. While a thread (the visual view) covers the stage,
+    // the sidebar, the window around the stage, the stage's frame, the top bar
+    // and the strip take the thread's theme, so the side panel belongs to the
+    // page beside it, as an editor's does; with a terminal showing they keep
+    // the window theme. Terminals keep their own colours either way.
+    readonly property var windowTones: ({
+        thread: false,
+        base: backgroundColor, panel: surfaceColor, panelEdge: borderColor, stage: paneColor,
+        card: cardColor, hover: hoveredCardColor, press: focusedColor, border: borderColor,
+        text: textColor, muted: mutedTextColor, accent: focusedBorderColor,
+        activity: activityColor, attention: attentionColor, fault: faultColor, plenty: plentyColor,
+        categories: appearance && appearance.categoryColors ? appearance.categoryColors : ({}),
+        quietCategories: appearance && appearance.categoryQuietColors ? appearance.categoryQuietColors : ({})
+    })
+    // A thread theme's chrome, from its own roles: the panel is the theme's
+    // recessed tone (its code well, as Tokyo Night's side bar is), the gaps
+    // around the stage share it, and the stage's frame is the page. Category
+    // hues and the attention colour come from a window theme of the same kind
+    // (light or dark) as the thread, so a light page gets a light sidebar.
+    function threadTones(c) {
+        const light = c.dark === false
+        let kin = appearance
+        if (!appearance || (appearance.light === true) !== light) {
+            const name = visualSettings[light ? "lightWindowTheme" : "darkWindowTheme"]
+            kin = config.themes.find(theme => theme.name === name) || appearance
+        }
+        const panel = c.code
+        return {
+            thread: true,
+            base: panel, panel: panel, panelEdge: panel, stage: c.background,
+            card: c.background, hover: Qt.tint(panel, Qt.alpha(c.text, 0.07)),
+            press: Qt.tint(panel, Qt.alpha(c.text, 0.12)), border: c.border,
+            text: c.text, muted: c.muted, accent: c.accent,
+            activity: c.accent, attention: kin ? kin.attention : attentionColor, fault: c.fault, plenty: c.added,
+            categories: kin && kin.categoryColors ? kin.categoryColors : ({}),
+            quietCategories: kin && kin.categoryQuietColors ? kin.categoryQuietColors : ({})
+        }
+    }
+    readonly property var chromeTarget: visualView.visible ? threadTones(visualView.colors) : windowTones
+    // `chrome` (beside the stage) and `windowPalette` (dialogs and the rest)
+    // are written only by applyChrome, and every eased colour reads one of
+    // them: a change of palette (a theme, light or dark, a thread replacing a
+    // terminal) then lands everywhere in the same frame as the thread itself,
+    // with no eased half-way colour. Only state changes within a palette ease.
+    property var chrome: windowTones
+    property var windowPalette: windowTones
+    property bool chromeSwapping: false
+    onChromeTargetChanged: applyChrome()
+    onWindowTonesChanged: applyChrome()
+    function applyChrome() {
+        chromeSwapping = true
+        windowPalette = windowTones
+        chrome = chromeTarget
+        chromeSwapping = false
+    }
     // One fixed-width family for the terminal and every machine readout (paths,
     // shortcut hints, states, counts). Human names and prose use the UI face.
     readonly property string monoFamily: liveTerminal.resolvedFontFamily
@@ -67,17 +128,24 @@ ApplicationWindow {
     readonly property string densityMode: config.densityName
     readonly property int chromeFont: densityMode === "minimal" ? Math.max(12, uiFont - 1) : uiFont
     readonly property int readoutFont: Math.max(11, chromeFont - 1)
-    // The sidebar's names follow the terminal text size (three quarters of
-    // it, never under the chrome's size), and its width grows with them.
-    readonly property int sidebarFont: Math.max(chromeFont, Math.min(chromeFont + 8, Math.round(terminalFontSize * 0.75)))
+    // The sidebar is a side panel, not a rail: its names sit a step above
+    // the chrome's text and follow the terminal text size (0.85 of it, at
+    // most eight over the chrome's), and its width grows with them.
+    readonly property int sidebarFont: Math.max(chromeFont + 1, Math.min(chromeFont + 8, Math.round(terminalFontSize * 0.85)))
     readonly property int sidebarReadout: Math.max(11, sidebarFont - 2)
     // An agent's status mark, as large in the strip as in the sidebar.
-    readonly property int statusMarkSize: Math.max(8, Math.round(sidebarFont * 0.7))
-    readonly property int railWidth: Math.min(360, Math.round((densityMode === "minimal" ? 148 : densityMode === "compact" ? 168 : 196)
-                                                             * sidebarFont / chromeFont))
+    readonly property int statusMarkSize: Math.max(9, Math.round(sidebarFont * 0.72))
+    // 240, 260 or 288 at the default text size, wider with larger text; never
+    // over 420 or 30% of the window, so a narrow window keeps its stage.
+    readonly property int railWidth: Math.min(420, Math.round(width * 0.3),
+                                              Math.round((densityMode === "minimal" ? 240
+                                                          : densityMode === "compact" ? 260 : 288)
+                                                         * sidebarFont / (chromeFont + 1)))
     readonly property int tabHeight: Math.max(32, chromeFont + (densityMode === "minimal" ? 16 : densityMode === "compact" ? 20 : 24))
-    readonly property int sidebarHeaderHeight: Math.max(tabHeight, sidebarFont + (densityMode === "minimal" ? 16 : densityMode === "compact" ? 20 : 24))
-    readonly property int sidebarRowHeight: Math.max(24, sidebarFont + (densityMode === "minimal" ? 8 : densityMode === "compact" ? 11 : 15))
+    readonly property int sidebarHeaderHeight: Math.max(tabHeight, sidebarFont + (densityMode === "minimal" ? 16 : densityMode === "compact" ? 20 : 26))
+    readonly property int sidebarRowHeight: Math.max(26, sidebarFont + (densityMode === "minimal" ? 10 : densityMode === "compact" ? 14 : 18))
+    // The sidebar's inner padding: names start this far in from its edge.
+    readonly property int sidebarInset: densityMode === "minimal" ? 10 : densityMode === "compact" ? 12 : 14
     // Every category with its agents, in the sidebar's order. The sidebar's
     // repeaters count these rather than take them as models, so a change in
     // a count or a mark updates rows in place instead of rebuilding them
@@ -95,6 +163,48 @@ ApplicationWindow {
     readonly property bool stripShown: previewsEnabled && workspace.categoryAgents.length > 0
     readonly property bool sidebarExpanded: config.sidebarVisible
     readonly property bool narrow: width < 860
+    // The title line over the stage while the sidebar is hidden: the
+    // focused agent's category (from the sidebar's groups) and its title as
+    // its sidebar row gives it; the active category's name with no agent.
+    readonly property bool stageTitleShown: narrow || !sidebarExpanded
+    readonly property int stageTitleHeight: Math.round(chromeFont * 1.8)
+    // How far the sidebar is in: 0 hidden, 1 shown. A toggle while running
+    // slides it in from the window's left edge (the stage's edge, the title
+    // line and the stage's top ease with it); it reverses from where it is
+    // when toggled again, and every other change is instant.
+    readonly property bool sidebarShown: !narrow && sidebarExpanded
+    property real sidebarReveal: sidebarShown ? 1 : 0
+    property bool sidebarSlideArmed: false
+    readonly property int sidebarSlideDuration: Math.min(200, motionDuration + 40)
+    // While it slides the stage's terminals keep their grid and take the
+    // final size once, so the agent redraws once, not on every frame; their
+    // screens keep their scale (the stage's edge clips them) rather than
+    // zooming the glyphs. The hold outlasts the motion by a few frames: the
+    // layout places the stage at its last width on the next frame, and the
+    // size sent must be that.
+    readonly property bool sidebarSliding: sidebarSlideArmed || sidebarSettle.running
+    Behavior on sidebarReveal {
+        enabled: window.sidebarSlideArmed
+        NumberAnimation {
+            duration: window.sidebarSlideDuration
+            easing.type: Easing.OutCubic
+        }
+    }
+    onSidebarRevealChanged: {
+        if (sidebarSlideArmed && sidebarReveal === (sidebarShown ? 1 : 0)) {
+            sidebarSettle.restart()
+            sidebarSlideArmed = false
+        }
+    }
+    Timer { id: sidebarSettle; interval: 50 }
+    readonly property var stageTitleGroup: {
+        const agent = workspace.focusedAgent
+        const id = agent ? agentCategory(agent.agentId) : workspace.activeCategoryId
+        return sidebarGroups.find(entry => entry.id === id) ?? null
+    }
+    readonly property string stageTitleText: workspace.focusedAgent
+        ? agentTabTitle(workspace.focusedAgent, stageTitleGroup ? stageTitleGroup.agents : undefined)
+        : activeCategoryName
     // Zero-duration themes and reduced motion change state instantly.
     readonly property bool motionEnabled: !app.reducedMotion && active && visible && motionDuration > 0
     readonly property bool inputBlocked: transitionLock
@@ -110,7 +220,6 @@ ApplicationWindow {
             || renameAgentDialog.visible
             || agentMenu.visible
             || categoryMenu.visible
-            || (categorySelector.popup !== null && categorySelector.popup.visible)
     // Dialogs block input. Composition and paste do not open a dialog, but they
     // still own the keyboard, so shortcuts and chrome clicks stay inert.
     readonly property bool interactionArmed: !inputBlocked && !terminalBusy
@@ -206,8 +315,6 @@ ApplicationWindow {
             return mac ? ["Meta+`", "Ctrl+`"] : ["Ctrl+`"]
         if (action === "chooseTerminal")
             return mac ? ["Meta+Shift+`", "Meta+~"] : ["Ctrl+Shift+~", "Ctrl+~"]
-        if (action === "toggleFactory")
-            return [mac ? "Meta+Shift+F" : "Ctrl+Shift+F"]
         return []
     }
 
@@ -253,7 +360,16 @@ ApplicationWindow {
     }
     function toggleSidebar() {
         if (!interactionArmed) return
-        config.setSidebarVisible(!sidebarExpanded)
+        showSidebar(!sidebarExpanded)
+    }
+    // Command-B and Settings slide the sidebar; a config load, a restore or a
+    // window too narrow for it changes it at once.
+    function showSidebar(on) {
+        const armed = sidebarSlideArmed
+        if (on !== sidebarExpanded && !narrow && motionEnabled)
+            sidebarSlideArmed = true
+        if (!config.setSidebarVisible(on))
+            sidebarSlideArmed = armed
     }
     function togglePreviews() {
         if (!interactionArmed) return
@@ -272,6 +388,7 @@ ApplicationWindow {
     // conversations, then the other categories that have agents.
     ListModel { id: homeModel }
     Component.onCompleted: {
+        applyChrome()
         homeRebuild.restart()
         recallWindowMemory()
     }
@@ -328,11 +445,13 @@ ApplicationWindow {
         function onChanged() { homeRebuild.restart() }
     }
     // What gets the keyboard when no dialog does: the side terminal while it
-    // shows, else the selected agent's terminal, or the home list when
-    // nothing is open.
+    // shows, else the selected agent's terminal, or its thread's bar while
+    // the thread covers the terminal, or the home list when nothing is open.
+    // AppWindow gives it the keyboard after every move between agents.
     readonly property string focusTarget: sideTerminalOpen && terminalsAvailable && terminals.current !== null ?
                                               "sideTerminalSurface" :
-                                          workspace.focusedAgent === null ? "homeList" : "liveTerminal"
+                                          workspace.focusedAgent === null ? "homeList" :
+                                          visualCovers ? "visualComposer" : "liveTerminal"
     // Command-` (or Control-`): a plain shell on this Mac or an ssh host,
     // beside the agents, for a quick command; never an agent. Command-~
     // picks the machine.
@@ -421,20 +540,16 @@ ApplicationWindow {
         add("resumeConversation", qsTr("Resume a conversation"), "resumeConversation", conversationsAvailable, qsTr("Not available here"), () => window.openResumeDialog())
         add("toggleTerminal", sideTerminalOpen ? qsTr("Hide terminal") : qsTr("Terminal"), "toggleTerminal", terminalsAvailable, qsTr("Not available here"), () => window.toggleTerminal())
         add("chooseTerminal", qsTr("Terminal on another machine"), "chooseTerminal", terminalsAvailable, qsTr("Not available here"), () => window.chooseTerminal())
-        const conversationFile = hasAgent && !window.visualActive ? workspace.conversationFile(agent.agentId) : ""
-        add("toggleVisual", window.visualActive ? qsTr("Show terminal") : qsTr("Show visual view"), "",
-            window.visualActive || conversationFile.length > 0,
-            hasAgent ? qsTr("Only for a Claude Code, Codex or Antigravity agent on this Mac, once its conversation is saved") : needAgent,
-            () => window.toggleVisual())
-        add("toggleVisualAll", window.visualAll ? qsTr("Show terminals for all agents") : qsTr("Show visual view for all agents"), "",
-            true, "", () => window.toggleVisualAll())
+        const conversationFile = hasAgent && !window.visualActive && !window.visualSupported
+                                 ? workspace.conversationFile(agent.agentId) : ""
+        add("toggleVisual", window.visualActive ? qsTr("Show terminal for this agent") : qsTr("Show thread for this agent"), "",
+            window.visualActive || window.visualSupported || conversationFile.length > 0,
+            hasAgent ? (workspace.visualUnavailable(agent.agentId)
+                        || qsTr("Only for a Claude Code, Codex or Antigravity agent on this Mac, or Claude Code over ssh"))
+                     : needAgent,
+            () => window.toggleVisual(), qsTr("visual view TUI"))
         add("toggleAppearance", window.visualSettings.light ? qsTr("Switch to dark mode") : qsTr("Switch to light mode"), "",
-            true, "", () => window.toggleAppearance())
-        add("toggleFactory", qsTr("Toggle Factory view"), "toggleFactory", true, "", () => window.toggleFactory(),
-            qsTr("factory pipeline orchestrator classic"))
-        add("pinFactoryHome", qsTr("Pin agent as Factory orchestrator"), "",
-            hasAgent && workspace.homeAgentId !== agent.agentId, needAgent,
-            () => workspace.setHomeAgent(agent.agentId))
+            true, "", () => window.toggleAppearance(), qsTr("appearance theme light dark"))
         add("textBigger", qsTr("Bigger text"), "textBigger", true, "", () => window.changeTextSize(1))
         add("textSmaller", qsTr("Smaller text"), "textSmaller", true, "", () => window.changeTextSize(-1))
         add("textReset", qsTr("Default text size"), "textReset", true, "", () => window.changeTextSize(0))
@@ -503,24 +618,33 @@ ApplicationWindow {
             return "dash"
         return "box"
     }
+    // A status's colour in the chrome's palette.
     function statusColor(kind) {
+        return statusTone(kind, chrome)
+    }
+    function statusTone(kind, t) {
         if (kind === "working")
-            return activityColor
+            return t.activity
         if (kind === "waiting")
-            return attentionColor
+            return t.attention
         if (kind === "disconnected")
-            return faultColor
-        return mutedTextColor
+            return t.fault
+        return t.muted
     }
     // A category colour's hex on this theme; the focus accent without one.
     function categoryHex(name) {
-        const table = appearance && appearance.categoryColors ? appearance.categoryColors : null
-        return table && table[name] ? table[name] : focusedBorderColor
+        return categoryTone(name, windowPalette)
     }
     // The quieter name colour of a group that is not shown.
     function categoryQuietHex(name) {
-        const table = appearance && appearance.categoryQuietColors ? appearance.categoryQuietColors : null
-        return table && table[name] ? table[name] : mutedTextColor
+        return categoryQuietTone(name, windowPalette)
+    }
+    // The same in a palette (windowPalette or chrome).
+    function categoryTone(name, t) {
+        return t.categories[name] ? t.categories[name] : t.accent
+    }
+    function categoryQuietTone(name, t) {
+        return t.quietCategories[name] ? t.quietCategories[name] : t.muted
     }
     function categoryColorLabel(name) {
         return {grey: qsTr("Grey"), blue: qsTr("Blue"), red: qsTr("Red"), yellow: qsTr("Yellow"),
@@ -547,9 +671,8 @@ ApplicationWindow {
         }
         return ids
     }
-    // Recall number for categories reachable by a category1-9 shortcut: shown in
-    // the narrow window's category selector; the sidebar's names show the
-    // shortcut on hover.
+    // Recall number for categories reachable by a category1-9 shortcut; the
+    // sidebar's names show the shortcut on hover.
     function categoryRecall(index) {
         return index < 9 && bindings("category" + (index + 1)).length > 0 ? String(index + 1) : ""
     }
@@ -670,9 +793,7 @@ ApplicationWindow {
         if (attentionDialog.visible || agentDialog.visible || categoryDialog.visible
                 || renameAgentDialog.visible || settingsDialog.visible || closeAgentDialog.visible)
             return
-        if (menusVisible() || (categorySelector.popup !== null && categorySelector.popup.visible)) {
-            if (categorySelector.popup !== null && categorySelector.popup.visible)
-                categorySelector.popup.close()
+        if (menusVisible()) {
             openFresh(settingsDialog)
             return
         }
@@ -795,32 +916,12 @@ ApplicationWindow {
             workspace.closeAgent(session.agentId, false)
             return
         }
-        confirmCloseAgent(session)
-    }
-    function confirmCloseAgent(session) {
         closeAgentDialog.agentId = session.agentId
         closeAgentDialog.harnessId = session.harnessId
         closeAgentDialog.agentName = session.agentName || session.title
         closeAgentDialog.place = workspace.displayPath(session.directory)
         closeAgentDialog.reachable = session.reachable
         openFresh(closeAgentDialog)
-    }
-    // Close from the factory board. The judge's Safe to close (or an agent
-    // that has already ended) closes in one click; any other running agent is
-    // confirmed first. Fixture agents are never live, so fixture mode asks the
-    // same way a live agent would.
-    function closeFactoryAgent(id, safeToClose) {
-        if (terminalBusy)
-            return
-        const session = workspace.agents.find(a => a.agentId === id)
-        if (!session || session.closing)
-            return
-        const running = session.live ? session.connectionState !== "ended" : workspace.fixtureMode
-        if (safeToClose || !running) {
-            workspace.closeAgent(id, false)
-            return
-        }
-        confirmCloseAgent(session)
     }
 
     function openCategoryDialog(mode) {
@@ -933,33 +1034,77 @@ ApplicationWindow {
     // Agents shown as a readable thread (the visual view) instead of their
     // terminal, by id. The terminal keeps running under it, takes no input
     // while it is covered, and gets the keyboard back on Escape.
-    // "All agents" (saved in lapis.json) shows every Claude Code, Codex and
-    // Antigravity agent on this Mac as a thread; visualAgents holds this run's per-agent choices,
-    // which win over it until lapis restarts or "all" is switched again.
+    // visual.all (lapis.json, on by default; Settings switches it) shows
+    // every Claude Code, Codex and Antigravity agent as a thread. An agent's
+    // own choice (the Thread switch in its bar, the one over its terminal,
+    // Commands, Escape) wins over it and is saved with the agent
+    // (Workspace.agentView), so it holds across restarts. visualAgents keeps
+    // this run's choices as well, so a registry that cannot save still flips.
     property var visualAgents: ({})
+    property int viewRevision: 0
+    Connections {
+        target: workspace
+        function onViewChanged(agentId) { window.viewRevision += 1 }
+    }
     readonly property var visualSettings: config.visual
     readonly property bool visualAll: visualSettings.all === true
+    function visualChoice(id) {
+        const choice = visualAgents[id]
+        if (choice !== undefined)
+            return choice
+        const saved = viewRevision >= 0 ? workspace.agentView(id) : ""
+        return saved === "thread" ? true : saved === "terminal" ? false : undefined
+    }
     readonly property bool visualWanted: {
         const agent = workspace.focusedAgent
         if (agent === null)
             return false
-        const choice = visualAgents[agent.agentId]
+        const choice = visualChoice(agent.agentId)
         if (choice !== undefined)
             return choice
-        // The factory view's orchestrator always shows as its thread.
-        if (factoryHomeShown && agent.agentId === factoryHomeId)
-            return true
         return visualAll
     }
+    // The focused agent can show a thread but shows its terminal by the
+    // person's choice: the switch over its terminal brings the thread back.
+    readonly property bool visualOffered: workspace.focusedAgent !== null && !visualWanted
+                                          && (visualSupported || visualProbe >= 0
+                                              && workspace.conversationFile(workspace.focusedAgent.agentId).length > 0)
+    // A Claude Code, Codex or Antigravity agent on this Mac can show as a
+    // thread (Workspace::visualSupported), from the moment it opens.
+    // A Claude Code agent over ssh shows its conversation mirrored from that
+    // machine (RemoteThreads); visualProbe moves when its mirror changes.
+    readonly property bool visualSupported: workspace.focusedAgent !== null && visualProbe >= 0
+                                            && workspace.visualSupported(workspace.focusedAgent.agentId)
+    // The shown agent's mirror ({} for an agent on this Mac): machine, phase,
+    // reason, status, cached, behind.
+    readonly property var remoteThread: workspace.focusedAgent !== null && visualProbe >= 0
+                                        ? workspace.remoteThreadState(workspace.focusedAgent.agentId) : ({})
+    // The ssh host the shown agent runs on, "" on this Mac.
+    readonly property string remoteMachine: workspace.focusedAgent !== null
+                                            ? workspace.agentPlace(workspace.focusedAgent.agentId).machine || "" : ""
+    Connections {
+        target: workspace
+        function onRemoteThreadChanged(agentId) {
+            if (workspace.focusedAgent !== null && workspace.focusedAgent.agentId === agentId)
+                window.visualProbe += 1
+        }
+        function onAttachmentProgress(token, fraction) { visualView.uploadProgress(token, fraction) }
+        function onAttachmentUploaded(token, remote, error) { visualView.uploadFinished(token, remote, error) }
+    }
     // The file appears once the CLI saves its first message; until then the
-    // check repeats while the thread is wanted. A Codex or Antigravity
-    // agent's keeps being checked, so the thread follows its /clear or /new.
+    // check repeats while the thread is wanted, and the thread shows empty
+    // (visualBlank). A Codex or Antigravity agent's keeps being checked, so
+    // the thread follows its /clear or /new.
     property int visualProbe: 0
     readonly property string visualFile: visualProbe >= 0 && visualWanted
                                          ? workspace.conversationFile(workspace.focusedAgent.agentId) : ""
-    readonly property bool visualActive: visualWanted && visualFile.length > 0
+    readonly property bool visualActive: visualWanted && (visualFile.length > 0 || visualSupported)
+    readonly property bool visualBlank: visualActive && visualFile.length === 0
+    // A prompt sent before the file exists is looked for every half second,
+    // so the thread takes over as soon as the CLI saves it.
+    readonly property bool visualFirstSend: visualBlank && workspace.transcript.pendingPrompts.length > 0
     Timer {
-        interval: 2000
+        interval: window.visualFirstSend ? 500 : 2000
         repeat: true
         running: window.visualWanted && (window.visualFile.length === 0
                                          || workspace.focusedAgent.harnessId === "codex"
@@ -974,7 +1119,7 @@ ApplicationWindow {
     // raises never uncovers the terminal or takes the keys.
     property bool visualDialog: false
     property int visualDialogTicks: -1 // -1: not watching
-    readonly property bool visualCovers: visualActive && !visualDialog
+    readonly property bool visualCovers: visualActive && !visualDialog && !visualStartScreen
     property string visualDialogAgent: ""
     function watchVisualDialog(found) {
         if (!visualActive || liveTerminal.document === null)
@@ -1007,6 +1152,67 @@ ApplicationWindow {
             }
         }
     }
+    // Before the CLI saved anything, its terminal can show a screen of its
+    // own in place of its input box: a trust-this-folder prompt, a login, an
+    // update menu. While there is no file the screen is read four times a
+    // second. No input box yet: the bar holds what is typed (visualStarting).
+    // A dialog in Claude Code's layout, or anything else drawn with no input
+    // box for a second, shows the terminal with the keyboard until the input
+    // box is back, unless the agent is at work or raised a request (those
+    // stay the agent's, as above), or the person typed in the bar in the
+    // last 1.5 s (the keys would land in the screen). lapis never answers it.
+    property bool visualStartScreen: false
+    property bool visualStarting: false
+    property int visualStartTicks: 0
+    property string visualStartAgent: ""
+    property double visualTypedAt: 0
+    Connections {
+        target: visualView.composer
+        function onTextChanged() { window.visualTypedAt = Date.now() }
+    }
+    function endStartScreen() {
+        visualStartScreen = false
+        visualStarting = false
+        visualStartTicks = 0
+        visualStartAgent = ""
+    }
+    function readStartScreen() {
+        const agent = liveTerminal.document
+        if (agent === null || !visualBlank) {
+            endStartScreen()
+            return
+        }
+        if (agent.agentId !== visualStartAgent) {
+            endStartScreen()
+            visualStartAgent = agent.agentId
+        }
+        const screen = liveTerminal.screenLines()
+        // The model its start screen names, when lapis gave it none.
+        workspace.transcript.readStartScreen(screen)
+        const known = workspace.transcript.dialogShowing(screen)
+        if (!known && workspace.transcript.inputBoxShowing(screen)) {
+            visualStartTicks = 0
+            visualStarting = false
+            visualStartScreen = false
+            return
+        }
+        visualStarting = true
+        if (visualStartScreen)
+            return
+        const drawn = screen.some(row => row.trim().length > 0)
+        const dialog = known || (drawn && ++visualStartTicks >= 4)
+        if (dialog && agent.statusKind !== "working" && !agent.attentionPending
+                && Date.now() - visualTypedAt > 1500)
+            visualStartScreen = true
+    }
+    Timer {
+        interval: 250
+        repeat: true
+        triggeredOnStart: true
+        running: window.visualBlank && window.visible
+        onTriggered: window.readStartScreen()
+        onRunningChanged: if (!running) window.endStartScreen()
+    }
     // Selecting another agent can show or hide the thread on its own (All
     // agents); the keyboard follows whichever is shown.
     onVisualCoversChanged: if (!inputBlocked && !dialogsVisible()) visualFocus()
@@ -1017,9 +1223,11 @@ ApplicationWindow {
         const agent = workspace.focusedAgent
         if (!agent)
             return
+        const show = !visualActive
         const next = Object.assign({}, visualAgents)
-        next[agent.agentId] = !visualActive
+        next[agent.agentId] = show
         visualAgents = next
+        workspace.setAgentView(agent.agentId, show ? "thread" : "terminal")
         endVisualDialog()
         visualFocus()
     }
@@ -1028,148 +1236,74 @@ ApplicationWindow {
     function toggleAppearance() {
         config.setAppearance(visualSettings.light === true ? "dark" : "light")
     }
-    function toggleVisualAll() {
-        visualAgents = ({})
-        config.setVisual("all", !visualAll)
-        visualFocus()
-    }
-    // Factory view (visual.factory): one orchestrator conversation fills the
-    // stage beside the pipeline board. A board card, an agent link in the
-    // thread or the sidebar shows a worker for a look, with a bar back.
-    readonly property bool factoryMode: visualSettings.factory === true
-    property string factoryInspectAgentId: ""
-    readonly property bool factoryInspecting: factoryMode && factoryInspectAgentId.length > 0
-    readonly property var factoryHome: workspace.effectiveHomeAgent
-    readonly property string factoryHomeId: factoryHome ? factoryHome.agentId : ""
-    readonly property bool factoryHomeShown: factoryMode && !factoryInspecting
-    property bool factoryBoardCollapsed: false
-    // The inspected worker's board entry (stage and receipt for the bar).
-    readonly property var factoryInspected: {
-        if (!factoryInspecting)
-            return null
-        const items = workspace.factoryPipeline
-        for (let i = 0; i < items.length; ++i)
-            if (items[i].agentId === factoryInspectAgentId)
-                return items[i]
-        return null
-    }
-    function factoryStageLabel(stage) {
-        return stage === "needs_you" ? qsTr("Needs You")
-             : stage === "in_progress" ? qsTr("In Progress")
-             : stage === "landed" ? qsTr("Landed") : qsTr("Idle")
-    }
-    function factoryStageColor(stage) {
-        return stage === "needs_you" ? attentionColor : stage === "in_progress" ? activityColor
-             : stage === "landed" ? plentyColor : mutedTextColor
-    }
-    function toggleFactory() {
-        if (!interactionArmed)
-            return
-        const next = !factoryMode
-        factoryInspectAgentId = ""
-        config.setVisual("factory", next)
-        if (next)
-            showFactoryHome()
-        visualFocus()
-    }
-    function showFactoryHome() {
-        const previous = factoryInspectAgentId
-        factoryInspectAgentId = ""
-        if (factoryHomeId.length > 0
-                && (workspace.focusedAgent === null || workspace.focusedAgent.agentId !== factoryHomeId)
-                && !workspace.selectAgent(factoryHomeId))
-            factoryInspectAgentId = previous
-    }
-    function backToFactory() {
-        showFactoryHome()
-        visualFocus()
-    }
-    function inspectFactoryAgent(id) {
-        if (!factoryMode || id.length === 0 || id === factoryHomeId) {
-            showFactoryHome()
-            return true
-        }
-        if (!workspace.selectAgent(id))
-            return false
-        factoryInspectAgentId = id
-        visualFocus()
-        return true
-    }
-    // A worker's terminal rather than its thread, to answer it there.
-    function openFactoryTerminal(id) {
-        inspectFactoryAgent(id)
-        if (factoryInspectAgentId === id && visualActive)
-            toggleVisual()
-    }
-    function factoryDetails(id) {
-        if (!inspectFactoryAgent(id))
-            return
-        if (workspace.focusedAgent !== null && workspace.focusedAgent.attentionCount > 0)
-            openAttentionDialog()
-    }
     // A link in the thread that names an agent opens it; true when handled.
-    function openFactoryLink(link) {
+    function openAgentLink(link) {
         const internal = /^(lapis|conversation):/i.test(link)
         const id = workspace.resolveAgentLink(link)
         if (id.length === 0)
             return internal
-        if (factoryMode)
-            inspectFactoryAgent(id)
-        else
-            workspace.selectAgent(id)
+        workspace.selectAgent(id)
         return true
-    }
-    // Choosing another agent anywhere while in the factory view inspects it;
-    // choosing the orchestrator goes back.
-    Connections {
-        target: workspace
-        function onFocusChanged() {
-            if (!window.factoryMode)
-                return
-            const agent = workspace.focusedAgent
-            const id = agent ? agent.agentId : ""
-            if (id === window.factoryHomeId)
-                window.factoryInspectAgentId = ""
-            else if (id.length > 0)
-                window.factoryInspectAgentId = id
-        }
-        function onHomeAgentChanged() {
-            if (window.factoryHomeShown)
-                Qt.callLater(window.showFactoryHome)
-        }
-        Component.onCompleted: if (window.factoryMode) Qt.callLater(window.showFactoryHome)
     }
     // Each CLI's commands for the visual view's model and effort pickers. A
     // CLI without an entry shows what it reports but offers no choices.
+    // The models and each model's effort levels are what the CLI lists now
+    // (workspace.pickerModels, followed through modelsRevision); the
+    // transcript model's efforts() are the fallback for a model listed
+    // without levels.
     readonly property var visualCommands: ({
         claude: {
             model: id => "/model " + id,
-            effort: level => "/effort " + level,
-            efforts: ["low", "medium", "high", "xhigh", "max"]
+            effort: level => "/effort " + level
         },
-        // Antigravity's /model and /effort take the choice directly (agy
-        // 1.5); Codex's /model opens a picker, so Codex offers no choices.
+        // Antigravity's /model takes a name, slug or label and /effort a
+        // level directly (agy 1.5.7); a family's model is sent as its
+        // level's own id. Codex's /model opens a picker, so Codex offers
+        // no choices.
         agy: {
             model: id => "/model " + id,
-            effort: level => "/effort " + level,
-            efforts: ["low", "medium", "high", "xhigh", "max"]
+            effort: level => "/effort " + level
         }
     })
     function visualModels(agent) {
-        if (!agent || !visualCommands[agent.harnessId])
+        if (!agent || !visualCommands[agent.harnessId] || workspace.modelsRevision < 0)
             return []
-        const harness = workspace.availableHarnesses().find(h => h.id === agent.harnessId)
-        return harness && harness.models ? harness.models.map(m => ({id: m.id, name: m.name})) : []
+        return workspace.pickerModels(agent.harnessId)
     }
     function visualEfforts(agent) {
         const commands = agent ? visualCommands[agent.harnessId] : null
-        return commands ? commands.efforts : []
+        return commands ? workspace.transcript.efforts(agent.harnessId) : []
     }
-    function visualCommand(kind, value) {
+    // `shown` and `effort`: what the bar shows at once for a model choice
+    // (the family and its level), `label` the CLI's name for it.
+    function visualCommand(kind, value, shown, effort, label) {
         const agent = liveTerminal.document
         const commands = agent ? visualCommands[agent.harnessId] : null
-        if (commands && commands[kind] && liveTerminal.submitText(commands[kind](value)))
-            watchVisualDialog(false)
+        if (!commands || !commands[kind])
+            return
+        const before = liveTerminal.screenLines()
+        if (!liveTerminal.submitText(commands[kind](value)))
+            return
+        if (kind === "model")
+            workspace.transcript.choose(shown, effort, label, before)
+        else
+            workspace.transcript.choose("", value, "", before)
+        visualChoiceTicks = 0
+        watchVisualDialog(false)
+    }
+    // The CLI's answer to a choice: its screen (and agy's saved default)
+    // read four times a second for up to 30 s while the choice is pending.
+    property int visualChoiceTicks: -1
+    Timer {
+        interval: 250
+        repeat: true
+        running: window.visualActive && window.visualChoiceTicks >= 0 && workspace.transcript.choicePending
+        onTriggered: {
+            if (++window.visualChoiceTicks > 120 || liveTerminal.document === null)
+                window.visualChoiceTicks = -1
+            else
+                workspace.transcript.watchChoice(liveTerminal.screenLines())
+        }
     }
     // A new agent from this conversation: up to a reply, or just before a
     // prompt with that prompt waiting in its input.
@@ -1350,8 +1484,6 @@ ApplicationWindow {
                                keyboardOwnershipReady()
                                app.deferTerminalFocus()
                            }
-    onNarrowChanged: if (!narrow && categorySelector.popup !== null && categorySelector.popup.visible)
-                         categorySelector.popup.close()
 
     Shortcut {
         objectName: "commandsShortcut"
@@ -1370,14 +1502,6 @@ ApplicationWindow {
         onActivated: window.togglePreviews()
     }
     Shortcut {
-        objectName: "factoryShortcut"
-        sequences: window.bindings("toggleFactory")
-        context: Qt.WindowShortcut
-        enabled: window.shortcutsArmed
-        autoRepeat: false
-        onActivated: window.toggleFactory()
-    }
-    Shortcut {
         objectName: "sidebarShortcut"
         sequences: window.bindings("toggleSidebar")
         context: Qt.WindowShortcut
@@ -1388,19 +1512,20 @@ ApplicationWindow {
     Resume {
         id: resumeDialog
         engine: window.conversationsAvailable ? conversations : null
-        surfaceColor: window.surfaceColor
-        textColor: window.textColor
-        mutedColor: window.mutedTextColor
-        accentColor: window.focusedBorderColor
-        selectionColor: window.focusedColor
-        hoverColor: window.hoveredCardColor
-        borderColor: window.borderColor
+        // Eased colours read windowPalette, so a theme change lands at once.
+        surfaceColor: window.windowPalette.panel
+        textColor: window.windowPalette.text
+        mutedColor: window.windowPalette.muted
+        accentColor: window.windowPalette.accent
+        selectionColor: window.windowPalette.press
+        hoverColor: window.windowPalette.hover
+        borderColor: window.windowPalette.border
         monoFamily: window.monoFamily
         uiFont: window.chromeFont
         readoutFont: window.readoutFont
         chromeRadius: window.chromeRadius
-        motionDuration: window.motionDuration
-        motionEnabled: window.motionEnabled
+        motionDuration: window.colorDuration
+        motionEnabled: window.colorMotion
         onChosen: function(conversation) { Qt.callLater(function() { window.resumeConversation(conversation) }) }
         onClosed: app.deferTerminalFocus()
     }
@@ -1421,27 +1546,27 @@ ApplicationWindow {
         uiFont: window.chromeFont
         readoutFont: window.readoutFont
         chromeRadius: window.chromeRadius
-        motionDuration: window.motionDuration
-        motionEnabled: window.motionEnabled
+        motionDuration: window.colorDuration
+        motionEnabled: window.colorMotion
         onClosed: app.deferTerminalFocus()
     }
 
     Commands {
         id: commandsDialog
         commands: visible ? window.commandEntries() : []
-        surfaceColor: window.surfaceColor
-        textColor: window.textColor
-        mutedColor: window.mutedTextColor
-        accentColor: window.focusedBorderColor
-        selectionColor: window.focusedColor
-        hoverColor: window.hoveredCardColor
-        borderColor: window.borderColor
+        surfaceColor: window.windowPalette.panel
+        textColor: window.windowPalette.text
+        mutedColor: window.windowPalette.muted
+        accentColor: window.windowPalette.accent
+        selectionColor: window.windowPalette.press
+        hoverColor: window.windowPalette.hover
+        borderColor: window.windowPalette.border
         monoFamily: window.monoFamily
         uiFont: window.chromeFont
         readoutFont: window.readoutFont
         chromeRadius: window.chromeRadius
-        motionDuration: window.motionDuration
-        motionEnabled: window.motionEnabled
+        motionDuration: window.colorDuration
+        motionEnabled: window.colorMotion
         onRequested: function(commandId) { Qt.callLater(function() { window.runCommand(commandId) }) }
         onClosed: app.deferTerminalFocus()
     }
@@ -1687,7 +1812,9 @@ ApplicationWindow {
         property string hint: ""
         // Drop the readout rather than overflow a button with a fixed width.
         property bool hintWhenRoom: false
-        property color frameColor: selected ? window.focusedBorderColor : window.borderColor
+        // Its palette: the window theme's, or the chrome's beside a thread.
+        property var tones: window.windowPalette
+        property color frameColor: selected ? tones.accent : tones.border
 
         focusPolicy: Qt.NoFocus
         hoverEnabled: true
@@ -1709,7 +1836,7 @@ ApplicationWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     text: control.text
                     font: control.font
-                    color: control.enabled ? window.textColor : window.mutedTextColor
+                    color: control.enabled ? control.tones.text : control.tones.muted
                 }
                 PlainText {
                     id: buttonHint
@@ -1720,34 +1847,28 @@ ApplicationWindow {
                     text: control.hint
                     font.family: window.monoFamily
                     font.pixelSize: window.readoutFont
-                    color: window.mutedTextColor
+                    color: control.tones.muted
                 }
             }
         }
 
         background: Rectangle {
             radius: window.chromeRadius
-            color: control.down ? window.focusedColor :
-                   control.hovered ? window.hoveredCardColor : window.cardColor
+            color: control.down ? control.tones.press :
+                   control.hovered ? control.tones.hover : control.tones.card
             border.width: control.selected ? 2 : 1
             border.color: control.frameColor
-            Behavior on color {
-                enabled: window.motionEnabled
-                ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-            }
-            Behavior on border.color {
-                enabled: window.motionEnabled
-                ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-            }
+            ColorEase on color {}
+            ColorEase on border.color {}
         }
     }
 
-    // Pending requests for the selected agent stay one click away.
-    component CommandsButton: CommandButton {
-        text: qsTr("Commands")
-        hint: window.shortcutText("openCommands")
-        enabled: window.interactionArmed
-        onClicked: window.openCommandsDialog()
+    // The one eased colour change (see colorDuration). A change of palette
+    // turns it off for that frame, so a theme or a thread replacing a
+    // terminal never passes through a half-way colour.
+    component ColorEase: Behavior {
+        enabled: window.colorMotion
+        ColorAnimation { duration: window.colorDuration; easing.type: Easing.OutCubic }
     }
 
     component StatusMark: Item {
@@ -1757,7 +1878,8 @@ ApplicationWindow {
         // Drawn this many pixels across; it grows with the text beside it.
         property int size: 8
         readonly property string shape: window.statusShape(kind)
-        readonly property color tone: window.statusColor(kind)
+        // Status marks live in the chrome beside the stage (sidebar, strip).
+        readonly property color tone: window.statusTone(kind, window.chrome)
         readonly property real stroke: Math.max(1.5, size / 6)
 
         implicitWidth: size
@@ -1773,6 +1895,8 @@ ApplicationWindow {
             color: mark.shape === "dot" || mark.shape === "square" ? mark.tone : "transparent"
             border.width: mark.shape === "ring" || mark.shape === "box" ? mark.stroke : 0
             border.color: mark.tone
+            ColorEase on color {}
+            ColorEase on border.color {}
         }
         Rectangle {
             anchors.centerIn: parent
@@ -1782,6 +1906,7 @@ ApplicationWindow {
             rotation: 45
             antialiasing: true
             color: mark.tone
+            ColorEase on color {}
         }
         Rectangle {
             anchors.centerIn: parent
@@ -1789,6 +1914,7 @@ ApplicationWindow {
             width: mark.size
             height: Math.max(2, Math.round(mark.stroke))
             color: mark.tone
+            ColorEase on color {}
         }
     }
 
@@ -1902,8 +2028,8 @@ ApplicationWindow {
         fontSizeMinimum: config.terminalFontSizeMinimum
         fontSizeMaximum: config.terminalFontSizeMaximum
         fontSizeDefault: config.terminalFontSizeDefault
-        motionDuration: window.motionDuration
-        motionEnabled: window.motionEnabled
+        motionDuration: window.colorDuration
+        motionEnabled: window.colorMotion
         finishSound: config.finishSound
         keepAwake: config.keepAwake
         loginAvailable: window.desktopAvailable && desktop.launchAtLoginAvailable
@@ -1928,7 +2054,7 @@ ApplicationWindow {
         fileBacked: config.fileBacked
         onVisualChosen: function(key, value) { config.setVisual(key, value) }
         onAppearanceChosen: function(mode) { config.setAppearance(mode) }
-        onSidebarChosen: function(on) { config.setSidebarVisible(on) }
+        onSidebarChosen: function(on) { window.showSidebar(on) }
         onPreviewsChosen: function(on) { config.setPreviewsVisible(on) }
         onScrollChosen: function(on) { config.setScrollToBottomOnTyping(on) }
         onSettingChosen: function(path, value) { config.setSetting(path, value) }
@@ -2760,26 +2886,153 @@ ApplicationWindow {
         }
     }
 
+    // With the sidebar hidden (Command-B, or a window too narrow for it) the
+    // top of the window names the agent on the stage, quietly: its
+    // category's colour as a small mark, then the title its sidebar row
+    // shows. Text in the gap above the stage, no bar or button: it takes no
+    // keyboard and no clicks, and hovering names the category. Hidden by
+    // choice (Command-B) the line has no controls at all. Only in a window too
+    // narrow for the sidebar, with the previews off too, nothing else on
+    // screen picks an agent, so a small agent selector sits at its right end.
+    Item {
+        id: stageTitle
+        objectName: "stageTitle"
+        // It fades out as the sidebar slides in, and back as it leaves.
+        visible: window.sidebarReveal < 1 && window.stageTitleText.length > 0
+        opacity: 1 - window.sidebarReveal
+        x: 8
+        width: window.width - 16
+        height: window.stageTitleHeight
+        // The room the selector takes from each side, so the centred title
+        // never runs under it.
+        readonly property int selectorRoom: agentSelector.visible ? agentSelector.width + 8 : 0
+        Row {
+            anchors.centerIn: parent
+            spacing: Math.round(window.chromeFont * 0.5)
+            Rectangle {
+                objectName: "stageTitleMark"
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.round(window.chromeFont * 0.55)
+                height: width
+                radius: width / 2
+                color: window.categoryTone(window.stageTitleGroup ? window.stageTitleGroup.color : "",
+                                           window.chrome)
+                ColorEase on color {}
+            }
+            PlainText {
+                objectName: "stageTitleText"
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, Math.min(implicitWidth,
+                                            stageTitle.width - 80 - 2 * stageTitle.selectorRoom))
+                text: window.stageTitleText
+                color: window.chrome.muted
+                font.pixelSize: window.chromeFont
+                elide: Text.ElideRight
+                ColorEase on color {}
+            }
+        }
+        HoverHandler { id: stageTitleHover }
+        ToolTip.visible: stageTitleHover.hovered && window.stageTitleGroup !== null
+        ToolTip.delay: 600
+        ToolTip.text: window.stageTitleGroup ? window.stageTitleGroup.name : ""
+
+        ComboBox {
+            id: agentSelector
+            objectName: "agentSelector"
+            visible: window.narrow && !window.stripShown && workspace.categoryAgents.length > 1
+            enabled: window.interactionArmed || popup.visible
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(168, Math.max(96, Math.round(stageTitle.width * 0.25)))
+            height: Math.max(window.stageTitleHeight - 2, 1)
+            model: visible ? workspace.categoryAgents : []
+            textRole: "title"
+            font.pixelSize: window.chromeFont
+            onActivated: function(index) {
+                const agent = model[index]
+                if (agent && workspace.selectAgent(agent.agentId))
+                    app.deferTerminalFocus()
+            }
+            Binding on currentIndex {
+                value: window.focusedTabIndex()
+                restoreMode: Binding.RestoreBinding
+            }
+            // As quiet as the line it sits on: muted text in the stage's
+            // palette, a frame only under the pointer or while open.
+            background: Rectangle {
+                radius: window.chromeRadius
+                color: agentSelector.hovered || agentSelector.popup.visible ? window.chrome.hover
+                                                                            : "transparent"
+                border.width: agentSelector.hovered || agentSelector.popup.visible ? 1 : 0
+                border.color: window.chrome.border
+                ColorEase on color {}
+            }
+            contentItem: PlainText {
+                leftPadding: 8
+                rightPadding: 18
+                text: agentSelector.displayText
+                color: window.chrome.muted
+                font.pixelSize: window.chromeFont
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+                ColorEase on color {}
+            }
+            indicator: PlainText {
+                x: agentSelector.width - width - 6
+                y: (agentSelector.height - height) / 2
+                text: "▾"
+                color: window.chrome.muted
+                font.pixelSize: window.chromeFont
+            }
+            popup.background: Rectangle {
+                color: window.cardColor
+                border.color: window.borderColor
+                border.width: 1
+            }
+        }
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.margins: 8
-        spacing: 8
+        // The stage starts under the agent's title when the sidebar is hidden.
+        anchors.topMargin: Math.round(window.stageTitleHeight
+                                      + (8 - window.stageTitleHeight) * window.sidebarReveal)
+        // The gap lives in the sidebar's slot, so a hidden sidebar leaves
+        // none behind.
+        spacing: 0
 
+        // The room the sidebar takes, with the gap after it: it eases between
+        // none and the full width while the sidebar slides.
+        Item {
+            id: sidebarSlot
+            objectName: "sidebarSlot"
+            visible: window.sidebarReveal > 0
+            Layout.preferredWidth: Math.round((window.railWidth + 8) * window.sidebarReveal)
+            Layout.maximumWidth: Layout.preferredWidth
+            Layout.fillHeight: true
+        }
+
+        // The sidebar itself always keeps its full width, so its rows never
+        // reflow; it slides in from the window's edge to the slot's right.
         Rectangle {
             id: categoryRail
             objectName: "categoryRail"
-            visible: !window.narrow && window.sidebarExpanded
-            Layout.preferredWidth: window.railWidth
-            Layout.maximumWidth: window.railWidth
-            Layout.fillHeight: true
-            color: window.surfaceColor
-            border.color: window.borderColor
+            parent: sidebarSlot
+            x: sidebarSlot.width - 8 - width
+            width: window.railWidth
+            height: sidebarSlot.height
+            opacity: window.sidebarReveal
+            // Beside a thread the panel is the thread theme's recessed tone,
+            // flush with the gaps around the stage (no divider of its own).
+            color: window.chrome.panel
+            border.color: window.chrome.panelEdge
             border.width: 1
             radius: window.chromeRadius
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 8
+                anchors.margins: Math.round(window.sidebarInset * 0.7)
                 anchors.topMargin: 0
                 spacing: 8
 
@@ -2831,8 +3084,8 @@ ApplicationWindow {
                                 readonly property var modelData: window.sidebarGroups[index] ?? window.emptyGroup
                                 readonly property var agents: modelData.agents
                                 readonly property bool active: modelData.id === workspace.activeCategoryId
-                                readonly property color hue: window.categoryHex(modelData.color)
-                                readonly property color quietHue: window.categoryQuietHex(modelData.color)
+                                readonly property color hue: window.categoryTone(modelData.color, window.chrome)
+                                readonly property color quietHue: window.categoryQuietTone(modelData.color, window.chrome)
                                 readonly property alias header: categoryButton
                                 width: sidebarColumn.width
                                 spacing: 0
@@ -2872,36 +3125,32 @@ ApplicationWindow {
                                     background: Rectangle {
                                         radius: window.chromeRadius
                                         color: categoryDrop.containsDrag && categoryDrop.acceptsAgents ?
-                                                   Qt.alpha(window.focusedBorderColor, 0.18) :
-                                               categoryButton.hovered && !categoryButton.marked ? window.hoveredCardColor :
-                                                                                                   window.surfaceColor
+                                                   Qt.alpha(window.chrome.accent, 0.18) :
+                                               categoryButton.hovered && !categoryButton.marked ? window.chrome.hover :
+                                                                                                   window.chrome.panel
                                         border.width: categoryDrop.containsDrag && categoryDrop.acceptsAgents ? 1 : 0
-                                        border.color: window.focusedBorderColor
-                                        Behavior on color {
-                                            enabled: window.motionEnabled
-                                            ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-                                        }
+                                        border.color: window.chrome.accent
+                                        ColorEase on color {}
                                         Rectangle {
                                             objectName: "categoryMarker"
                                             x: 0
                                             width: 2
                                             height: parent.height - 10
                                             anchors.verticalCenter: parent.verticalCenter
-                                            color: categoryButton.marked ? group.hue : "transparent"
-                                            Behavior on color {
-                                                enabled: window.motionEnabled
-                                                ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-                                            }
+                                            // Transparent in the hue's own colour, so the
+                                            // fade never passes through black.
+                                            color: categoryButton.marked ? group.hue : Qt.alpha(group.hue, 0)
+                                            ColorEase on color {}
                                         }
                                     }
 
                                     contentItem: Item {
                                         RowLayout {
                                             anchors.fill: parent
-                                            // With the button's own inset the name starts
-                                            // above its rows' status marks.
-                                            anchors.leftMargin: 10
-                                            anchors.rightMargin: 8
+                                            // The name starts a little in from the
+                                            // panel's edge, above its rows' titles.
+                                            anchors.leftMargin: window.sidebarInset - 2
+                                            anchors.rightMargin: window.sidebarInset - 2
                                             spacing: 8
                                             // The name carries the group's colour: full for the
                                             // shown group (and under the pointer), quieter for
@@ -2911,6 +3160,7 @@ ApplicationWindow {
                                                 text: categoryButton.modelData.name
                                                 color: categoryButton.marked || categoryButton.hovered ? group.hue :
                                                                                                          group.quietHue
+                                                ColorEase on color {}
                                                 font.pixelSize: window.sidebarFont
                                                 font.weight: categoryButton.marked ? Font.DemiBold : Font.Medium
                                                 elide: Text.ElideRight
@@ -2970,7 +3220,7 @@ ApplicationWindow {
                                         width: parent.width - 8
                                         height: 2
                                         y: categoryDrop.below ? parent.height - 1 : -1
-                                        color: window.focusedBorderColor
+                                        color: window.chrome.accent
                                     }
                                 }
 
@@ -3005,14 +3255,14 @@ ApplicationWindow {
                                             objectName: "sidebarAgentFill_" + agentRow.agentId
                                             anchors.fill: parent
                                             radius: window.chromeRadius
+                                            // At rest, the hover tone at no strength, so an
+                                            // eased change never dips through black.
                                             color: agentRow.marked ? Qt.alpha(group.hue, 0.16) :
-                                                   rowPress.pressed ? window.focusedColor :
-                                                   rowHover.hovered ? window.hoveredCardColor :
-                                                   agentRow.picked ? Qt.alpha(window.focusedBorderColor, 0.08) : "transparent"
-                                            Behavior on color {
-                                                enabled: window.motionEnabled
-                                                ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-                                            }
+                                                   rowPress.pressed ? window.chrome.press :
+                                                   rowHover.hovered ? window.chrome.hover :
+                                                   agentRow.picked ? Qt.alpha(window.chrome.accent, 0.08) :
+                                                                     Qt.alpha(window.chrome.hover, 0)
+                                            ColorEase on color {}
                                         }
                                         Rectangle {
                                             objectName: "sidebarAgentEdge_" + agentRow.agentId
@@ -3020,6 +3270,7 @@ ApplicationWindow {
                                             width: 2
                                             height: parent.height
                                             color: agentRow.marked ? group.hue : Qt.alpha(group.hue, group.active ? 0.55 : 0.38)
+                                            ColorEase on color {}
                                         }
                                         RowLayout {
                                             anchors.fill: parent
@@ -3027,15 +3278,16 @@ ApplicationWindow {
                                             // rare marks (an answer wanted, a lost connection, an
                                             // ended agent) show, after the title; working, done and
                                             // opening agents show the title alone.
-                                            anchors.leftMargin: 12
-                                            anchors.rightMargin: 8
-                                            spacing: 9
+                                            anchors.leftMargin: window.sidebarInset
+                                            anchors.rightMargin: window.sidebarInset - 2
+                                            spacing: 10
                                             PlainText {
                                                 id: rowTitle
                                                 objectName: "sidebarTitle_" + agentRow.agentId
                                                 text: agentRow.title
-                                                color: agentRow.marked || rowHover.hovered || group.active ? window.textColor :
-                                                                                                             window.mutedTextColor
+                                                color: agentRow.marked || rowHover.hovered || group.active ? window.chrome.text :
+                                                                                                             window.chrome.muted
+                                                ColorEase on color {}
                                                 font.pixelSize: window.sidebarFont
                                                 font.weight: agentRow.marked ? Font.DemiBold : Font.Normal
                                                 elide: Text.ElideRight
@@ -3044,12 +3296,27 @@ ApplicationWindow {
                                                 verticalAlignment: Text.AlignVCenter
                                             }
                                             StatusMark {
+                                                id: rowMark
                                                 objectName: "sidebarStatus_" + agentRow.agentId
                                                 kind: agentRow.agent ? agentRow.agent.statusKind : "unknown"
                                                 size: window.statusMarkSize
                                                 visible: shape !== "dot" && shape !== "ring" && shape !== "box"
                                                 Layout.preferredWidth: size
                                                 Layout.preferredHeight: size
+                                                Layout.alignment: Qt.AlignVCenter
+                                            }
+                                            // A confirmed finished turn not yet looked at (never
+                                            // quiet output); a rare mark above takes its place.
+                                            Rectangle {
+                                                objectName: "sidebarDot_" + agentRow.agentId
+                                                visible: !rowMark.visible && agentRow.agent !== null &&
+                                                         agentRow.agent.dotVisible
+                                                width: 7
+                                                height: 7
+                                                radius: width / 2
+                                                color: window.chrome.accent
+                                                Layout.preferredWidth: width
+                                                Layout.preferredHeight: height
                                                 Layout.alignment: Qt.AlignVCenter
                                             }
                                         }
@@ -3115,30 +3382,28 @@ ApplicationWindow {
                             background: Rectangle {
                                 radius: window.chromeRadius
                                 border.width: newCategoryDrop.containsDrag ? 1 : 0
-                                border.color: window.focusedBorderColor
-                                color: newCategoryDrop.containsDrag ? Qt.alpha(window.focusedBorderColor, 0.18) :
-                                       newCategoryButton.hovered ? window.hoveredCardColor : window.surfaceColor
-                                Behavior on color {
-                                    enabled: window.motionEnabled
-                                    ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-                                }
+                                border.color: window.chrome.accent
+                                color: newCategoryDrop.containsDrag ? Qt.alpha(window.chrome.accent, 0.18) :
+                                       newCategoryButton.hovered ? window.chrome.hover : window.chrome.panel
+                                ColorEase on color {}
                             }
                             contentItem: Item {
                                 RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 10
+                                    anchors.leftMargin: window.sidebarInset - 2
                                     anchors.rightMargin: 6
                                     spacing: 8
                                     PlainText {
                                         text: "+"
-                                        color: newCategoryButton.hovered ? window.textColor : window.mutedTextColor
+                                        color: newCategoryButton.hovered ? window.chrome.text : window.chrome.muted
+                                        ColorEase on color {}
                                         font.pixelSize: window.sidebarFont
                                         Layout.alignment: Qt.AlignVCenter
                                     }
                                     PlainText {
                                         objectName: "newCategoryHint"
                                         text: window.shortcutText("newCategory")
-                                        color: window.mutedTextColor
+                                        color: window.chrome.muted
                                         font.family: window.monoFamily
                                         font.pixelSize: window.sidebarReadout
                                         elide: Text.ElideRight
@@ -3151,135 +3416,6 @@ ApplicationWindow {
                         }
                     }
                 }
-                // The visual view for the selected agent, or for every agent,
-                // and light or dark reading beside its title.
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 4
-                    spacing: 6
-                    PlainText {
-                        text: qsTr("Visual view")
-                        color: window.mutedTextColor
-                        font.pixelSize: window.readoutFont
-                        Layout.fillWidth: true
-                    }
-                    Rectangle {
-                        id: appearanceToggle
-                        objectName: "appearanceToggle"
-                        readonly property bool light: window.visualSettings.light === true
-                        implicitWidth: Math.round(window.chromeFont * 1.9)
-                        implicitHeight: implicitWidth
-                        radius: window.chromeRadius
-                        color: appearanceHover.hovered ? window.hoveredCardColor : "transparent"
-                        border.width: 1
-                        border.color: appearanceHover.hovered ? window.mutedTextColor : window.borderColor
-                        Accessible.role: Accessible.Button
-                        Accessible.name: light ? qsTr("Switch to dark mode") : qsTr("Switch to light mode")
-                        // The mode it switches to: a moon in light mode, a sun in dark.
-                        Canvas {
-                            id: appearanceGlyph
-                            anchors.centerIn: parent
-                            width: Math.round(parent.width * 0.56)
-                            height: width
-                            readonly property color ink: appearanceHover.hovered ? window.textColor : window.mutedTextColor
-                            readonly property bool moon: appearanceToggle.light
-                            onInkChanged: requestPaint()
-                            onMoonChanged: requestPaint()
-                            onWidthChanged: requestPaint()
-                            onPaint: {
-                                const g = getContext("2d")
-                                g.reset()
-                                const s = width, c = s / 2
-                                g.fillStyle = ink
-                                g.strokeStyle = ink
-                                if (moon) {
-                                    g.beginPath()
-                                    g.arc(c, c, s * 0.42, 0, Math.PI * 2)
-                                    g.fill()
-                                    g.globalCompositeOperation = "destination-out"
-                                    g.beginPath()
-                                    g.arc(c + s * 0.22, c - s * 0.16, s * 0.36, 0, Math.PI * 2)
-                                    g.fill()
-                                } else {
-                                    g.beginPath()
-                                    g.arc(c, c, s * 0.2, 0, Math.PI * 2)
-                                    g.fill()
-                                    g.lineWidth = Math.max(1.2, s / 11)
-                                    g.lineCap = "round"
-                                    for (let i = 0; i < 8; ++i) {
-                                        const a = i * Math.PI / 4
-                                        g.beginPath()
-                                        g.moveTo(c + Math.cos(a) * s * 0.32, c + Math.sin(a) * s * 0.32)
-                                        g.lineTo(c + Math.cos(a) * s * 0.46, c + Math.sin(a) * s * 0.46)
-                                        g.stroke()
-                                    }
-                                }
-                            }
-                        }
-                        HoverHandler { id: appearanceHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler {
-                            enabled: window.interactionArmed
-                            onTapped: window.toggleAppearance()
-                        }
-                        ToolTip.visible: appearanceHover.hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: Accessible.name
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-                    CommandButton {
-                        objectName: "visualThisAgent"
-                        text: qsTr("This agent")
-                        selected: window.visualActive
-                        enabled: window.interactionArmed && workspace.focusedAgent !== null
-                                 && (window.visualActive || window.visualProbe >= 0
-                                     && workspace.conversationFile(workspace.focusedAgent.agentId).length > 0)
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        onClicked: window.toggleVisual()
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: enabled ? qsTr("Switch this agent between its terminal and the thread")
-                                              : qsTr("Only for a Claude Code, Codex or Antigravity agent on this Mac, once its conversation is saved")
-                    }
-                    CommandButton {
-                        objectName: "visualAllAgents"
-                        text: qsTr("All agents")
-                        selected: window.visualAll
-                        enabled: window.interactionArmed
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        onClicked: window.toggleVisualAll()
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: qsTr("Show every Claude Code, Codex and Antigravity agent on this Mac as a thread")
-                    }
-                }
-                // Factory view: the orchestrator's thread and the pipeline
-                // board, or back to categories. Its own row, so no label
-                // clips at the narrowest rail.
-                CommandButton {
-                    objectName: "visualFactoryMode"
-                    text: window.factoryMode ? qsTr("Factory · on") : qsTr("Factory")
-                    hint: window.shortcutText("toggleFactory")
-                    hintWhenRoom: true
-                    selected: window.factoryMode
-                    enabled: window.interactionArmed
-                    Layout.fillWidth: true
-                    onClicked: window.toggleFactory()
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: window.factoryMode
-                                  ? qsTr("Back to categories and per-agent views")
-                                  : qsTr("One orchestrator conversation beside every agent's pipeline stage")
-                }
-                CommandsButton {
-                    objectName: categoryRail.visible ? "commandsButton" : "railCommands"
-                    Layout.fillWidth: true
-                    Layout.bottomMargin: 0
-                }
             }
         }
 
@@ -3288,155 +3424,6 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 6
-
-            RowLayout {
-                id: categoryBar
-                visible: window.narrow || !window.sidebarExpanded
-                Layout.fillWidth: true
-                spacing: 6
-
-                ComboBox {
-                    id: categorySelector
-                    objectName: "categorySelector"
-                    visible: window.narrow || !window.sidebarExpanded
-                    enabled: window.interactionArmed || popup.visible
-                    Layout.fillWidth: true
-                    implicitHeight: window.tabHeight
-                    model: workspace.categories
-                    textRole: "name"
-                    font.pixelSize: window.chromeFont
-                    Binding on currentIndex {
-                        value: {
-                            const index = window.categoryIndex(workspace.activeCategoryId)
-                            if (index >= 0)
-                                return index
-                            return workspace.categories.length > 0 ? 0 : -1
-                        }
-                        restoreMode: Binding.RestoreBinding
-                    }
-                    onActivated: function(index) { window.selectCategoryByIndex(index) }
-
-                    // Same group grammar as the rail: a leading edge for the active
-                    // group, and a count of requests waiting in the hidden groups.
-                    background: Rectangle {
-                        radius: window.chromeRadius
-                        color: categorySelector.hovered ? window.hoveredCardColor : window.surfaceColor
-                        border.width: 1
-                        border.color: window.borderColor
-                        Rectangle {
-                            x: 1
-                            width: 2
-                            height: parent.height - 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: window.focusedBorderColor
-                        }
-                    }
-                    contentItem: Item {
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 28
-                            spacing: 8
-                            PlainText {
-                                text: window.activeCategoryName
-                                color: window.textColor
-                                font.pixelSize: window.chromeFont
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                                verticalAlignment: Text.AlignVCenter
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                            }
-                        }
-                    }
-                    indicator: PlainText {
-                        x: categorySelector.width - width - 8
-                        y: (categorySelector.height - height) / 2
-                        text: "▾"
-                        color: window.mutedTextColor
-                        font.pixelSize: window.chromeFont
-                    }
-                    delegate: ItemDelegate {
-                        id: categoryOption
-                        required property var modelData
-                        required property int index
-                        width: categorySelector.width
-                        text: modelData.name
-                        font.pixelSize: window.chromeFont
-                        hoverEnabled: true
-                        onClicked: {
-                            workspace.selectCategory(modelData.id)
-                            categorySelector.popup.close()
-                        }
-                        contentItem: RowLayout {
-                            spacing: 8
-                            PlainText {
-                                text: window.categoryRecall(categoryOption.index)
-                                visible: text.length > 0
-                                color: window.mutedTextColor
-                                font.family: window.monoFamily
-                                font.pixelSize: window.readoutFont
-                                leftPadding: 4
-                            }
-                            PlainText {
-                                text: categoryOption.text
-                                color: window.textColor
-                                font.weight: categoryOption.modelData.id === workspace.activeCategoryId ?
-                                                 Font.DemiBold : Font.Normal
-                                elide: Text.ElideRight
-                                verticalAlignment: Text.AlignVCenter
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                            }
-                        }
-                        background: Rectangle {
-                            color: categoryOption.hovered ? window.hoveredCardColor : window.cardColor
-                            Rectangle {
-                                width: 2
-                                height: parent.height
-                                color: categoryOption.modelData.id === workspace.activeCategoryId ?
-                                           window.focusedBorderColor : "transparent"
-                            }
-                        }
-                    }
-
-                    popup.background: Rectangle {
-                        color: window.cardColor
-                        border.color: window.borderColor
-                        border.width: 1
-                    }
-                    popup.onOpened: {
-                        const limit = Math.max(120, window.height - 80)
-                        if (categorySelector.popup.height > limit)
-                            categorySelector.popup.height = limit
-                    }
-                }
-                ComboBox {
-                    id: agentSelector
-                    objectName: "agentSelector"
-                    visible: categoryBar.visible && !window.stripShown
-                    enabled: window.interactionArmed || popup.visible
-                    Layout.preferredWidth: 168
-                    Layout.maximumWidth: 168
-                    Layout.minimumWidth: 96
-                    implicitHeight: window.tabHeight
-                    model: visible ? workspace.categoryAgents : []
-                    textRole: "title"
-                    font.pixelSize: window.chromeFont
-                    onActivated: function(index) {
-                        const agent = model[index]
-                        if (agent && workspace.selectAgent(agent.agentId))
-                            app.deferTerminalFocus()
-                    }
-                    Binding on currentIndex {
-                        value: window.focusedTabIndex()
-                        restoreMode: Binding.RestoreBinding
-                    }
-                }
-                CommandsButton {
-                    objectName: categoryBar.visible ? "commandsButton" : "barCommands"
-                }
-            }
 
             Rectangle {
                 objectName: "workspaceErrorBanner"
@@ -3470,218 +3457,20 @@ ApplicationWindow {
                 }
             }
 
-            // The factory view's bar: the orchestrator (and its picker), the
-            // pipeline's counts and the way back to categories.
-            Rectangle {
-                id: factoryHeader
-                objectName: "factoryHeader"
-                visible: window.factoryHomeShown
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(34, window.chromeFont + 20)
-                color: window.surfaceColor
-                border.color: window.borderColor
-                border.width: 1
-                radius: window.chromeRadius
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 6
-                    spacing: 8
-                    Rectangle {
-                        width: 3
-                        Layout.preferredHeight: parent.height - 14
-                        radius: 1
-                        color: window.focusedBorderColor
-                    }
-                    PlainText {
-                        text: qsTr("FACTORY")
-                        color: window.focusedBorderColor
-                        font.pixelSize: window.readoutFont
-                        font.weight: Font.Bold
-                        font.letterSpacing: 1.6
-                    }
-                    ComboBox {
-                        id: factoryHomeSelector
-                        objectName: "factoryHomeSelector"
-                        Accessible.name: qsTr("Orchestrator")
-                        enabled: window.interactionArmed || popup.visible
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 270
-                        Layout.maximumWidth: 320
-                        Layout.minimumWidth: 160
-                        implicitHeight: Math.max(26, window.chromeFont + 12)
-                        leftPadding: 0
-                        rightPadding: indicator.width + 14
-                        indicator: PlainText {
-                            x: factoryHomeSelector.width - width - 8
-                            y: (factoryHomeSelector.height - height) / 2
-                            text: "▾"
-                            color: window.mutedTextColor
-                            font.pixelSize: window.chromeFont
-                        }
-                        model: workspace.agents
-                        textRole: "title"
-                        font.pixelSize: window.chromeFont
-                        currentIndex: workspace.agents.indexOf(window.factoryHome)
-                        onActivated: function(index) {
-                            const chosen = workspace.agents[index]
-                            if (chosen)
-                                workspace.setHomeAgent(chosen.agentId)
-                        }
-                        background: Rectangle {
-                            radius: window.chromeRadius
-                            color: factoryHomeSelector.hovered ? window.hoveredCardColor : window.cardColor
-                            border.width: 1
-                            border.color: window.borderColor
-                        }
-                        contentItem: RowLayout {
-                            spacing: 6
-                            PlainText {
-                                objectName: "factoryHomeTitle"
-                                leftPadding: 8
-                                text: window.factoryHome ? window.factoryHome.title : qsTr("No agent")
-                                color: window.textColor
-                                font.pixelSize: window.chromeFont
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                            }
-                            PlainText {
-                                objectName: "factoryHomePin"
-                                text: workspace.homeAgentId.length > 0 ? qsTr("pinned")
-                                      : window.factoryHome && window.factoryHome.harnessId === "agy" ? qsTr("auto · agy")
-                                      : qsTr("auto")
-                                color: window.mutedTextColor
-                                font.family: window.monoFamily
-                                font.pixelSize: window.sidebarReadout
-                            }
-                        }
-                        delegate: ItemDelegate {
-                            id: homeOption
-                            required property var modelData
-                            width: factoryHomeSelector.width
-                            text: modelData.title
-                            font.pixelSize: window.chromeFont
-                            onClicked: {
-                                workspace.setHomeAgent(modelData.agentId)
-                                factoryHomeSelector.popup.close()
-                            }
-                            contentItem: PlainText {
-                                text: homeOption.text + "  ·  " + homeOption.modelData.harnessId
-                                color: window.textColor
-                                elide: Text.ElideRight
-                            }
-                            background: Rectangle {
-                                color: homeOption.hovered ? window.hoveredCardColor : window.cardColor
-                            }
-                        }
-                        popup.background: Rectangle {
-                            color: window.cardColor
-                            border.color: window.borderColor
-                        }
-                    }
-                    PlainText {
-                        objectName: "factoryHeaderSummary"
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: implicitWidth + 4
-                        Layout.minimumWidth: 120
-                        elide: Text.ElideRight
-                        readonly property var summary: window.factoryMode ? workspace.factorySummary : ({})
-                        text: qsTr("%1 need you · %2 running · %3 landed · %4 idle")
-                              .arg(summary.needsYou || 0).arg(summary.inProgress || 0)
-                              .arg(summary.landed || 0).arg(summary.idleCull || 0)
-                        color: window.mutedTextColor
-                        font.family: window.monoFamily
-                        font.pixelSize: window.sidebarReadout
-                    }
-                    CommandButton {
-                        objectName: "exitFactory"
-                        text: qsTr("Classic view")
-                        implicitHeight: Math.max(26, window.chromeFont + 12)
-                        enabled: window.interactionArmed
-                        onClicked: window.toggleFactory()
-                    }
-                }
-            }
-            // A worker shown from the factory view: one click back.
-            Rectangle {
-                id: backToFactoryBar
-                objectName: "backToFactoryBar"
-                visible: window.factoryInspecting
-                Layout.fillWidth: true
-                Layout.preferredHeight: 30
-                color: backHover.hovered ? window.hoveredCardColor : window.surfaceColor
-                border.color: backHover.hovered ? window.focusedBorderColor : window.borderColor
-                border.width: 1
-                radius: window.chromeRadius
-                Accessible.role: Accessible.Button
-                Accessible.name: backLabel.text
-                HoverHandler { id: backHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler {
-                    enabled: window.interactionArmed
-                    onTapped: window.backToFactory()
-                }
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: 10
-                    PlainText {
-                        id: backLabel
-                        text: qsTr("← Back to Factory (%1)").arg(window.factoryHome ? window.factoryHome.title : qsTr("orchestrator"))
-                        color: window.focusedBorderColor
-                        font.pixelSize: window.chromeFont
-                        font.weight: Font.DemiBold
-                    }
-                    PlainText {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        elide: Text.ElideRight
-                        text: workspace.focusedAgent ? workspace.focusedAgent.title : ""
-                        color: window.textColor
-                        font.pixelSize: window.chromeFont
-                    }
-                    Rectangle {
-                        id: backStagePill
-                        objectName: "backToFactoryStage"
-                        visible: window.factoryInspected !== null
-                        // Not "stage": that names the stage pane in this file.
-                        readonly property string stageId: window.factoryInspected ? window.factoryInspected.stage : ""
-                        readonly property color accent: window.factoryStageColor(stageId)
-                        implicitWidth: backStageText.implicitWidth + 14
-                        implicitHeight: 20
-                        radius: 10
-                        color: Qt.rgba(accent.r, accent.g, accent.b, 0.16)
-                        border.color: accent
-                        PlainText {
-                            id: backStageText
-                            anchors.centerIn: parent
-                            text: window.factoryStageLabel(backStagePill.stageId)
-                            color: window.textColor
-                            font.pixelSize: window.sidebarReadout
-                            font.weight: Font.DemiBold
-                        }
-                    }
-                    PlainText {
-                        visible: text.length > 0
-                        text: window.factoryInspected && window.factoryInspected.receipt ? window.factoryInspected.receipt : ""
-                        color: window.plentyColor
-                        font.family: window.monoFamily
-                        font.pixelSize: window.sidebarReadout
-                    }
-                }
-            }
-
             Rectangle {
                 id: stage
                 objectName: "focusedPane"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumHeight: 120
-                color: window.paneColor
-                // The stage edge carries the focus accent only while it owns input.
-                border.color: liveTerminal.interactive ? window.focusedBorderColor : window.borderColor
+                // Under a thread the stage is the thread's page, so its inset
+                // around the thread is the same surface.
+                color: window.chrome.stage
+                // The stage edge carries the focus accent only while a terminal
+                // shows and owns input. Under a thread (one stage, so the accent
+                // marks nothing) it is a hairline in the thread's border colour.
+                border.color: liveTerminal.interactive && !window.chrome.thread ? window.chrome.accent
+                                                                               : window.chrome.border
                 border.width: 1
                 radius: window.chromeRadius
                 clip: true
@@ -3714,121 +3503,106 @@ ApplicationWindow {
                     // the session, history and Tab's guesses it always had.
                     submit: text => liveTerminal.submitText(text)
                     pressReturn: () => liveTerminal.pressReturn()
+                    typeText: text => liveTerminal.typeText(text)
+                    sendKeys: bytes => liveTerminal.sendKeys(bytes)
+                    typedScreen: () => liveTerminal.screenLines(true)
                     interrupt: () => liveTerminal.interrupt()
-                    tabAway: () => liveTerminal.tabFlow && liveTerminal.tabAway()
+                    // Tab on the empty bar with nothing offered: the next
+                    // agent that needs you, for every CLI and with guesses on
+                    // or off (the bar's Tab means nothing else); false when
+                    // none waits. The terminal's own Tab is the program's
+                    // unless its Tab flow is on.
+                    tabAway: () => workspace.nextPriorityAttention(window.nextPromptAvailable
+                                                                   ? nextPrompt.readyAgents() : ({}))
+                    agent: liveTerminal.document !== null ? liveTerminal.document.agentId : ""
                     suggestion: liveTerminal.suggestion
+                    suggestionKey: liveTerminal.suggestionKey
+                    suggestionAuthor: liveTerminal.suggestionAuthor
                     suggestionConfident: liveTerminal.suggestionConfident
                     working: liveTerminal.document !== null && liveTerminal.document.statusKind === "working"
                     waiting: liveTerminal.document !== null && liveTerminal.document.attentionPending
                     waitingReason: liveTerminal.document !== null ? liveTerminal.document.attentionReason : ""
                     canSend: liveTerminal.document !== null && liveTerminal.document.reachable
+                    // Before the CLI saved anything: its name and folder on
+                    // the empty thread, and the bar holds what is typed
+                    // until the CLI draws its input box.
+                    blank: window.visualBlank
+                    starting: window.visualBlank && window.visualStarting
                     editor: window.visualSettings.editor || "auto"
                     screen: () => liveTerminal.screenLines()
+                    // On another machine, its folder there (never resolved here).
                     folder: window.visualActive && liveTerminal.document
-                            ? workspace.agentFolder(liveTerminal.document.agentId) : ""
+                            ? workspace.visualFolder(liveTerminal.document.agentId) : ""
+                    // A remote conversation still loading says so; once its
+                    // CLI is up, a conversation not saved there yet too.
+                    blankStatus: window.remoteThread.phase === "connecting"
+                                 || window.remoteThread.phase === "following"
+                                 || (window.remoteThread.phase === "waiting" && !window.visualStarting)
+                                 ? (window.remoteThread.status || "") : ""
+                    // Attachments for an agent on another machine are copied
+                    // there first (Workspace.uploadAttachment).
+                    upload: window.remoteMachine.length > 0 && liveTerminal.document
+                            ? (path => workspace.uploadAttachment(liveTerminal.document.agentId, path)) : null
+                    uploadMachine: window.remoteMachine
                     harness: liveTerminal.document !== null ? liveTerminal.document.harnessId : ""
                     slashCommands: ["claude", "codex", "agy"].indexOf(harness) >= 0
-                    onSuggestionFilled: {
-                        if (window.nextPromptAvailable && liveTerminal.document)
-                            nextPrompt.used(liveTerminal.document.agentId, false, 0, liveTerminal.suggestionKey)
+                    // The experiment's record, as the terminal's Tab keeps it:
+                    // seen once on screen (here, in the bar), used when Tab
+                    // takes it, sent only when a second Tab sends it unchanged.
+                    onSuggestionShown: {
+                        if (window.nextPromptAvailable && liveTerminal.document && liveTerminal.suggestionKey.length > 0)
+                            nextPrompt.seenOffer({session: liveTerminal.document.agentId, offer: liveTerminal.suggestionKey})
                     }
-                    onSuggestionSent: {
+                    onSuggestionFilled: offerKey => {
                         if (window.nextPromptAvailable && liveTerminal.document)
-                            nextPrompt.used(liveTerminal.document.agentId, true, 0, liveTerminal.suggestionKey)
+                            nextPrompt.used(liveTerminal.document.agentId, false, 0, offerKey)
+                    }
+                    onSuggestionSent: offerKey => {
+                        if (window.nextPromptAvailable && liveTerminal.document)
+                            nextPrompt.used(liveTerminal.document.agentId, true, 0, offerKey)
                     }
                     // The same picker for every CLI; each CLI's own command
                     // makes the change, typed into its session.
                     models: window.visualActive ? window.visualModels(liveTerminal.document) : []
                     efforts: window.visualActive ? window.visualEfforts(liveTerminal.document) : []
-                    onModelChosen: function(id) { window.visualCommand("model", id) }
-                    onEffortChosen: function(level) { window.visualCommand("effort", level) }
+                    onModelChosen: function(id, family, effort, label) {
+                        window.visualCommand("model", id, family, effort, label)
+                    }
+                    onEffortChosen: function(level) { window.visualCommand("effort", level, "", "", "") }
+                    onPickerOpened: workspace.refreshModels()
                     onCommandSent: window.watchVisualDialog(false)
                     onDialogFound: window.watchVisualDialog(true)
                     onTerminalNeeded: window.toggleVisual()
                     onDismissed: window.toggleVisual()
+                    // The bar's Thread switch: off shows this agent's terminal.
+                    viewKnob: true
+                    reducedMotion: !window.motionEnabled
+                    onThreadOff: if (window.interactionArmed) window.toggleVisual()
                     onEditRequested: function(record, text) { window.forkVisual(record, true, text) }
-                    openLink: link => window.openFactoryLink(link)
-                    // Room above the orchestrator's composer for the gate strip.
-                    composerInset: homeAttentionInbox.wanted ? Math.round(window.chromeFont * 2.4) + 6 : 0
-                }
-                // Requests other agents wait on, right above the orchestrator's
-                // composer; a chip shows that agent.
-                Rectangle {
-                    id: homeAttentionInbox
-                    objectName: "homeAttentionInbox"
-                    readonly property var entries: window.factoryHomeShown ? workspace.attentionInbox : []
-                    readonly property bool wanted: window.factoryHomeShown && entries.length > 0
-                    parent: visualView.accessory
-                    anchors.fill: parent
-                    visible: wanted && window.visualCovers
-                    radius: window.chromeRadius + 4
-                    color: Qt.rgba(window.attentionColor.r, window.attentionColor.g, window.attentionColor.b, 0.1)
-                    border.width: 1
-                    border.color: window.attentionColor
-                    clip: true
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 6
-                        spacing: 8
-                        PlainText {
-                            text: "◆"
-                            color: window.attentionColor
-                            font.pixelSize: window.readoutFont
-                        }
-                        PlainText {
-                            text: qsTr("%n gate(s) waiting", "", homeAttentionInbox.entries.length)
-                            color: window.textColor
-                            font.pixelSize: window.readoutFont
-                            font.weight: Font.DemiBold
-                        }
-                        Repeater {
-                            model: homeAttentionInbox.entries.slice(0, 3)
-                            delegate: Rectangle {
-                                id: gateChip
-                                required property var modelData
-                                objectName: "homeAttentionChip_" + modelData.agentId
-                                Layout.maximumWidth: 260
-                                implicitWidth: gateText.implicitWidth + 16
-                                implicitHeight: Math.round(window.readoutFont * 1.9)
-                                Layout.minimumWidth: 60
-                                radius: height / 2
-                                color: gateHover.hovered ? window.hoveredCardColor : window.cardColor
-                                border.color: gateHover.hovered ? window.attentionColor : window.borderColor
-                                PlainText {
-                                    id: gateText
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
-                                    text: gateChip.modelData.title
-                                          + (gateChip.modelData.reason ? " · " + gateChip.modelData.reason : "")
-                                    color: window.textColor
-                                    font.pixelSize: window.sidebarReadout
-                                }
-                                HoverHandler { id: gateHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler {
-                                    enabled: window.interactionArmed
-                                    onTapped: window.openFactoryTerminal(gateChip.modelData.agentId)
-                                }
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
+                    openLink: link => window.openAgentLink(link)
                 }
                 Binding {
                     target: workspace.transcript
-                    property: "path"
-                    // Nothing is read or watched while no agent shows as a thread.
-                    value: window.visualActive ? window.visualFile : ""
+                    property: "shown"
+                    // Nothing is read or watched while no agent shows as a
+                    // thread; an agent with no file yet shows an empty one.
+                    // `started`: the model and effort it runs before its
+                    // file says (Workspace.agentModel), again when the
+                    // CLIs' lists change.
+                    value: window.visualActive
+                           ? ({ agent: workspace.focusedAgent.agentId,
+                                harness: workspace.focusedAgent.harnessId,
+                                path: window.visualFile,
+                                started: workspace.modelsRevision >= 0
+                                         ? workspace.agentModel(workspace.focusedAgent.agentId) : ({}) })
+                           : ({})
                 }
 
                 // Why the terminal is showing in place of the thread.
                 Rectangle {
                     objectName: "visualDialogNote"
                     z: 4
-                    visible: window.visualDialog && window.visualActive
+                    visible: (window.visualDialog || window.visualStartScreen) && window.visualActive
                     x: liveTerminal.x + liveTerminal.width - width - 10
                     y: liveTerminal.y + 8
                     width: visualDialogText.implicitWidth + 20
@@ -3839,10 +3613,63 @@ ApplicationWindow {
                     Text {
                         id: visualDialogText
                         anchors.centerIn: parent
-                        text: qsTr("The agent's own dialog · the thread returns when it closes")
+                        text: window.visualStartScreen && !window.visualDialog
+                              ? qsTr("The agent's own screen · answer it here; the thread returns at its input box")
+                              : qsTr("The agent's own dialog · the thread returns when it closes")
                         color: window.mutedTextColor
                         font.pixelSize: 12
                     }
+                }
+                // A remote agent's thread: behind while its connection is
+                // back on the way (a cached copy shows), or why the terminal
+                // shows instead of a thread that cannot load.
+                Rectangle {
+                    objectName: "remoteThreadNote"
+                    readonly property bool behind: window.visualCovers && window.remoteThread.behind === true
+                    readonly property bool missing: window.visualWanted && !window.visualActive
+                                                    && (window.remoteThread.reason || "").length > 0
+                    z: 4
+                    visible: behind || missing
+                    x: liveTerminal.x + (liveTerminal.width - width) / 2
+                    y: liveTerminal.y + 8
+                    width: Math.min(remoteThreadText.implicitWidth + 20, liveTerminal.width - 20)
+                    height: remoteThreadText.implicitHeight + 10
+                    radius: 6
+                    color: window.cardColor
+                    border.color: window.borderColor
+                    Text {
+                        id: remoteThreadText
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, liveTerminal.width - 40)
+                        elide: Text.ElideRight
+                        text: parent.behind
+                              ? qsTr("Reconnecting to %1 · the thread may be behind").arg(window.remoteMachine)
+                              : qsTr("No thread: %1 · showing the terminal").arg(window.remoteThread.reason || "")
+                        color: window.mutedTextColor
+                        font.pixelSize: 12
+                    }
+                }
+                // The way back to the thread for an agent whose thread the
+                // person turned off: the bar's Thread switch, off, tucked in
+                // the terminal's bottom-right corner. It takes no keyboard,
+                // so typing stays the terminal's.
+                ViewKnob {
+                    id: terminalViewKnob
+                    objectName: "terminalViewKnob"
+                    z: 4
+                    visible: window.visualOffered && liveTerminal.visible
+                    x: liveTerminal.x + liveTerminal.width - width - 4
+                    y: liveTerminal.y + liveTerminal.height - height - 4
+                    on: false
+                    textColor: window.chrome.text
+                    mutedColor: window.chrome.muted
+                    restColor: window.chrome.card
+                    edgeColor: window.chrome.border
+                    fontFamily: visualView.sansFamily
+                    pixelSize: visualView.codeSize
+                    barHeight: Math.round(visualView.fontSize * 1.6)
+                    motion: window.motionEnabled ? 120 : 0
+                    onToggled: if (window.interactionArmed) window.toggleVisual()
                 }
 
                 TerminalSurface {
@@ -3870,8 +3697,14 @@ ApplicationWindow {
                     fontFamily: config.terminalFontFamily
                     fontPixelSize: window.terminalFontSize
                     scrollToBottomOnTyping: config.scrollToBottomOnTyping
+                    holdResize: window.sidebarSliding
+                    holdScreen: window.sidebarSliding
                     visible: document !== null
                     enabled: visible
+                    // Keep the terminal sized to the stage even while Visual
+                    // View covers it, so switching back to Terminal View never
+                    // triggers a delayed resize/redraw.
+                    drivesSize: visible && window.visible && document !== null
                     // A history page stays interactive for the wheel, selection and
                     // typing back to live; input reaches the agent only when live.
                     interactive: visible && window.visible && !window.inputBlocked && document !== null
@@ -3903,16 +3736,32 @@ ApplicationWindow {
                     // Follows every offer, even one with the same words as the last.
                     suggestionKey: suggestion.length > 0 && nextPrompt.revision >= 0
                                    ? nextPrompt.offerKey(document.agentId) : ""
+                    // Who wrote the guess, shown beside it; empty when unknown.
+                    suggestionAuthor: suggestion.length > 0 && nextPrompt.revision >= 0
+                                      ? nextPrompt.author(document.agentId) : ""
                     tabAway: function() {
                         return predicting && workspace.nextPriorityAttention(nextPrompt.readyAgents())
                     }
                     // New and restarted agents start at this grid, not resized
-                    // just after they drew.
-                    onGridSizeChanged: workspace.setLaunchSize(gridSize)
+                    // just after they drew, and the workspace sizes the live
+                    // agents off the stage to it in the background. Wait until
+                    // the window is visible so transient startup layout sizes
+                    // (e.g. 62x3) never reach a session, and until a sidebar
+                    // slide ends so its passing sizes do not either.
+                    function syncLaunchSize() {
+                        if (window.visible && !holdResize && gridSize.width > 0 && gridSize.height > 0)
+                            workspace.setLaunchSize(gridSize)
+                    }
+                    onGridSizeChanged: syncLaunchSize()
+                    onHoldResizeChanged: syncLaunchSize()
                     Component.onCompleted: {
-                        workspace.setLaunchSize(gridSize)
+                        syncLaunchSize()
                         if (focus)
                             forceActiveFocus()
+                    }
+                    Connections {
+                        target: window
+                        function onVisibleChanged() { liveTerminal.syncLaunchSize() }
                     }
 
                     // While history shows, a wide translucent bar down the right
@@ -3950,15 +3799,12 @@ ApplicationWindow {
                             height: historyScrubber.trackHeight
                             width: historyScrubber.engaged ? 16 : 12
                             radius: width / 2
-                            color: Qt.alpha(window.textColor, historyScrubber.engaged ? 0.14 : 0.07)
+                            color: Qt.alpha(window.windowPalette.text, historyScrubber.engaged ? 0.14 : 0.07)
                             Behavior on width {
                                 enabled: window.motionEnabled
                                 NumberAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
                             }
-                            Behavior on color {
-                                enabled: window.motionEnabled
-                                ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-                            }
+                            ColorEase on color {}
                             Rectangle {
                                 id: historyThumb
                                 objectName: "historyThumb"
@@ -3968,12 +3814,9 @@ ApplicationWindow {
                                 y: scrubArea.pressed ? historyScrubber.dragged(scrubArea.mouseY)
                                                      : (historyScrubber.session ? historyScrubber.session.historyPosition : 1)
                                                        * historyScrubber.travel
-                                color: Qt.alpha(window.focusedBorderColor,
+                                color: Qt.alpha(window.windowPalette.accent,
                                                 scrubArea.pressed ? 0.9 : historyScrubber.engaged ? 0.7 : 0.45)
-                                Behavior on color {
-                                    enabled: window.motionEnabled
-                                    ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-                                }
+                                ColorEase on color {}
                             }
                         }
                         MouseArea {
@@ -4458,15 +4301,15 @@ ApplicationWindow {
 
                     Rectangle {
                         anchors.fill: parent
-                        color: agentTab.marked ? window.focusedColor : window.paneColor
+                        // The cards' frames follow the chrome; the previews
+                        // inside keep their terminals' colours.
+                        color: agentTab.marked ? window.chrome.press : window.chrome.stage
                         radius: window.chromeRadius
                         border.width: agentTab.marked || agentTab.picked ? 2 : 1
-                        border.color: agentTab.marked || agentTab.picked ? window.focusedBorderColor :
-                                      agentHover.hovered ? window.mutedTextColor : window.borderColor
-                        Behavior on border.color {
-                            enabled: window.motionEnabled
-                            ColorAnimation { duration: window.motionDuration; easing.type: Easing.OutCubic }
-                        }
+                        border.color: agentTab.marked || agentTab.picked ? window.chrome.accent :
+                                      agentHover.hovered ? window.chrome.muted : window.chrome.border
+                        ColorEase on color {}
+                        ColorEase on border.color {}
                     }
                     RowLayout {
                         id: agentHeader
@@ -4478,7 +4321,7 @@ ApplicationWindow {
                         AgentMark {
                             harnessId: agentTab.modelData.harnessId
                             visible: !workspace.fixtureMode
-                            ink: agentTab.marked ? window.textColor : window.mutedTextColor
+                            ink: agentTab.marked ? window.chrome.text : window.chrome.muted
                             Layout.preferredWidth: 12
                             Layout.preferredHeight: 12
                         }
@@ -4492,7 +4335,7 @@ ApplicationWindow {
                         }
                         PlainText {
                             text: window.agentTabTitle(agentTab.modelData)
-                            color: agentTab.marked ? window.textColor : window.mutedTextColor
+                            color: agentTab.marked ? window.chrome.text : window.chrome.muted
                             font.family: window.monoFamily
                             font.pixelSize: window.readoutFont
                             font.weight: agentTab.marked ? Font.DemiBold : Font.Normal
@@ -4538,7 +4381,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         visible: agentTab.picked && !agentTab.marked
                         radius: window.chromeRadius
-                        color: Qt.alpha(window.focusedBorderColor, 0.08)
+                        color: Qt.alpha(window.chrome.accent, 0.08)
                     }
                     HoverHandler { id: agentHover }
                     DragOrClick {
@@ -4568,6 +4411,7 @@ ApplicationWindow {
                     CommandButton {
                         id: newAgentButton
                         objectName: "newAgentButton"
+                        tones: window.chrome
                         x: agentTabs.spacing
                         width: parent.width - agentTabs.spacing
                         height: parent.height
@@ -4580,30 +4424,6 @@ ApplicationWindow {
                     }
                 }
             }
-        }
-
-        // The factory view's pipeline: about 40% of the room beside the
-        // sidebar, or a narrow column of counts when collapsed.
-        FactoryBoard {
-            id: factoryBoard
-            readonly property real room: window.width - 16
-                                         - (categoryRail.visible ? categoryRail.width + 8 : 0)
-            visible: window.factoryHomeShown
-            theme: window
-            // Read only in the factory view, so the classic view never
-            // rebuilds hidden cards on each status change.
-            items: window.factoryMode ? workspace.factoryPipeline : []
-            summary: window.factoryMode ? workspace.factorySummary : ({})
-            collapsed: window.factoryBoardCollapsed
-            interactive: window.interactionArmed
-            Layout.fillHeight: true
-            Layout.preferredWidth: collapsed ? 46 : Math.max(280, Math.round(room * 0.4))
-            Layout.maximumWidth: Layout.preferredWidth
-            onCollapseToggled: window.factoryBoardCollapsed = !window.factoryBoardCollapsed
-            onInspectRequested: id => window.inspectFactoryAgent(id)
-            onOpenTerminalRequested: id => window.openFactoryTerminal(id)
-            onDetailsRequested: id => window.factoryDetails(id)
-            onCloseRequested: (id, safeToClose) => window.closeFactoryAgent(id, safeToClose)
         }
     }
     // The side terminal: over the stage's right half, above the agents.
@@ -4649,6 +4469,8 @@ ApplicationWindow {
                 document: window.terminalsAvailable ? terminals.current : null
                 fontFamily: config.terminalFontFamily
                 fontPixelSize: window.terminalFontSize
+                holdResize: window.sidebarSliding
+                holdScreen: window.sidebarSliding
                 visible: sidePanel.visible && document !== null
                 enabled: visible
                 // A history page stays interactive for selection and typing

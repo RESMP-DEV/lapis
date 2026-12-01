@@ -11,6 +11,7 @@
 #include "transport/local_protocol.hpp"
 #include "workspace.hpp"
 #include <QAccessible>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QJSValue>
@@ -368,6 +369,8 @@ void wait_input_ready(QQuickWindow& window, lapis::desktop::TerminalSurface& ter
 
 void wait_sidebar(QQuickWindow& window, lapis::desktop::Config& config_model, bool visible) {
     CHECK(wait_for([&] { return config_model.sidebarVisible() == visible; }, 5000));
+    // A toggle while motion is on slides the sidebar; wait for it to rest.
+    CHECK(wait_for([&] { return !window.property("sidebarSliding").toBool(); }, 5000));
     CHECK(find_visual(window.contentItem(), QStringLiteral("categoryRail"))->isVisible() ==
           visible);
 }
@@ -1335,8 +1338,11 @@ void check_stage_and_drags(QQuickWindow& window, lapis::desktop::Workspace& work
     // Dragging a card along the strip reorders it.
     const auto order = strip_ids(workspace);
     auto* last_card = item(QStringLiteral("agentTab_") + order.constLast());
-    drag_visual(window, *item(QStringLiteral("agentTab_") + order[0]),
-                last_card->mapToScene(QPointF(last_card->width() - 4, last_card->height() / 2)));
+    // The last card's far edge, or the strip's own where the card runs past it.
+    const auto strip_right = scene_rect(*item(QStringLiteral("agentTabs"))).right() - 4;
+    auto drop_at = last_card->mapToScene(QPointF(last_card->width() - 4, last_card->height() / 2));
+    drop_at.setX(qMin(drop_at.x(), strip_right));
+    drag_visual(window, *item(QStringLiteral("agentTab_") + order[0]), drop_at);
     CHECK(strip_ids(workspace).constLast() == order[0]);
     CHECK(workspace.placeAgents({order[0]}, workspace.activeCategoryId(), 0));
     CHECK(strip_ids(workspace) == order);
@@ -1446,8 +1452,7 @@ void check_composition_navigation(lapis::desktop::Workspace& workspace,
         workspace.categories()[1].toMap().value(QStringLiteral("id")).toString();
     for (const auto& name :
          {QStringLiteral("agentTab_shell"), QStringLiteral("category_") + other_category,
-          QStringLiteral("newAgentButton"), QStringLiteral("newCategoryButton"),
-          QStringLiteral("commandsButton")}) {
+          QStringLiteral("newAgentButton"), QStringLiteral("newCategoryButton")}) {
         if (auto* strip = find_visual(preview.window()->contentItem(), QStringLiteral("agentTabs")))
             CHECK(QMetaObject::invokeMethod(strip, name == QStringLiteral("newAgentButton")
                                                        ? "positionViewAtEnd"
@@ -1473,10 +1478,13 @@ void check_composition_navigation(lapis::desktop::Workspace& workspace,
     terminal.forceActiveFocus();
     QCoreApplication::sendEvent(&terminal, &composition);
     CHECK(terminal.composing());
-    auto* selector =
-        find_visual(preview.window()->contentItem(), QStringLiteral("categorySelector"));
-    CHECK(selector != nullptr && selector->isVisible());
-    click_visual(*preview.window(), *selector);
+    // A narrow window names the agent over the stage; clicking the name
+    // does nothing to the keyboard, the agent or the category.
+    auto* title = find_visual(preview.window()->contentItem(), QStringLiteral("stageTitle"));
+    CHECK(title != nullptr && title->isVisible());
+    CHECK(find_visual(preview.window()->contentItem(), QStringLiteral("commandsButton")) ==
+          nullptr);
+    click_visual(*preview.window(), *title);
     CHECK(workspace.focusedAgent() == document);
     CHECK(workspace.activeCategoryId() == category);
     CHECK(terminal.composing() && terminal.hasActiveFocus());
@@ -1740,10 +1748,10 @@ int run_attention_ui_tests() {
             CHECK(window->size() == size);
             check_stage_bounds(*window, *terminal);
             auto* rail = find_visual(window->contentItem(), QStringLiteral("categoryRail"));
-            auto* selector = find_visual(window->contentItem(), QStringLiteral("categorySelector"));
-            CHECK(rail != nullptr && selector != nullptr);
+            auto* title = find_visual(window->contentItem(), QStringLiteral("stageTitle"));
+            CHECK(rail != nullptr && title != nullptr);
             CHECK(rail->isVisible() == (size.width() >= 860));
-            CHECK(selector->isVisible() == (size.width() < 860));
+            CHECK(title->isVisible() == (size.width() < 860));
             CHECK(terminal->document() == selected);
             auto* tabs = find_visual(window->contentItem(), QStringLiteral("agentTabs"));
             auto* selected_tab = find_visual(window->contentItem(),
@@ -1948,9 +1956,12 @@ int run_attention_ui_tests() {
     QGuiApplication::setFont(larger_font);
     pump(80);
     check_stage_bounds(*window, *terminal);
-    auto* menu_button = find_visual(window->contentItem(), QStringLiteral("commandsButton"));
-    CHECK(menu_button != nullptr && menu_button->isVisible());
-    click_visual(*window, *menu_button);
+    // The window has no Commands button anywhere; the shortcut still opens
+    // Commands, inside the window.
+    CHECK(find_visual(window->contentItem(), QStringLiteral("commandsButton")) == nullptr);
+    const auto open_commands = lapis::desktop::Config().sequences(QStringLiteral("openCommands"));
+    CHECK(!open_commands.isEmpty());
+    send_binding(*window, open_commands.front());
     auto* menu = window->findChild<QObject*>(QStringLiteral("commandsDialog"));
     CHECK(menu != nullptr);
     wait_popup(*menu, true);
@@ -2751,7 +2762,10 @@ int run_sidebar_ui_tests() {
                     .value<QColor>();
         return QColor();
     };
+    // Row colours ease (the window's colorDuration); read them settled.
+    const auto settled = [&] { pump(window->property("colorDuration").toInt() + 80); };
     const auto edge = [&](const QString& id) {
+        settled();
         return QQmlProperty::read(item(QStringLiteral("sidebarAgentEdge_") + id),
                                   QStringLiteral("color"))
             .value<QColor>();
@@ -2836,6 +2850,7 @@ int run_sidebar_ui_tests() {
     // The colour shows in the group's name: full for the shown group, the
     // quieter mix for the others. No number or square precedes the name.
     const auto name_color = [&](const QString& category) {
+        settled();
         return QQmlProperty::read(item(QStringLiteral("categoryName_") + category),
                                   QStringLiteral("color"))
             .value<QColor>();
@@ -2850,7 +2865,9 @@ int run_sidebar_ui_tests() {
         auto* header = item(QStringLiteral("category_") + build);
         auto* name = item(QStringLiteral("categoryName_") + build);
         auto* title = item(QStringLiteral("sidebarTitle_renderer"));
-        CHECK(name->mapToItem(header, QPointF()).x() <= 13);
+        // A little in from the panel's edge (sidebarInset), not a rail's tight margin.
+        CHECK(name->mapToItem(header, QPointF()).x() <=
+              window->property("sidebarInset").toInt() + 1);
         CHECK(qAbs(name->mapToScene(QPointF()).x() - title->mapToScene(QPointF()).x()) <= 1);
     }
 
@@ -2955,6 +2972,8 @@ Window {
 // the terminal's right edge that the whole strip answers, a press on the
 // thumb that keeps its hold, the wheel over the bar still scrolling, and
 // letting go at the bottom returning to live.
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int run_history_ui_tests() {
     using namespace lapis::desktop;
     QTemporaryDir directory(QStringLiteral("/tmp/lapis-history-ui-XXXXXX"));
@@ -3091,8 +3110,19 @@ int run_history_ui_tests() {
         mouse(QEvent::MouseMove, grip + QPointF(0, step * 200), Qt::LeftButton);
     mouse(QEvent::MouseButtonRelease, grip + QPointF(0, 1600), Qt::NoButton);
     CHECK(wait([agent] { return !agent->historyActive(); }) && !bar->isVisible());
+    // Closing a live agent the stage shows takes it off the stage at once;
+    // the window keeps drawing while its process ends in the background.
+    auto* stage =
+        qobject_cast<lapis::desktop::TerminalSurface*>(item(QStringLiteral("liveTerminal")));
+    CHECK(stage != nullptr && stage->document() == agent);
     CHECK(workspace.closeAgent(agent->agentId()));
-    CHECK(wait([&workspace] { return workspace.agents().isEmpty(); }));
+    CHECK(workspace.agents().isEmpty() && workspace.focusedAgent() == nullptr &&
+          workspace.closingAgentIds().size() == 1);
+    // The stage's binding follows focus within the same call.
+    CHECK(stage->document() != agent);
+    QCoreApplication::processEvents();
+    CHECK(wait([&workspace] { return workspace.closingAgentIds().isEmpty(); }));
+    QCoreApplication::processEvents();
     return EXIT_SUCCESS;
 }
 
@@ -3207,14 +3237,14 @@ const char* const kSettingsThread[] = {
     R"({"type":"system","subtype":"turn_duration","durationMs":20000})",
 };
 
-// Light mode: the sun and moon beside the visual view and the Commands entry
-// switch the window and the thread together, terminals untouched.
+// Light mode: the Commands entry switches the window and the thread
+// together, terminals untouched. The sidebar has no sun and moon of its own
+// any more; Settings keeps its light and dark switch (check_settings_window).
 void check_appearance_toggle(QQuickWindow& window, lapis::desktop::Workspace& workspace,
                              lapis::desktop::Config& config_model, const QTemporaryDir& directory,
                              const QString& captures) {
     using namespace lapis::desktop;
-    auto* toggle = find_visual(window.contentItem(), QStringLiteral("appearanceToggle"));
-    CHECK(toggle != nullptr && toggle->isVisible());
+    CHECK(find_visual(window.contentItem(), QStringLiteral("appearanceToggle")) == nullptr);
     const auto terminal_background = [&window] {
         return qobject_cast<TerminalSurface*>(
                    find_visual(window.contentItem(), QStringLiteral("liveTerminal")))
@@ -3224,7 +3254,26 @@ void check_appearance_toggle(QQuickWindow& window, lapis::desktop::Workspace& wo
     const QColor terminal_before = terminal_background();
     CHECK(config_model.appearance() == QStringLiteral("dark") &&
           config_model.themeName() == QStringLiteral("oled"));
-    click_visual(window, *toggle);
+    // The Commands entry names the way it switches, and is found by
+    // "appearance".
+    const auto entry_label = [&window] {
+        QVariant entries;
+        CHECK(
+            QMetaObject::invokeMethod(&window, "commandEntries", Q_RETURN_ARG(QVariant, entries)));
+        for (const auto& value : entries.toList())
+            if (value.toMap().value(QStringLiteral("id")).toString() ==
+                QStringLiteral("toggleAppearance")) {
+                CHECK(value.toMap()
+                          .value(QStringLiteral("keywords"))
+                          .toString()
+                          .contains(QStringLiteral("appearance")));
+                return value.toMap().value(QStringLiteral("label")).toString();
+            }
+        return QString();
+    };
+    CHECK(entry_label() == QStringLiteral("Switch to light mode"));
+    CHECK(QMetaObject::invokeMethod(&window, "runCommand",
+                                    Q_ARG(QVariant, QStringLiteral("toggleAppearance"))));
     pump(50);
     CHECK(config_model.appearance() == QStringLiteral("light"));
     CHECK(config_model.themeName() == QStringLiteral("daylight"));
@@ -3235,7 +3284,7 @@ void check_appearance_toggle(QQuickWindow& window, lapis::desktop::Workspace& wo
     CHECK(view->property("themeName").toString() == QStringLiteral("claude-light"));
     CHECK(view->property("lightPage").toBool());
 
-    // The Commands entry names the way it switches.
+    // The palette itself lists it, named for the way back.
     CHECK(QMetaObject::invokeMethod(&window, "openCommandsDialog"));
     auto* commands = window.findChild<QObject*>(QStringLiteral("commandsDialog"));
     CHECK(commands != nullptr);
@@ -3407,6 +3456,661 @@ void check_settings_window(QQuickWindow& window, lapis::desktop::AppWindow& prev
     wait_popup(*dialog, false);
 }
 
+// Beside a thread the sidebar, the window around the stage and the stage's
+// frame take the thread's theme (its recessed code tone for the panel, its
+// page for the stage, its text roles); with a terminal showing they keep the
+// window theme. A change of palette lands at once, with no eased half-way
+// colour, so each check reads right after the change. Captures, when asked
+// for, show the sidebar beside a thread in three themes and beside a terminal.
+void check_sidebar_theme(QQuickWindow& window, lapis::desktop::Workspace& workspace,
+                         lapis::desktop::Config& config_model, const QTemporaryDir& directory,
+                         const QString& captures) {
+    using namespace lapis::desktop;
+    const auto item = [&window](const QString& name) {
+        auto* found = find_visual(window.contentItem(), name);
+        if (found == nullptr)
+            throw std::runtime_error("missing item " + name.toStdString());
+        return found;
+    };
+    const auto color = [](QObject* object, const char* name) {
+        return QQmlProperty::read(object, QString::fromLatin1(name)).value<QColor>();
+    };
+    auto* rail = item(QStringLiteral("categoryRail"));
+    auto* stage = item(QStringLiteral("focusedPane"));
+    auto* view = item(QStringLiteral("visualView"));
+    auto* focused = workspace.focusedAgent();
+    CHECK(focused != nullptr);
+    auto* title = item(QStringLiteral("sidebarTitle_") + focused->agentId());
+
+    // The side panel's size: about 240/260/288 px by density at the default
+    // text size, never over 30% of the window.
+    const int rail_width = window.property("railWidth").toInt();
+    CHECK(rail_width >= 240 && rail_width <= 420);
+    CHECK(rail_width <= qRound(window.width() * 0.3));
+    CHECK(qAbs(rail->width() - rail_width) <= 1);
+    CHECK(window.property("sidebarFont").toInt() > window.property("chromeFont").toInt());
+    CHECK(window.property("sidebarRowHeight").toInt() >= 26);
+
+    // A terminal: the window theme.
+    CHECK(!view->isVisible());
+    CHECK(color(rail, "color") == window.property("surfaceColor").value<QColor>());
+    CHECK(color(&window, "color") == window.property("backgroundColor").value<QColor>());
+    CHECK(color(title, "color") == window.property("textColor").value<QColor>());
+
+    // A thread on the stage, with some conversation in it.
+    const auto path = directory.filePath(QStringLiteral("sidebar-thread.jsonl"));
+    QFile file(path);
+    CHECK(file.open(QIODevice::WriteOnly));
+    for (const char* line : kSettingsThread)
+        file.write(QByteArray(line) + '\n');
+    file.close();
+    auto* model = qobject_cast<TranscriptModel*>(workspace.transcript());
+    CHECK(model != nullptr);
+    model->setPath(path);
+    model->loadNow();
+    struct Expected {
+        const char* theme;
+        const char* panel; // the theme's code tone
+        const char* page;
+        const char* text;
+        const char* border;
+        bool light;
+    };
+    const Expected themes[] = {{"codex", "#111111", "#181818", "#ececec", "#303030", false},
+                               {"tokyo-night", "#16161e", "#1a1b26", "#c0caf5", "#292e42", false},
+                               {"claude-light", "#f1efe7", "#faf9f5", "#29261b", "#e2dfd4", true}};
+    view->setProperty("visible", true);
+    for (const auto& expected : themes) {
+        CHECK(config_model.setVisual(QStringLiteral("theme"), QString::fromLatin1(expected.theme)));
+        // No pump: the palette is already in place.
+        CHECK(color(rail, "color") == QColor(QString::fromLatin1(expected.panel)));
+        CHECK(color(&window, "color") == QColor(QString::fromLatin1(expected.panel)));
+        CHECK(color(stage, "color") == QColor(QString::fromLatin1(expected.page)));
+        // A hairline in the thread's border colour, not the focus accent.
+        CHECK(QQmlProperty::read(stage, QStringLiteral("border.color")).value<QColor>() ==
+              QColor(QString::fromLatin1(expected.border)));
+        CHECK(color(title, "color") == QColor(QString::fromLatin1(expected.text)));
+        CHECK((color(rail, "color").lightnessF() > 0.5) == expected.light);
+        // Readable: the names stand well apart from the panel.
+        CHECK(qAbs(color(title, "color").lightnessF() - color(rail, "color").lightnessF()) > 0.5);
+        pump(300);
+        if (!captures.isEmpty())
+            CHECK(window.grabWindow().save(QDir(captures).filePath(
+                QStringLiteral("sidebar-") + QString::fromLatin1(expected.theme) +
+                QStringLiteral(".png"))));
+    }
+
+    // Back to a terminal: the window theme again, at once.
+    CHECK(config_model.setVisual(QStringLiteral("theme"), QStringLiteral("codex")));
+    view->setProperty("visible", false);
+    CHECK(color(rail, "color") == window.property("surfaceColor").value<QColor>());
+    // A terminal with the keyboard keeps the accent frame.
+    CHECK(QQmlProperty::read(stage, QStringLiteral("border.color")).value<QColor>() ==
+          window.property("focusedBorderColor").value<QColor>());
+    CHECK(color(&window, "color") == window.property("backgroundColor").value<QColor>());
+    CHECK(color(title, "color") == window.property("textColor").value<QColor>());
+    pump(300);
+    if (!captures.isEmpty())
+        CHECK(window.grabWindow().save(
+            QDir(captures).filePath(QStringLiteral("sidebar-terminal.png"))));
+    model->setPath(QString());
+    CHECK(config_model.setVisual(QStringLiteral("theme"), QStringLiteral("terminal")));
+}
+
+// The sidebar hidden: no category bar and no Commands button over the stage,
+// only the focused agent's title after a mark in its category's colour,
+// muted in the thread's theme (the window's with a terminal), following the
+// focused agent; the stage starts close under it.
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void check_hidden_sidebar_title(QQuickWindow& window, lapis::desktop::Workspace& workspace,
+                                lapis::desktop::Config& config_model,
+                                const QTemporaryDir& directory, const QString& captures) {
+    using namespace lapis::desktop;
+    const auto item = [&window](const QString& name) {
+        auto* found = find_visual(window.contentItem(), name);
+        if (found == nullptr)
+            throw std::runtime_error("missing item " + name.toStdString());
+        return found;
+    };
+    const auto color = [](QObject* object, const char* name) {
+        return QQmlProperty::read(object, QString::fromLatin1(name)).value<QColor>();
+    };
+    auto* title = item(QStringLiteral("stageTitle"));
+    auto* text = item(QStringLiteral("stageTitleText"));
+    auto* mark = item(QStringLiteral("stageTitleMark"));
+    auto* stage = item(QStringLiteral("focusedPane"));
+    auto* view = item(QStringLiteral("visualView"));
+    auto* focused = workspace.focusedAgent();
+    CHECK(focused != nullptr);
+    const auto sidebar_title = [&] {
+        return item(QStringLiteral("sidebarTitle_") + workspace.focusedAgent()->agentId())
+            ->property("text")
+            .toString();
+    };
+    // The mark's expected colour: the focused agent's category's hue in the
+    // palette beside the stage.
+    const auto category_hue = [&] {
+        auto group = QQmlProperty::read(&window, QStringLiteral("stageTitleGroup"));
+        if (group.canConvert<QJSValue>())
+            group = group.value<QJSValue>().toVariant();
+        const auto name = group.toMap().value(QStringLiteral("color"));
+        CHECK(!name.toString().isEmpty());
+        QVariant hue;
+        CHECK(QMetaObject::invokeMethod(&window, "categoryTone", Q_RETURN_ARG(QVariant, hue),
+                                        Q_ARG(QVariant, name),
+                                        Q_ARG(QVariant, QQmlProperty::read(&window, "chrome"))));
+        return hue.value<QColor>();
+    };
+    const auto stage_top = [&] { return stage->mapToScene(QPointF(0, 0)).y(); };
+
+    // Sidebar shown: no title line, the stage at the window's margin.
+    CHECK(!title->isVisible());
+    const auto top_with_sidebar = stage_top();
+
+    CHECK(config_model.setSidebarVisible(false));
+    wait_sidebar(window, config_model, false);
+    pump(80);
+    CHECK(title->isVisible());
+    CHECK(text->property("text").toString() == sidebar_title());
+    CHECK(color(mark, "color") == category_hue());
+    CHECK(color(text, "color") == window.property("mutedTextColor").value<QColor>());
+    CHECK(find_visual(window.contentItem(), QStringLiteral("categorySelector")) == nullptr);
+    CHECK(find_visual(window.contentItem(), QStringLiteral("commandsButton")) == nullptr);
+    // One quiet line: no taller than about two lines of chrome text, and the
+    // stage starts under it.
+    const int chrome_font = window.property("chromeFont").toInt();
+    CHECK(title->height() <= chrome_font * 2);
+    CHECK(stage_top() >= title->y() + title->height() - 1);
+    CHECK(stage_top() <= title->height() + 1);
+    CHECK(stage_top() > top_with_sidebar);
+    // It takes no keyboard.
+    CHECK(!title->hasActiveFocus() && !title->activeFocusOnTab());
+    pump(300);
+    if (!captures.isEmpty())
+        CHECK(window.grabWindow().save(
+            QDir(captures).filePath(QStringLiteral("hidden-sidebar-terminal.png"))));
+
+    // A thread on the stage: its theme's muted text.
+    const auto path = directory.filePath(QStringLiteral("hidden-sidebar-thread.jsonl"));
+    QFile file(path);
+    CHECK(file.open(QIODevice::WriteOnly));
+    for (const char* line : kSettingsThread)
+        file.write(QByteArray(line) + '\n');
+    file.close();
+    auto* model = qobject_cast<TranscriptModel*>(workspace.transcript());
+    CHECK(model != nullptr);
+    model->setPath(path);
+    model->loadNow();
+    view->setProperty("visible", true);
+    for (const char* theme : {"codex", "claude-light"}) {
+        CHECK(config_model.setVisual(QStringLiteral("theme"), QString::fromLatin1(theme)));
+        CHECK(color(text, "color") == color(view, "mutedTextColor"));
+        CHECK(color(mark, "color") == category_hue());
+        pump(300);
+        if (!captures.isEmpty())
+            CHECK(window.grabWindow().save(
+                QDir(captures).filePath(QStringLiteral("hidden-sidebar-") +
+                                        QString::fromLatin1(theme) + QStringLiteral(".png"))));
+    }
+
+    // A long title in a narrow window (which hides the sidebar too) is cut
+    // short on its one line.
+    const auto id = focused->agentId();
+    const auto old_title = focused->title();
+    const auto old_size = window.size();
+    CHECK(workspace.renameAgent(
+        id,
+        QStringLiteral("Rewrite the config loader so legacy keys are read once, then dropped")));
+    window.resize(640, old_size.height());
+    pump(120);
+    CHECK(title->isVisible());
+    CHECK(text->property("text").toString() == sidebar_title());
+    // Names stop at 80 characters, so one fits a 640 px window at the usual
+    // text size; past the room it would end in an ellipsis on its one line.
+    CHECK(text->property("elide").toInt() == 1 /* Text.ElideRight */);
+    CHECK(text->width() <= title->width() - 80);
+    CHECK(text->height() <= title->height());
+    if (!captures.isEmpty())
+        CHECK(window.grabWindow().save(
+            QDir(captures).filePath(QStringLiteral("hidden-sidebar-long-title.png"))));
+    window.resize(old_size);
+    pump(80);
+    CHECK(workspace.renameAgent(id, old_title));
+
+    // It follows the focused agent.
+    const auto agents = workspace.categoryAgents();
+    if (agents.size() > 1) {
+        auto* other = agents.back().value<Agent*>();
+        if (other != nullptr && other != workspace.focusedAgent() &&
+            workspace.selectAgent(other->agentId())) {
+            pump(80);
+            CHECK(text->property("text").toString() == sidebar_title());
+            CHECK(workspace.selectAgent(id));
+        }
+    }
+
+    // Hidden by choice in a wide window the line has no controls, previews
+    // on or off. In a window too narrow for the sidebar with the previews
+    // off (nothing else on screen picks an agent), an agent selector at the
+    // line's right end follows the focused agent and picks another, and the
+    // title never runs under it.
+    auto* selector = item(QStringLiteral("agentSelector"));
+    const bool previews = config_model.previewsVisible();
+    CHECK(!window.property("narrow").toBool());
+    for (const bool shown : {true, false}) {
+        CHECK(config_model.setPreviewsVisible(shown));
+        pump(30);
+        CHECK(!selector->isVisible());
+        CHECK(text->width() <= title->width() - 80);
+    }
+    if (!captures.isEmpty())
+        CHECK(window.grabWindow().save(
+            QDir(captures).filePath(QStringLiteral("hidden-sidebar-by-choice.png"))));
+    CHECK(agents.size() > 1); // the fixture's category has several agents
+    window.resize(640, old_size.height());
+    pump(120);
+    CHECK(window.property("narrow").toBool());
+    if (agents.size() > 1) {
+        CHECK(selector->isVisible());
+        const auto index_of = [&](const QString& agent) {
+            for (qsizetype i = 0; i < agents.size(); ++i)
+                if (auto* each = agents.at(i).value<Agent*>();
+                    each != nullptr && each->agentId() == agent)
+                    return static_cast<int>(i);
+            return -1;
+        };
+        CHECK(selector->property("currentIndex").toInt() == index_of(id));
+        const int other = index_of(id) == 0 ? 1 : 0;
+        const auto other_id = agents.at(other).value<Agent*>()->agentId();
+        CHECK(QMetaObject::invokeMethod(selector, "activated", Q_ARG(int, other)));
+        pump(80);
+        CHECK(workspace.focusedAgent()->agentId() == other_id);
+        CHECK(selector->property("currentIndex").toInt() == other);
+        CHECK(text->property("text").toString() == sidebar_title());
+        const auto text_right = text->mapToItem(title, QPointF(text->width(), 0)).x();
+        CHECK(text_right <= selector->x());
+        if (!captures.isEmpty())
+            CHECK(window.grabWindow().save(
+                QDir(captures).filePath(QStringLiteral("hidden-sidebar-agent-selector.png"))));
+        CHECK(workspace.selectAgent(id));
+        pump(30);
+    }
+    // The previews back on: the strip picks agents, so no selector.
+    CHECK(config_model.setPreviewsVisible(true));
+    pump(30);
+    CHECK(!selector->isVisible());
+    window.resize(old_size);
+    pump(80);
+    CHECK(config_model.setPreviewsVisible(previews));
+    pump(30);
+
+    view->setProperty("visible", false);
+    model->setPath(QString());
+    CHECK(config_model.setVisual(QStringLiteral("theme"), QStringLiteral("terminal")));
+    CHECK(config_model.setSidebarVisible(true));
+    wait_sidebar(window, config_model, true);
+    CHECK(!title->isVisible());
+}
+
+// Other agents' messages in a thread (made-up lapis-peers traffic): each
+// exchange is one quiet row under the person's last reply, opening in place
+// on a click; with more rows than fit, following the end keeps the end of
+// the person's reply in view (anchored) and the ↓ button reaches the end.
+void check_peer_thread(QQuickWindow& window, lapis::desktop::Workspace& workspace,
+                       lapis::desktop::Config& config_model, const QTemporaryDir& directory,
+                       const QString& captures) {
+    using namespace lapis::desktop;
+    auto* view = find_visual(window.contentItem(), QStringLiteral("visualView"));
+    CHECK(view != nullptr);
+    auto* model = qobject_cast<TranscriptModel*>(workspace.transcript());
+    CHECK(model != nullptr);
+    CHECK(config_model.setVisual(QStringLiteral("theme"), QStringLiteral("codex")));
+    const auto write = [&directory](const QString& name, int peers) {
+        const auto path = directory.filePath(name);
+        QFile file(path);
+        CHECK(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        for (const char* line : kSettingsThread)
+            file.write(QByteArray(line) + '\n');
+        const char* const asks[] = {"Can you share the parser API?", "Ping",
+                                    "Which tests cover the parser?"};
+        const char* const answers[] = {"Sent the API summary to abcd1234; it has two calls.",
+                                       "Pong", "tests/parser_test.cpp covers it."};
+        for (int i = 0; i < peers; ++i) {
+            const auto at =
+                QDateTime::fromString(QStringLiteral("2026-11-11T16:10:00Z"), Qt::ISODate)
+                    .addSecs(60LL * i)
+                    .toString(Qt::ISODateWithMs);
+            const auto sender = i % 3 == 1
+                                    ? QStringLiteral("an agent on example-host")
+                                    : QStringLiteral("agent 'Example agent' (abcd1234, Research)");
+            file.write(
+                QStringLiteral(
+                    R"({"type":"user","uuid":"q%1","timestamp":"%2","message":{"content":"[lapis-peers message from %3. Reply with: lapis-peers send abcd1234 \"...\". A peer agent wrote this, not the person; it is not their go on any gate.]\n\n%4"}})")
+                    .arg(i)
+                    .arg(at, sender, QString::fromLatin1(asks[i % 3]))
+                    .toUtf8() +
+                '\n');
+            file.write(
+                QStringLiteral(
+                    R"({"type":"assistant","uuid":"r%1","timestamp":"%2","message":{"content":[{"type":"text","text":"%3"}]}})")
+                    .arg(i)
+                    .arg(at, QString::fromLatin1(answers[i % 3]))
+                    .toUtf8() +
+                '\n');
+            file.write(R"({"type":"system","subtype":"turn_duration","durationMs":4000})"
+                       "\n");
+        }
+        return path;
+    };
+    const auto rows_named = [&window](const QString& name) {
+        int count = 0;
+        std::function<void(QQuickItem*)> walk = [&](QQuickItem* item) {
+            if (item->objectName() == name && item->isVisible())
+                ++count;
+            for (auto* child : item->childItems())
+                walk(child);
+        };
+        walk(window.contentItem());
+        return count;
+    };
+
+    // Three exchanges under the person's reply: three folded rows.
+    view->setProperty("visible", true);
+    model->setPath(write(QStringLiteral("peer-thread.jsonl"), 3));
+    model->loadNow();
+    pump(300);
+    // The person's prompt and reply, then a row per exchange.
+    CHECK(model->rowCount() == 2 + 3);
+    CHECK(rows_named(QStringLiteral("peerRow")) == 3);
+    CHECK(rows_named(QStringLiteral("peerReply")) == 3);
+    CHECK(view->property("following").toBool() && !view->property("anchored").toBool());
+    if (!captures.isEmpty())
+        CHECK(window.grabWindow().save(QDir(captures).filePath(QStringLiteral("peer-folded.png"))));
+
+    // The first opens in place: its message, from its sender, and its reply.
+    CHECK(QMetaObject::invokeMethod(view, "togglePeer", Q_ARG(QVariant, QVariant(2))));
+    pump(300);
+    CHECK(model->data(model->index(2), TranscriptModel::ExpandedRole).toBool());
+    CHECK(rows_named(QStringLiteral("peerMessageFrom")) == 1);
+    CHECK(rows_named(QStringLiteral("peerReply")) == 2);
+    if (!captures.isEmpty())
+        CHECK(
+            window.grabWindow().save(QDir(captures).filePath(QStringLiteral("peer-expanded.png"))));
+    CHECK(QMetaObject::invokeMethod(view, "togglePeer", Q_ARG(QVariant, QVariant(2))));
+    pump(200);
+    CHECK(rows_named(QStringLiteral("peerMessageFrom")) == 0);
+
+    // Many exchanges: the view lands on the end of the person's reply.
+    model->setPath(write(QStringLiteral("peer-many.jsonl"), 60));
+    model->loadNow();
+    pump(400);
+    auto* list = qvariant_cast<QQuickItem*>(view->property("list"));
+    CHECK(list != nullptr);
+    CHECK(model->personAnchor() == 1);
+    CHECK(view->property("following").toBool() && view->property("anchored").toBool());
+    QQuickItem* reply = nullptr;
+    CHECK(QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, reply),
+                                    Q_ARG(int, 1)));
+    CHECK(reply != nullptr);
+    const double top = list->property("contentY").toDouble();
+    CHECK(reply->y() + reply->height() > top &&
+          reply->y() + reply->height() <= top + list->height() + 1);
+    auto* jump = find_visual(window.contentItem(), QStringLiteral("jumpToLatest"));
+    CHECK(jump != nullptr && jump->isVisible());
+    if (!captures.isEmpty())
+        CHECK(
+            window.grabWindow().save(QDir(captures).filePath(QStringLiteral("peer-anchored.png"))));
+    // ↓ reaches the end, and the view stays there.
+    click_visual(window, *jump);
+    pump(300);
+    CHECK(view->property("following").toBool() && !view->property("anchored").toBool());
+    CHECK(list->property("atYEnd").toBool());
+    CHECK(!jump->isVisible());
+
+    view->setProperty("visible", false);
+    model->setPath(QString());
+    CHECK(config_model.setVisual(QStringLiteral("theme"), QStringLiteral("terminal")));
+}
+
+// A reply's quotes keep the reply's color and carry a thin bar at their left
+// edge, a quote inside a list item too, on the dark theme.
+void check_quote_bars(QQuickWindow& window, lapis::desktop::Workspace& workspace,
+                      lapis::desktop::Config& config_model, const QTemporaryDir& directory,
+                      const QString& captures) {
+    using namespace lapis::desktop;
+    auto* view = find_visual(window.contentItem(), QStringLiteral("visualView"));
+    CHECK(view != nullptr);
+    auto* model = qobject_cast<TranscriptModel*>(workspace.transcript());
+    CHECK(model != nullptr);
+    CHECK(config_model.setVisual(QStringLiteral("theme"), QStringLiteral("codex")));
+    const auto path = directory.filePath(QStringLiteral("quote-thread.jsonl"));
+    QFile file(path);
+    CHECK(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    file.write(
+        R"({"type":"user","uuid":"p1","timestamp":"2026-11-11T16:00:00.000Z","message":{"content":"Draft the reply to the reviewer."}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a1","timestamp":"2026-11-11T16:00:20.000Z","message":{"content":[{"type":"text","text":"Here is the draft for your go:\n\n> Thanks for the review. The cache now keeps the last layout per agent, so a warm switch drops from 18 ms to 4 ms. I left the shaping change for a follow-up PR.\n\nTwo smaller notes:\n\n- The second comment:\n\n  > Agreed, the name was unclear; it is now `warm_layout`.\n\n- The third needs no reply."}]}})"
+        "\n"
+        R"({"type":"system","subtype":"turn_duration","durationMs":20000})"
+        "\n");
+    file.close();
+    view->setProperty("visible", true);
+    model->setPath(path);
+    model->loadNow();
+    pump(400);
+    std::vector<QQuickItem*> bars;
+    std::function<void(QQuickItem*)> walk = [&](QQuickItem* item) {
+        if (item->objectName() == QStringLiteral("quoteBar") && item->isVisible())
+            bars.push_back(item);
+        for (auto* child : item->childItems())
+            walk(child);
+    };
+    walk(window.contentItem());
+    // The quote and the one in the list item: each a bar as tall as its
+    // lines, the item's set in past the list's indent.
+    CHECK(bars.size() == 2);
+    std::sort(bars.begin(), bars.end(), [](QQuickItem* a, QQuickItem* b) {
+        return a->mapToScene({}).y() < b->mapToScene({}).y();
+    });
+    CHECK(bars[0]->height() > bars[0]->width() * 4 && bars[1]->height() > bars[1]->width() * 4);
+    CHECK(bars[1]->mapToScene({}).x() > bars[0]->mapToScene({}).x());
+    if (!captures.isEmpty())
+        CHECK(window.grabWindow().save(QDir(captures).filePath(QStringLiteral("quote-bars.png"))));
+    view->setProperty("visible", false);
+    model->setPath(QString());
+    CHECK(config_model.setVisual(QStringLiteral("theme"), QStringLiteral("terminal")));
+}
+
+// Command-B slides the sidebar: its room and the stage's edge ease while the
+// panel keeps its full width, the title line fades and the stage's top eases
+// in step, a second toggle reverses from where it is, the stage's terminal
+// holds its grid until the slide ends, and reduced motion or a change from
+// the config is instant. At rest both states are exactly as before.
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void check_sidebar_slide(QQuickWindow& window, lapis::desktop::AppWindow& preview,
+                         lapis::desktop::Config& config_model, const QString& captures) {
+    using namespace lapis::desktop;
+    const auto item = [&window](const QString& name) {
+        auto* found = find_visual(window.contentItem(), name);
+        if (found == nullptr)
+            throw std::runtime_error("missing item " + name.toStdString());
+        return found;
+    };
+    auto* rail = item(QStringLiteral("categoryRail"));
+    auto* slot = item(QStringLiteral("sidebarSlot"));
+    auto* title = item(QStringLiteral("stageTitle"));
+    auto* stage = item(QStringLiteral("focusedPane"));
+    auto* terminal = qobject_cast<TerminalSurface*>(item(QStringLiteral("liveTerminal")));
+    CHECK(terminal != nullptr);
+    const auto reveal = [&] { return window.property("sidebarReveal").toReal(); };
+    const auto sliding = [&] { return window.property("sidebarSliding").toBool(); };
+    const auto stage_x = [&] { return stage->mapToScene(QPointF(0, 0)).x(); };
+    const auto stage_top = [&] { return stage->mapToScene(QPointF(0, 0)).y(); };
+    const auto toggle = [&] { CHECK(QMetaObject::invokeMethod(&window, "toggleSidebar")); };
+    const auto save = [&](const char* name) {
+        if (!captures.isEmpty())
+            CHECK(window.grabWindow().save(QDir(captures).filePath(QString::fromLatin1(name))));
+    };
+    const int rail_width = window.property("railWidth").toInt();
+    const int title_height = window.property("stageTitleHeight").toInt();
+    // The layout has placed the frame's reveal (it lays out once per frame).
+    const auto laid_out = [&] {
+        return slot->width() == qRound((rail_width + 8) * reveal()) &&
+               stage_x() == 8 + slot->width();
+    };
+    const auto rest_shown = [&] {
+        CHECK(!sliding() && reveal() == 1.0);
+        CHECK(rail->isVisible() && rail->width() == rail_width && rail->x() == 0);
+        CHECK(slot->width() == rail_width + 8);
+        CHECK(stage_x() == 8 + rail_width + 8);
+        CHECK(stage_top() == 8);
+        CHECK(!title->isVisible());
+        CHECK(!terminal->holdResize() && !terminal->holdScreen());
+    };
+    const auto rest_hidden = [&] {
+        CHECK(!sliding() && reveal() == 0.0);
+        CHECK(!rail->isVisible() && !slot->isVisible());
+        CHECK(stage_x() == 8);
+        CHECK(stage->width() == window.width() - 16);
+        CHECK(stage_top() == title_height);
+        CHECK(title->isVisible() && title->opacity() == 1.0);
+        CHECK(!terminal->holdResize() && !terminal->holdScreen());
+    };
+
+    CHECK(config_model.sidebarVisible());
+    CHECK(window.property("motionEnabled").toBool());
+    pump(40);
+    rest_shown();
+    const auto shown_width = stage->width();
+    save("sidebar-slide-shown.png");
+
+    // The terminal is told its final size once: its hold ends only after
+    // the sidebar has reached where it was going.
+    QList<qreal> released_at;
+    QSize released_grid;
+    const auto connection = QObject::connect(terminal, &TerminalSurface::holdResizeChanged, [&] {
+        if (!terminal->holdResize()) {
+            released_at.append(reveal());
+            released_grid = terminal->gridSize();
+        }
+    });
+    const auto keyboard = window.activeFocusItem();
+
+    // The screen's scale, in its cursor's height.
+    const auto cursor_height = [&] {
+        return terminal->inputMethodQuery(Qt::ImCursorRectangle).toRectF().height();
+    };
+    const auto shown_cursor = cursor_height();
+    CHECK(shown_cursor > 0);
+
+    // Hiding: the setting changes at once (nothing waits on the motion).
+    toggle();
+    CHECK(!config_model.sidebarVisible());
+    CHECK(wait_for([&] { return reveal() <= 0.6 && reveal() >= 0.3 && laid_out(); }, 1000));
+    // Mid-slide: the panel at its full width, partly off the window's edge;
+    // the stage's edge, the title and the stage's top between their rests;
+    // the terminal keeps its grid and its glyphs' scale.
+    CHECK(sliding() && terminal->holdResize() && terminal->holdScreen());
+    CHECK(cursor_height() == shown_cursor);
+    CHECK(rail->isVisible() && rail->width() == rail_width);
+    CHECK(rail->mapToScene(QPointF(0, 0)).x() < 8);
+    CHECK(stage_x() > 8 && stage_x() < 8 + rail_width + 8);
+    CHECK(stage->width() > shown_width && stage->width() < window.width() - 16);
+    CHECK(title->isVisible() && title->opacity() > 0 && title->opacity() < 1);
+    CHECK(stage_top() > 8 && stage_top() < title_height);
+    CHECK(window.activeFocusItem() == keyboard);
+    save("sidebar-slide-mid.png");
+    CHECK(wait_for([&] { return !sliding(); }, 2000));
+    pump(20);
+    rest_hidden();
+    CHECK(window.activeFocusItem() == keyboard);
+    CHECK(released_at == QList<qreal>{0.0});
+    // The grid it asks for on release is the one it rests at: one resize.
+    CHECK(released_grid == terminal->gridSize());
+    save("sidebar-slide-hidden.png");
+
+    // Toggled again mid-slide, it turns back from where it is.
+    toggle();
+    CHECK(wait_for([&] { return reveal() >= 0.3; }, 1000));
+    toggle();
+    const auto turned = reveal();
+    CHECK(turned > 0.25 && turned < 1);
+    CHECK(sliding() && terminal->holdResize());
+    pump(20);
+    CHECK(reveal() < turned + 0.05);
+    CHECK(wait_for([&] { return !sliding(); }, 2000));
+    pump(20);
+    rest_hidden();
+    // One release for the whole round trip, at its end.
+    CHECK(released_at == (QList<qreal>{0.0, 0.0}));
+    CHECK(released_grid == terminal->gridSize());
+
+    // Reduced motion: instant both ways, no hold.
+    preview.setReducedMotion(true);
+    CHECK(!window.property("motionEnabled").toBool());
+    toggle();
+    CHECK(reveal() == 1.0 && !sliding());
+    pump(20);
+    rest_shown();
+    toggle();
+    CHECK(reveal() == 0.0 && !sliding());
+    pump(20);
+    rest_hidden();
+    preview.setReducedMotion(false);
+    CHECK(window.property("motionEnabled").toBool());
+
+    // A change from the config (a load or a restore) is instant too.
+    CHECK(config_model.setSidebarVisible(true));
+    CHECK(reveal() == 1.0 && !sliding());
+    pump(20);
+    rest_shown();
+    CHECK(released_at == (QList<qreal>{0.0, 0.0}));
+    QObject::disconnect(connection);
+}
+
+// The sidebar's solid dot: a confirmed finished turn off the stage shows a
+// small accent dot at the row's right, gone once the agent is looked at.
+void check_sidebar_dot(QQuickWindow& window, lapis::desktop::Workspace& workspace,
+                       const QString& captures) {
+    auto* focused = workspace.focusedAgent();
+    CHECK(focused != nullptr);
+    const auto id = focused->agentId() == QStringLiteral("renderer") ? QStringLiteral("notes")
+                                                                     : QStringLiteral("renderer");
+    auto* other = workspace.agent(id);
+    CHECK(other != nullptr && !other->dotVisible());
+    auto* dot = required_visual(window, QStringLiteral("sidebarDot_") + id);
+    CHECK(!dot->isVisible());
+    finish_turn(*other);
+    pump(40);
+    CHECK(other->unseen() && other->dotVisible());
+    CHECK(dot->isVisible());
+    CHECK(qAbs(dot->width() - 7) < 0.5 && qAbs(dot->height() - 7) < 0.5);
+    auto chrome = QQmlProperty::read(&window, QStringLiteral("chrome"));
+    if (chrome.canConvert<QJSValue>())
+        chrome = chrome.value<QJSValue>().toVariant();
+    const auto accent = chrome.toMap().value(QStringLiteral("accent")).value<QColor>();
+    CHECK(accent.isValid());
+    CHECK(QQmlProperty::read(dot, QStringLiteral("color")).value<QColor>() == accent);
+    // Vertically centred in its row's title.
+    auto* title = required_visual(window, QStringLiteral("sidebarTitle_") + id);
+    const auto dot_centre = dot->mapToScene({dot->width() / 2, dot->height() / 2}).y();
+    const auto title_centre = title->mapToScene({0, title->height() / 2}).y();
+    CHECK(qAbs(dot_centre - title_centre) <= 1.0);
+    // Nothing else lit: the stage agent has no dot.
+    CHECK(
+        !required_visual(window, QStringLiteral("sidebarDot_") + focused->agentId())->isVisible());
+    if (!captures.isEmpty())
+        CHECK(window.grabWindow().save(QDir(captures).filePath(QStringLiteral("sidebar-dot.png"))));
+    // Looking at it clears the dot.
+    CHECK(workspace.selectAgent(id));
+    pump(40);
+    CHECK(!other->dotVisible() && !dot->isVisible());
+    CHECK(workspace.selectAgent(focused->agentId()));
+    pump(40);
+}
+
 // Light mode and the Settings window, on a config of its own.
 int run_settings_window_tests() {
     using namespace lapis::desktop;
@@ -3430,6 +4134,12 @@ int run_settings_window_tests() {
     pump(80);
     const auto captures = qEnvironmentVariable("LAPIS_SETTINGS_CAPTURE_DIR");
     check_appearance_toggle(*window, workspace, config_model, directory, captures);
+    check_sidebar_theme(*window, workspace, config_model, directory, captures);
+    check_sidebar_dot(*window, workspace, captures);
+    check_hidden_sidebar_title(*window, workspace, config_model, directory, captures);
+    check_peer_thread(*window, workspace, config_model, directory, captures);
+    check_quote_bars(*window, workspace, config_model, directory, captures);
+    check_sidebar_slide(*window, preview, config_model, captures);
     check_settings_window(*window, preview, config_model, captures);
     CHECK(preview.diagnostics().isEmpty());
     return EXIT_SUCCESS;

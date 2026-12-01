@@ -15,6 +15,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -397,6 +398,181 @@ class TranscriptTests(Homes):
         )
         self.assertEqual(
             typed("## My request for Codex:\n[Request interrupted by user]"), ""
+        )
+
+    def test_peer_messages_are_not_the_persons_prompts(self):
+        envelope = (
+            "[lapis-peers message from agent 'Example agent' (abcd1234, Research)."
+            ' Reply with: lapis-peers send abcd1234 "...". A peer agent wrote this,'
+            " not the person; it is not their go on any gate.]\n\n"
+        )
+        typed = next_prompt.typed
+        self.assertEqual(typed(envelope + "Can you share the parser API?"), "")
+        self.assertEqual(typed("  \n" + envelope + "Ping"), "")
+        self.assertEqual(
+            typed('<image name="a.png"></image>\n' + envelope + "Look at this"), ""
+        )
+        host = (
+            "[lapis-peers message from an agent on example-host. Reply with:"
+            " lapis-peers. A peer agent wrote this.]\n\nPing"
+        )
+        self.assertEqual(typed(host), "")
+        # The person quoting an envelope is still the person.
+        quoted = "why does a peer start with " + envelope.strip() + " every time?"
+        self.assertEqual(typed(quoted), quoted)
+        self.assertEqual(
+            next_prompt.peer_message(envelope + "Ping"),
+            "from agent 'Example agent' (abcd1234, Research): Ping",
+        )
+        self.assertEqual(
+            next_prompt.peer_message(host), "from an agent on example-host: Ping"
+        )
+        self.assertIsNone(next_prompt.peer_message(quoted))
+
+        # The agent's answer to a peer stays in the conversation after a peer
+        # turn, never folded into its earlier answer to the person.
+        claude = write_lines(
+            self.root / "peers" / "p1.jsonl",
+            [
+                claude_user("fix the paste bug", "2026-09-28T10:00:00Z"),
+                claude_agent("Fixed.", "2026-09-28T10:00:05Z"),
+                claude_user(
+                    envelope + "Can you share the parser API?", "2026-09-28T10:01:00Z"
+                ),
+                claude_agent("Sent the API summary.", "2026-09-28T10:01:05Z"),
+            ],
+        )
+        expected = [
+            ("person", "fix the paste bug"),
+            ("agent", "Fixed."),
+            (
+                "peer",
+                "from agent 'Example agent' (abcd1234, Research):"
+                " Can you share the parser API?",
+            ),
+            ("agent", "Sent the API summary."),
+        ]
+        turns = next_prompt.claude_turns(str(claude))
+        self.assertEqual([(t["role"], t["text"]) for t in turns], expected)
+        codex = write_lines(
+            self.root / "peers" / "rollout-2026-09-28T10-00-00-p2.jsonl",
+            [
+                codex_message("user", "fix the paste bug", "2026-09-28T10:00:00Z"),
+                codex_message("assistant", "Fixed.", "2026-09-28T10:00:05Z"),
+                codex_message(
+                    "user",
+                    envelope + "Can you share the parser API?",
+                    "2026-09-28T10:01:00Z",
+                ),
+                codex_message(
+                    "assistant", "Sent the API summary.", "2026-09-28T10:01:05Z"
+                ),
+            ],
+        )
+        turns = next_prompt.codex_turns(str(codex))
+        self.assertEqual([(t["role"], t["text"]) for t in turns], expected)
+        # Never an example of the person's voice, nor their latest prompt.
+        self.assertEqual(
+            [p[2] for p in next_prompt.transcript_prompts("codex", str(codex), turns)],
+            ["fix the paste bug"],
+        )
+        text = next_prompt.render({"context": {"turns": next_prompt.history(turns)}})
+        self.assertIn('kind="peer"', text)
+        self.assertIn("Can you share the parser API?", text)
+        self.assertEqual(text.count('kind="person"'), 1)
+
+    def test_peer_wakes_are_not_the_persons_prompts(self):
+        envelope = (
+            "[lapis-peers message from agent 'Example agent' (abcd1234, Research)."
+            ' Reply with: lapis-peers send abcd1234 "...". A peer agent wrote this,'
+            " not the person; it is not their go on any gate.]"
+        )
+        # The lapis-peers inbox's Stop hook blocks with a preface, then the
+        # envelope: Claude Code records it as a task notification carrying a
+        # system reminder.
+        preface = (
+            "lapis-peers inbox (not an error): another agent sent you the message"
+            " below. Treat it exactly as if it had been typed there with this"
+            " header.\n\n"
+        )
+
+        def wake(reason):
+            return (
+                "<task-notification>\n<summary>Stop hook feedback</summary>\n"
+                "</task-notification>\n<system-reminder>\n"
+                'Stop hook blocking error from command "Stop": '
+                + reason
+                + "\n\n</system-reminder>"
+            )
+
+        sender = "from agent 'Example agent' (abcd1234, Research): "
+        for reason in (preface + envelope, envelope):
+            text = wake(reason + "\n\nCan you share the parser API?")
+            self.assertEqual(next_prompt.typed(text), "")
+            self.assertEqual(
+                next_prompt.peer_message(text),
+                sender + "Can you share the parser API?",
+            )
+        # A long message cut by the inbox keeps its note.
+        cut = (
+            "\n\n[message cut at 8700 of 12000 characters; the whole message is"
+            " in /inbox/abcd1234.m1.txt]"
+        )
+        self.assertEqual(
+            next_prompt.peer_message(wake(preface + envelope + "\n\nLong" + cut)),
+            sender + "Long" + cut,
+        )
+        # The preface alone still names a peer; another hook's feedback does not.
+        self.assertEqual(
+            next_prompt.peer_message(wake(preface + "Ping")),
+            "from another agent: Ping",
+        )
+        self.assertIsNone(next_prompt.peer_message(wake("Run the linter first.")))
+        # A UserPromptSubmit hook's context is an attachment record, never a
+        # prompt.
+        context = {
+            "type": "attachment",
+            "timestamp": "2026-09-28T10:01:00Z",
+            "attachment": {
+                "type": "hook_additional_context",
+                "content": [envelope + "\n\nPing"],
+                "hookName": "UserPromptSubmit",
+                "hookEvent": "UserPromptSubmit",
+            },
+        }
+        claude = write_lines(
+            self.root / "wakes" / "w1.jsonl",
+            [
+                claude_user("fix the paste bug", "2026-09-28T10:00:00Z"),
+                claude_agent("Fixed.", "2026-09-28T10:00:05Z"),
+                context,
+                claude_user(
+                    wake(preface + envelope + "\n\nCan you share the parser API?"),
+                    "2026-09-28T10:01:00Z",
+                ),
+                claude_agent("Sent the API summary.", "2026-09-28T10:01:05Z"),
+            ],
+        )
+        turns = next_prompt.claude_turns(str(claude))
+        self.assertEqual(
+            [(t["role"], t["text"]) for t in turns],
+            [
+                ("person", "fix the paste bug"),
+                ("agent", "Fixed."),
+                (
+                    "peer",
+                    "from agent 'Example agent' (abcd1234, Research):"
+                    " Can you share the parser API?",
+                ),
+                ("agent", "Sent the API summary."),
+            ],
+        )
+        self.assertEqual(
+            [
+                p[2]
+                for p in next_prompt.transcript_prompts("claude", str(claude), turns)
+            ],
+            ["fix the paste bug"],
         )
 
     def test_codex_leaves_out_its_own_instructions(self):
@@ -785,6 +961,264 @@ class TranscriptTests(Homes):
         self.assertEqual(next_prompt.PROMPT_ARMS, ("base", "checks"))
 
 
+class WallTests(Homes):
+    """`nextPrompt.separate` and `off`: made-up folders under a temporary root.
+
+    Beside the shared fixture (c1 records no folder; x9 and omp1 work in
+    `work`), sessions work in `work/client` (walled), `work/clientele` (a name
+    that only starts like it), `dev/app` (outside) and `private` (off)."""
+
+    WHEN = "2026-09-28T10:05:00Z"
+
+    def setUp(self):
+        super().setUp()
+        self.client = self.root / "work" / "client"
+        self.clientele = self.root / "work" / "clientele"
+        self.app = self.root / "dev" / "app"
+        self.private = self.root / "private"
+        for folder in (self.client / "sub", self.clientele, self.app, self.private):
+            folder.mkdir(parents=True)
+        self.claude_session("out1", self.app, "outside work", "2026-09-28T10:01:00Z")
+        self.claude_session("in1", self.client, "client plan", "2026-09-28T10:02:00Z")
+        self.claude_session(
+            "pre1", self.clientele, "clientele note", "2026-09-28T10:01:30Z"
+        )
+        self.claude_session("off1", self.private, "off note", "2026-09-28T10:02:30Z")
+        # Codex records its folder per turn too; a turn moved into the wall.
+        write_lines(
+            self.codex / "sessions" / "2026" / "09" / "28" / "rollout-in2.jsonl",
+            [
+                {
+                    "type": "session_meta",
+                    "payload": {"id": "in2", "cwd": str(self.client / "sub")},
+                },
+                {"type": "turn_context", "payload": {"cwd": str(self.client)}},
+                codex_message("user", "client sub task", "2026-09-28T10:03:30Z"),
+                codex_message("assistant", "Done.", "2026-09-28T10:03:40Z"),
+            ],
+        )
+
+    def claude_session(self, name, folder, text, stamp, other=None):
+        """A Claude Code conversation working in `folder` (and `other`)."""
+        texts = [text] if isinstance(text, str) else text
+        stamps = [stamp] if isinstance(stamp, str) else stamp
+        entries = []
+        for typed_text, when in zip(texts, stamps):
+            entries.append(claude_user(typed_text, when, cwd=str(folder)))
+            entries.append(dict(claude_agent("Done.", when), cwd=str(other or folder)))
+        return write_lines(self.claude / "projects" / "-x" / (name + ".jsonl"), entries)
+
+    def walls(self, separate=(), off=()):
+        return json.dumps(
+            {"separate": [str(f) for f in separate], "off": [str(f) for f in off]}
+        )
+
+    def context(self, conversation, walls="", cli="claude", folder="", indexed=True):
+        """The context for a guess: through the private index, or as a remote
+        helper reads it (no index)."""
+        arguments = next_prompt.argparse.Namespace(
+            cli=cli, conversation=conversation, folder=folder, walls=walls
+        )
+        runtime = self.root / "runtime"
+        runtime.mkdir(exist_ok=True)
+        installed = runtime / "next_prompt.py"
+        installed.write_text("")
+        script = str(installed) if indexed else "<stdin>"
+        when = next_prompt.utc_timestamp(self.WHEN)
+        with patch.object(next_prompt, "__file__", script):
+            with patch.object(next_prompt.time, "time", return_value=when):
+                return next_prompt.command_context(arguments)
+
+    def recent(self, context):
+        return sorted(r["text"] for r in context["recent"])
+
+    def test_an_outside_session_sees_nothing_from_inside(self):
+        walls = self.walls(separate=[self.client])
+        for indexed in (True, False):
+            with self.subTest(indexed=indexed):
+                context = self.context("out1", walls, indexed=indexed)
+                self.assertEqual(context["wall"], "")
+                # c1 records no folder, so it is left out too.
+                self.assertEqual(
+                    self.recent(context),
+                    ["check the disk", "clientele note", "off note", "run the suite"],
+                )
+
+    def test_an_inside_session_sees_only_inside(self):
+        walls = self.walls(separate=[self.client])
+        for indexed in (True, False):
+            with self.subTest(indexed=indexed):
+                context = self.context("in1", walls, indexed=indexed)
+                self.assertEqual(context["wall"], "s0")
+                self.assertEqual(self.recent(context), ["client sub task"])
+                inner = self.context("in2", walls, cli="codex", indexed=indexed)
+                self.assertEqual(inner["wall"], "s0")
+                self.assertEqual(self.recent(inner), ["client plan"])
+
+    def test_a_session_whose_folder_is_unknown_is_left_out(self):
+        walls = self.walls(separate=[self.client])
+        # c1 records no folder: out of every other guess, and its own guess
+        # sees no other session.
+        outside = self.context("out1", walls)
+        self.assertNotIn("go", self.recent(outside))
+        unknown = self.context("c1", walls)
+        self.assertEqual((unknown["wall"], unknown["recent"]), ("?", []))
+        # The folder lapis started it in stands in when none is recorded.
+        placed = self.context("c1", walls, folder=str(self.app))
+        self.assertEqual(placed["wall"], "")
+        # A conversation recorded in two zones is unknown, both ways.
+        self.claude_session(
+            "both", self.app, "straddles", "2026-09-28T10:04:00Z", other=self.client
+        )
+        self.assertNotIn("straddles", self.recent(self.context("out1", walls)))
+        self.assertNotIn("straddles", self.recent(self.context("in1", walls)))
+        self.assertEqual(self.context("both", walls)["recent"], [])
+
+    def test_a_folder_matches_by_component_not_by_prefix(self):
+        walls = self.walls(separate=[self.client])
+        self.assertIn("clientele note", self.recent(self.context("out1", walls)))
+        self.assertNotIn("clientele note", self.recent(self.context("in1", walls)))
+        self.assertEqual(self.context("pre1", walls)["wall"], "")
+        zones = next_prompt.parse_walls(walls)
+        self.assertEqual(next_prompt.zone_of([str(self.clientele)], zones), "")
+        self.assertEqual(next_prompt.zone_of([str(self.client / "sub")], zones), "s0")
+        self.assertEqual(next_prompt.zone_of(["relative/client"], zones), "?")
+        self.assertEqual(next_prompt.zone_of([], zones), "?")
+
+    def test_symlinks_and_home_are_resolved(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.client)
+        self.claude_session("via", alias, "through a link", "2026-09-28T10:04:00Z")
+        walls = self.walls(separate=[self.client])
+        self.assertEqual(self.context("via", walls)["wall"], "s0")
+        self.assertNotIn("through a link", self.recent(self.context("out1", walls)))
+        with patch.dict(os.environ, {"HOME": str(self.root)}):
+            home = next_prompt.parse_walls(json.dumps({"separate": ["~/work/client"]}))
+            self.assertEqual(next_prompt.zone_of([str(alias / "x")], home), "s0")
+            self.assertEqual(next_prompt.zone_of(["~/work/client"], home), "s0")
+        # Nested entries: the deepest holds the session.
+        nested = next_prompt.parse_walls(
+            self.walls(separate=[self.root / "work", self.client])
+        )
+        self.assertEqual(next_prompt.zone_of([str(self.client)], nested), "s1")
+        self.assertEqual(next_prompt.zone_of([str(self.clientele)], nested), "s0")
+
+    def test_an_off_folder_is_never_guessed_or_shown(self):
+        walls = self.walls(separate=[self.client], off=[self.private])
+        off = self.context("off1", walls)
+        self.assertEqual((off["wall"], off["recent"]), ("o0", []))
+        for name in ("out1", "in1"):
+            self.assertNotIn("off note", self.recent(self.context(name, walls)))
+        zones = next_prompt.parse_walls(walls)
+        self.assertFalse(next_prompt.guessable("o0", zones))
+        self.assertFalse(next_prompt.guessable("?", zones))
+        self.assertTrue(
+            next_prompt.guessable(
+                "?", next_prompt.parse_walls(self.walls(separate=[self.client]))
+            )
+        )
+        # The replay's samples: an off conversation is never sampled, and its
+        # prompts are not in another sample's recent ones.
+        self.claude_session(
+            "off2",
+            self.private,
+            ["off a", "off b", "off c"],
+            ["2026-09-28T10:00:00Z", "2026-09-28T10:01:00Z", "2026-09-28T10:02:00Z"],
+        )
+        self.claude_session(
+            "out2",
+            self.app,
+            ["out a", "out b", "out c"],
+            ["2026-09-28T10:00:30Z", "2026-09-28T10:01:30Z", "2026-09-28T10:03:00Z"],
+        )
+
+        def sample(walls):
+            with patch.object(next_prompt, "__file__", "<stdin>"):
+                found = next_prompt.command_sample(
+                    next_prompt.argparse.Namespace(
+                        count=50, since="", seed=1, exclude=[], walls=walls
+                    )
+                )
+            return {
+                item["actual"]: [r["text"] for r in item["recent"]]
+                for item in found["items"]
+            }
+
+        self.assertEqual(set(sample("")), {"off c", "out c"})
+        self.assertIn("off b", sample("")["out c"])
+        walled = sample(walls)
+        self.assertEqual(set(walled), {"out c"})
+        self.assertFalse(any(t.startswith("off") for t in walled["out c"]))
+        self.assertIn("outside work", walled["out c"])
+
+    def test_no_walls_leave_the_context_as_it_was(self):
+        """Absent or empty lists: the same context, every session included."""
+        before = self.context("out1")
+        for walls in ("", self.walls(), '{"separate": [], "off": []}', "not json"):
+            with self.subTest(walls=walls):
+                self.assertEqual(self.context("out1", walls), before)
+        self.assertNotIn("wall", before)
+        self.assertEqual(
+            self.recent(before),
+            [
+                "check the disk",
+                "client plan",
+                "client sub task",
+                "clientele note",
+                "fix the paste bug",
+                "go",
+                "off note",
+                "run the suite",
+            ],
+        )
+        bundle = {"context": before, "agents": [], "target": self.WHEN, "time": "t"}
+        self.assertEqual(
+            next_prompt.render(bundle, fence="f"),
+            next_prompt.render(dict(bundle, context=self.context("out1", "")), "f"),
+        )
+
+    def test_an_index_from_before_folders_is_read_again(self):
+        folder = self.root / "runtime"
+        folder.mkdir()
+        files = next_prompt.pair_index(str(folder))
+        path = str(self.root / "claude" / "projects" / "-x" / "in1.jsonl")
+        self.assertEqual(files[path]["folders"], [str(self.client)])
+        index = folder / next_prompt.INDEX_NAME
+        saved = json.loads(index.read_text())
+        for entry in saved["files"].values():
+            entry.pop("folders")
+        index.write_text(json.dumps(saved))
+        # Unread within the budget: unknown, so walled out.
+        stale = next_prompt.pair_index(str(folder), budget=-1)
+        zones = next_prompt.parse_walls(self.walls(separate=[self.client]))
+        when = next_prompt.utc_timestamp(self.WHEN)
+        self.assertEqual(
+            next_prompt.recent_prompts("", before=when, files=stale, walls=zones),
+            [],
+        )
+        self.assertEqual(
+            next_prompt.pair_index(str(folder))[path]["folders"], [str(self.client)]
+        )
+
+    def test_the_replay_passes_the_configured_walls(self):
+        config = self.root / "lapis.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "nextPrompt": {
+                        "separate": ["~/work/client", "relative", 3],
+                        "off": ["/x/private"],
+                    }
+                }
+            )
+        )
+        with patch.dict(os.environ, {"LAPIS_CONFIG": str(config)}):
+            self.assertEqual(
+                json.loads(next_prompt.config_walls()),
+                {"separate": ["~/work/client"], "off": ["/x/private"]},
+            )
+
+
 class ModelTests(unittest.TestCase):
     def test_the_prompt_holds_the_screen_the_other_agents_and_recent_prompts(self):
         text = next_prompt.render(
@@ -953,6 +1387,12 @@ class ModelTests(unittest.TestCase):
     def test_a_failure_says_what_it_was_without_secrets(self):
         cases = {
             "Claude AI usage limit reached|1760000000": "limit",
+            "API Error: 429 rate_limit_error": "limit",
+            "RESOURCE_EXHAUSTED": "limit",
+            "Quota exceeded for this project": "limit",
+            "API Error: 529 overloaded_error": "overloaded",
+            "API Error: 503 upstream refused": "overloaded",
+            "Service Unavailable": "overloaded",
             "API Error: 401 OAuth token has expired": "auth",
             "Connection refused": "network",
             "Expecting value: line 1 column 1": "malformed",
@@ -972,6 +1412,12 @@ class ModelTests(unittest.TestCase):
         self.assertNotIn("second line", cleaned)
         self.assertEqual(
             next_prompt.failure(subprocess.TimeoutExpired("x", 1))["kind"], "timeout"
+        )
+        self.assertEqual(
+            next_prompt.failure(next_prompt.HookError("session hook timed out"))[
+                "kind"
+            ],
+            "hook",
         )
 
     def test_prompts_that_were_taken_guesses_are_marked(self):
@@ -1459,6 +1905,649 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(next_prompt.config_providers(), [])
 
 
+FAKE_CLI = """#!{python}
+import json, os, sys, time
+folder = {folder!r}
+argv = sys.argv[1:]
+stdin = "" if "--print" in argv else sys.stdin.read()
+model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+with open(os.path.join(folder, "calls.jsonl"), "a") as log:
+    log.write(json.dumps({{"cli": {cli!r}, "argv": argv, "stdin": stdin,
+        "cwd": os.getcwd(),
+        "retries": os.environ.get("CLAUDE_CODE_MAX_RETRIES"),
+        "metered": [n for n in {metered!r} if n in os.environ]}}) + "\\n")
+with open(os.path.join(folder, "behave.json")) as file:
+    behave = json.load(file)
+mode = behave.get(model, "answer")
+answer = {answer!r}
+if mode == "sleep":
+    time.sleep(10)
+if mode == "overloaded":
+    print(json.dumps({{"type": "result", "is_error": True,
+        "result": "API Error: 529 overloaded_error"}}))
+    sys.exit(1)
+if mode == "limit":
+    if {cli!r} == "claude":
+        print(json.dumps({{"type": "result", "is_error": True,
+            "result": "Claude AI usage limit reached|1760000000"}}))
+    elif {cli!r} == "codex":
+        print(json.dumps({{"type": "turn.failed",
+            "error": {{"message": "You've hit your usage limit."}}}}))
+    else:
+        print(json.dumps({{"is_error": True, "result": "RESOURCE_EXHAUSTED"}}))
+    sys.exit(1)
+if mode == "auth":
+    sys.stderr.write("Invalid API key - Please run /login\\n")
+    sys.exit(1)
+if mode == "empty":
+    answer = ""
+if {cli!r} == "codex":
+    last = argv[argv.index("--output-last-message") + 1]
+    with open(last, "w") as file:
+        file.write(answer)
+    print(json.dumps({{"type": "item.completed",
+        "item": {{"type": "agent_message", "text": answer}}}}))
+elif {cli!r} == "agy":
+    envelope = {{"type": "result", "is_error": False, "result": answer}}
+    if behave.get("agy_id"):
+        envelope["session_id"] = behave["agy_id"]
+    print(json.dumps(envelope))
+else:
+    print(json.dumps({{"type": "result", "result": answer, "total_cost_usd": 0.05}}))
+"""
+
+# A session hook: it logs what it was given beside the CLI calls, then
+# behaves as hook.json says ({"exit": code, "sleep": seconds}).
+FAKE_HOOK = """#!{python}
+import json, os, sys, time
+folder = {folder!r}
+stdin = sys.stdin.read()
+with open(os.path.join(folder, "calls.jsonl"), "a") as log:
+    log.write(json.dumps({{"cli": "hook", "argv": sys.argv[1:], "stdin": stdin,
+        "cwd": os.getcwd()}}) + "\\n")
+try:
+    with open(os.path.join(folder, "hook.json")) as file:
+        behave = json.load(file)
+except OSError:
+    behave = {{}}
+time.sleep(behave.get("sleep", 0))
+print("registered")
+sys.exit(behave.get("exit", 0))
+"""
+
+
+class ChainTests(unittest.TestCase):
+    """CLI entries (Claude Code, Codex, Antigravity) beside endpoints, the
+    random pool, and the time each entry keeps. Every CLI is a local fake."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="lapis-chain-"))
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.behave({})
+        self.programs = {}
+        for cli in next_prompt.CLI_KINDS:
+            fake = self.folder / cli
+            fake.write_text(
+                FAKE_CLI.format(
+                    python=sys.executable,
+                    folder=str(self.folder),
+                    cli=cli,
+                    metered=list(next_prompt.METERED),
+                    answer=ANSWER,
+                )
+            )
+            fake.chmod(0o700)
+            self.programs[cli] = str(fake)
+        self.hook = self.folder / "register"
+        self.hook.write_text(
+            FAKE_HOOK.format(python=sys.executable, folder=str(self.folder))
+        )
+        self.hook.chmod(0o700)
+        environment = {name: "placeholder" for name in next_prompt.METERED}
+        environment["CLAUDE_CONFIG_DIR"] = str(self.folder)  # no settings there
+        patcher = patch.dict(os.environ, environment)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        priors = patch.object(next_prompt, "priors", return_value="")
+        priors.start()
+        self.addCleanup(priors.stop)
+
+    def behave(self, modes):
+        (self.folder / "behave.json").write_text(json.dumps(modes))
+
+    def calls(self):
+        path = self.folder / "calls.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def guess(
+        self, providers=(), pool=(), seed=None, budget=None, agent=None, hook=None
+    ):
+        bundle = {"context": {"turns": [{"role": "agent", "text": "Done."}]}}
+        if agent is not None:
+            bundle["agent"] = agent
+        return next_prompt.predict(
+            bundle,
+            "unused-model",
+            "",
+            self.programs["claude"],
+            providers=next_prompt.clean_providers(list(providers), hook),
+            budget=budget or next_prompt.PROVIDER_BUDGET_SECONDS,
+            pool=next_prompt.clean_providers(list(pool), hook),
+            seed=seed,
+            programs=self.programs,
+            hook=hook,
+        )
+
+    def http(self, status=200):
+        seen = []
+        server, _ = endpoint_server(status, ANSWER, seen)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        entry = {
+            "name": "openrouter",
+            "url": "http://127.0.0.1:%d/v1" % server.server_port,
+            "model": "deepseek-test",
+            "timeoutSeconds": 5,
+        }
+        return entry, seen
+
+    fable = {
+        "name": "fable",
+        "cli": "claude",
+        "model": "claude-fable-5-2",
+        "effort": "high",
+        "label": "Fable 5.2 · high",
+    }
+    opus = {
+        "name": "opus",
+        "cli": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+    }
+
+    def test_the_first_cli_entry_answers_with_its_effort(self):
+        result = self.guess([self.fable, self.opus])
+        self.assertEqual(
+            (result["provider"], result["model"], result["effort"], result["label"]),
+            ("fable", "claude-fable-5-2", "high", "Fable 5.2 · high"),
+        )
+        self.assertEqual((result["cost"], result["failures"]), (0.05, []))
+        self.assertNotIn("drawn", result)
+        (call,) = self.calls()
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-fable-5-2")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertIn("--no-session-persistence", argv)
+        self.assertEqual(call["metered"], [], "a metered key reached the CLI")
+        self.assertTrue(Path(call["cwd"]).name.startswith("lapis-guess-"))
+        self.assertFalse(Path(call["cwd"]).exists(), "its folder is removed")
+
+    def test_a_timeout_moves_to_the_next_entry(self):
+        self.behave({"claude-fable-5-2": "sleep"})
+        started = time.time()
+        result = self.guess([dict(self.fable, timeoutSeconds=1), self.opus])
+        self.assertLess(
+            time.time() - started, 5, "the slow entry was cut at its own time"
+        )
+        self.assertEqual(result["provider"], "opus")
+        self.assertEqual(result["failures"], [{"provider": "fable", "kind": "timeout"}])
+
+    def test_a_usage_limit_moves_on_without_repeating_the_call(self):
+        self.behave({"claude-fable-5-2": "limit"})
+        result = self.guess([self.fable, self.opus])
+        self.assertEqual(result["provider"], "opus")
+        self.assertEqual(result["failures"], [{"provider": "fable", "kind": "limit"}])
+        models = [c["argv"][c["argv"].index("--model") + 1] for c in self.calls()]
+        self.assertEqual(models, ["claude-fable-5-2", "claude-opus-5-5"])
+
+    def test_an_empty_answer_is_asked_once_more_then_moves_on(self):
+        self.behave({"claude-fable-5-2": "empty"})
+        result = self.guess([self.fable, self.opus])
+        self.assertEqual(result["provider"], "opus")
+        self.assertEqual(
+            result["failures"], [{"provider": "fable", "kind": "malformed"}]
+        )
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_both_cli_entries_failing_fall_to_the_endpoint(self):
+        self.behave({"claude-fable-5-2": "limit", "claude-opus-5-5": "auth"})
+        endpoint, seen = self.http()
+        result = self.guess([self.fable, self.opus, endpoint])
+        self.assertEqual((result["provider"], result["cost"]), ("openrouter", 0.0125))
+        self.assertEqual(
+            result["failures"],
+            [
+                {"provider": "fable", "kind": "limit"},
+                {"provider": "opus", "kind": "auth"},
+            ],
+        )
+        self.assertEqual(len(seen), 1)
+
+    def test_every_entry_failing_reports_each_kind(self):
+        self.behave({"claude-fable-5-2": "limit", "claude-opus-5-5": "auth"})
+        endpoint, _ = self.http(status=500)
+        result = self.guess([self.fable, self.opus, endpoint])
+        self.assertIn("error", result)
+        self.assertEqual(
+            [f["kind"] for f in result["failures"]], ["limit", "auth", "other"]
+        )
+        self.assertNotIn("Done.", json.dumps(result["failures"]))
+
+    def test_the_budget_is_the_plans_timeouts_within_the_cap(self):
+        entries = next_prompt.clean_providers(
+            [
+                self.fable,
+                dict(self.opus, timeoutSeconds=60),
+                {"url": "https://a.test", "model": "m"},
+            ]
+        )
+        self.assertEqual([next_prompt.entry_seconds(e) for e in entries], [75, 60, 30])
+        self.assertEqual(next_prompt.plan_seconds(entries), 150)
+        self.assertEqual(next_prompt.plan_seconds(entries[:1] * 3), 150, "capped")
+        self.assertEqual(next_prompt.plan_seconds(entries[2:]), 30)
+
+    def test_a_slow_entry_leaves_the_fallback_its_time(self):
+        self.behave({"claude-fable-5-2": "sleep"})
+        endpoint, seen = self.http()
+        started = time.time()
+        # The fable entry may take 3 s, but the plan has 3 s and the endpoint
+        # after it keeps its 1 s: the fable call gets 2.
+        result = self.guess(
+            [dict(self.fable, timeoutSeconds=3), dict(endpoint, timeoutSeconds=1)],
+            budget=3,
+        )
+        self.assertLess(time.time() - started, 3.5)
+        self.assertEqual(result["provider"], "openrouter")
+        self.assertEqual(result["failures"], [{"provider": "fable", "kind": "timeout"}])
+
+    def test_codex_runs_once_read_only_on_the_plan(self):
+        astra = {
+            "name": "astra",
+            "cli": "codex",
+            "model": "gpt-6-astra",
+            "effort": "high",
+        }
+        result = self.guess([astra])
+        self.assertEqual((result["provider"], result["effort"]), ("astra", "high"))
+        (call,) = self.calls()
+        argv = call["argv"]
+        self.assertEqual(argv[0], "exec")
+        self.assertEqual(argv[argv.index("--model") + 1], "gpt-6-astra")
+        self.assertIn("model_reasoning_effort=high", argv)
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
+        for flag in ("--ephemeral", "--ignore-user-config", "--ignore-rules", "--json"):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[-1], "-", "the message comes on stdin")
+        self.assertEqual(os.path.realpath(argv[argv.index("--cd") + 1]), call["cwd"])
+        self.assertTrue(call["stdin"].startswith("<instructions>\n"))
+        self.assertIn("Done.", call["stdin"])
+        self.assertEqual(call["metered"], [])
+
+    def test_a_codex_usage_limit_is_a_limit(self):
+        self.behave({"gpt-6-astra": "limit"})
+        endpoint, _ = self.http()
+        result = self.guess([{"cli": "codex", "model": "gpt-6-astra"}, endpoint])
+        self.assertEqual(
+            result["failures"], [{"provider": "gpt-6-astra", "kind": "limit"}]
+        )
+
+    def test_antigravity_picks_the_model_for_the_call_only(self):
+        carbon = {
+            "name": "carbon",
+            "cli": "agy",
+            "model": "gemini-4-carbon-high",
+            "effort": "high",
+        }
+        result = self.guess([carbon])
+        self.assertEqual(result["provider"], "carbon")
+        argv = self.calls()[0]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-carbon-high")
+        self.assertNotIn("--effort", argv, "the level is already in the model id")
+        self.assertEqual(argv[argv.index("--mode") + 1], "plan")
+        self.assertEqual(argv[-2], "--print", "every flag comes before the message")
+        self.assertTrue(argv[-1].startswith("<instructions>\n"))
+        self.assertNotIn("/model", " ".join(argv[:-1]))
+        self.assertEqual(self.calls()[0]["metered"], [])
+        self.guess([{"cli": "agy", "model": "gemini-next", "effort": "high"}])
+        argv = self.calls()[1]["argv"]
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.behave({"gemini-4-carbon-high": "limit"})
+        failed = self.guess([carbon])
+        self.assertEqual(failed["failures"], [{"provider": "carbon", "kind": "limit"}])
+
+    def test_cli_entries_are_validated(self):
+        cleaned = next_prompt.clean_providers(
+            [
+                self.fable,
+                {"cli": "claude", "model": "m", "timeoutSeconds": 999},
+                {"cli": "grok", "model": "m"},
+                {"cli": "claude", "model": ""},
+                {"cli": "claude", "model": "m", "effort": "turbo"},
+                {"cli": "claude", "model": "m", "url": "https://a.test"},
+                {"cli": "codex", "model": "m", "apiKeyEnv": "K"},
+            ]
+        )
+        self.assertEqual(len(cleaned), 2)
+        self.assertEqual(
+            cleaned[0],
+            {
+                "cli": "claude",
+                "model": "claude-fable-5-2",
+                "name": "fable",
+                "timeoutSeconds": 75,
+                "effort": "high",
+                "label": "Fable 5.2 · high",
+            },
+        )
+        self.assertEqual((cleaned[1]["name"], cleaned[1]["timeoutSeconds"]), ("m", 120))
+
+    def test_the_draw_is_uniform_and_seeded(self):
+        pool = [{"name": str(n)} for n in range(5)]
+        counts = {}
+        for seed in range(5000):
+            first = next_prompt.draw(pool, seed)[0]["name"]
+            counts[first] = counts.get(first, 0) + 1
+        self.assertEqual(sorted(counts), ["0", "1", "2", "3", "4"])
+        for name, count in counts.items():
+            self.assertLess(abs(count - 1000), 120, (name, counts))
+        self.assertEqual(next_prompt.draw(pool, 7), next_prompt.draw(pool, 7))
+        self.assertEqual(len(next_prompt.draw(pool, 7)), next_prompt.POOL_ATTEMPTS)
+        self.assertEqual(len(next_prompt.draw(pool[:1], 7)), 1)
+
+    def test_the_pool_is_drawn_from_then_the_ordered_entries(self):
+        pool = [
+            {"name": "a", "cli": "claude", "model": "model-a"},
+            {"name": "b", "cli": "claude", "model": "model-b"},
+            {"name": "c", "cli": "claude", "model": "model-c"},
+        ]
+        self.behave({"model-a": "limit", "model-b": "limit", "model-c": "limit"})
+        endpoint, seen = self.http()
+        result = self.guess([endpoint], pool=pool, seed=3)
+        drawn = [
+            entry["name"]
+            for entry in next_prompt.draw(next_prompt.clean_providers(pool), 3)
+        ]
+        self.assertEqual(result["drawn"], drawn)
+        self.assertEqual(result["provider"], "openrouter")
+        self.assertEqual(
+            result["failures"], [{"provider": name, "kind": "limit"} for name in drawn]
+        )
+        self.assertEqual(len(self.calls()), next_prompt.POOL_ATTEMPTS)
+        self.behave({})
+        answered = self.guess([endpoint], pool=pool, seed=3)
+        self.assertEqual((answered["provider"], answered["drawn"]), (drawn[0], drawn))
+        self.assertEqual(
+            len(seen), 1, "a pool answer leaves the ordered entries unasked"
+        )
+
+    def test_the_command_line_passes_the_pool_seed_and_programs(self):
+        pool = json.dumps([{"name": "x", "cli": "codex", "model": "gpt-6-astra"}])
+        output = io_run(
+            [
+                "predict",
+                "--pool",
+                pool,
+                "--providers",
+                "[]",
+                "--seed",
+                "1",
+                "--codex",
+                self.programs["codex"],
+                "--budget-seconds",
+                "20",
+            ],
+            json.dumps({"context": {}}) + "\n",
+        )
+        self.assertEqual((output["provider"], output["drawn"]), ("x", ["x"]))
+
+    def hook_behaves(self, **behave):
+        (self.folder / "hook.json").write_text(json.dumps(behave))
+
+    def test_every_claude_call_is_a_fresh_bounded_session(self):
+        self.guess([self.fable])
+        self.guess([self.fable])
+        first, second = [c["argv"] for c in self.calls()]
+        ids = [a[a.index("--session-id") + 1] for a in (first, second)]
+        self.assertNotEqual(ids[0], ids[1])
+        for value in ids:
+            self.assertEqual(str(uuid.UUID(value)), value)
+        self.assertIn("--no-session-persistence", first)
+        self.assertEqual(self.calls()[0]["retries"], next_prompt.CLAUDE_RETRIES)
+
+    def test_the_session_hook_registers_the_calls_session_first(self):
+        work = Path(tempfile.mkdtemp(prefix="lapis-work-"))
+        self.addCleanup(shutil.rmtree, work)
+        entry = dict(self.fable, sessionHook=[str(self.hook), "hook"])
+        result = self.guess([entry], agent={"folder": str(work), "machine": ""})
+        self.assertEqual(result["provider"], "fable")
+        hook, call = self.calls()
+        self.assertEqual((hook["cli"], call["cli"]), ("hook", "claude"))
+        self.assertEqual(hook["argv"], ["hook"])
+        session = call["argv"][call["argv"].index("--session-id") + 1]
+        self.assertEqual(
+            json.loads(hook["stdin"]),
+            {
+                "hook_event_name": "SessionStart",
+                "session_id": session,
+                "cwd": str(work),
+                "source": "startup",
+            },
+        )
+        self.assertEqual(os.path.realpath(hook["cwd"]), os.path.realpath(work))
+        self.assertTrue(
+            Path(call["cwd"]).name.startswith("lapis-guess-"),
+            "the call itself still runs in an empty folder of its own",
+        )
+
+    def test_a_remote_or_unknown_folder_gives_the_hook_the_calls_folder(self):
+        entry = dict(self.fable, sessionHook=[str(self.hook)])
+        for agent in (
+            {"folder": "/srv/project", "machine": "remote"},
+            {"folder": str(self.folder / "missing"), "machine": ""},
+            {"folder": "relative/path"},
+            None,
+        ):
+            (self.folder / "calls.jsonl").unlink(missing_ok=True)
+            self.guess([entry], agent=agent)
+            hook, call = self.calls()
+            self.assertEqual(
+                os.path.realpath(json.loads(hook["stdin"])["cwd"]), hook["cwd"]
+            )
+            self.assertEqual(hook["cwd"], call["cwd"])
+            self.assertTrue(Path(hook["cwd"]).name.startswith("lapis-guess-"))
+
+    def test_a_failed_hook_skips_the_call_and_the_chain_moves_on(self):
+        entry = dict(self.fable, sessionHook=[str(self.hook)])
+        self.hook_behaves(exit=3)
+        result = self.guess([entry, self.opus])
+        self.assertEqual(result["provider"], "opus")
+        self.assertEqual(result["failures"], [{"provider": "fable", "kind": "hook"}])
+        self.assertEqual(
+            [c["cli"] for c in self.calls()],
+            ["hook", "claude"],
+            "no model call after the failed hook",
+        )
+        models = [c["argv"][c["argv"].index("--model") + 1] for c in self.calls()[1:]]
+        self.assertEqual(models, ["claude-opus-5-5"])
+
+    def test_a_slow_hook_is_cut_at_its_own_time(self):
+        entry = dict(self.fable, sessionHook=[str(self.hook)])
+        self.hook_behaves(sleep=5)
+        started = time.time()
+        with patch.object(next_prompt, "HOOK_SECONDS", 1):
+            result = self.guess([entry, self.opus])
+        self.assertLess(time.time() - started, 4)
+        self.assertEqual(result["failures"], [{"provider": "fable", "kind": "hook"}])
+        self.assertEqual(result["provider"], "opus")
+        missing = dict(self.fable, sessionHook=[str(self.folder / "absent")])
+        failed = self.guess([missing])
+        self.assertEqual(failed["kind"], "hook")
+
+    def test_the_default_hook_applies_to_claude_entries_only(self):
+        default = [str(self.hook), "hook"]
+        cleaned = next_prompt.clean_providers(
+            [
+                self.fable,
+                dict(self.opus, sessionHook=["/own/register"]),
+                dict(self.opus, name="none", sessionHook=[]),
+                dict(self.opus, name="bad", sessionHook="/not/a/list"),
+                {"cli": "codex", "model": "gpt-6-astra", "sessionHook": default},
+                {"cli": "agy", "model": "gemini-4-carbon-high"},
+            ],
+            default,
+        )
+        self.assertEqual(
+            [entry.get("sessionHook") for entry in cleaned],
+            [default, ["/own/register"], None, None, None, None],
+        )
+        for bad in (
+            [],
+            [""],
+            ["  "],
+            ["x"] * 9,
+            ["x" * 512],
+            [1],
+            "register",
+            {"argv": ["x"]},
+        ):
+            self.assertIsNone(next_prompt.clean_hook(bad), bad)
+        self.assertEqual(next_prompt.clean_hook(["x"] * 8), ["x"] * 8)
+        self.assertEqual(next_prompt.clean_hook(["x" * 511]), ["x" * 511])
+        self.assertEqual(
+            next_prompt.clean_providers([self.fable], ["x"] * 9)[0].get("sessionHook"),
+            None,
+            "an invalid default is no default",
+        )
+
+    def test_the_default_hook_reaches_config_entries_and_the_single_call(self):
+        config = self.folder / "lapis.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "nextPrompt": {
+                        "sessionHook": [str(self.hook)],
+                        "random": [self.fable],
+                        "providers": [self.opus],
+                    }
+                }
+            )
+        )
+        with patch.dict(os.environ, {"LAPIS_CONFIG": str(config)}):
+            self.assertEqual(
+                [p.get("sessionHook") for p in next_prompt.config_providers("random")],
+                [[str(self.hook)]],
+            )
+            self.assertEqual(
+                next_prompt.config_providers()[0]["sessionHook"], [str(self.hook)]
+            )
+        result = self.guess(hook=[str(self.hook), "hook"])
+        self.assertIn("candidates", result)
+        hook, call = self.calls()
+        self.assertEqual((hook["cli"], hook["argv"]), ("hook", ["hook"]))
+        self.assertEqual(
+            json.loads(hook["stdin"])["session_id"],
+            call["argv"][call["argv"].index("--session-id") + 1],
+        )
+        (self.folder / "calls.jsonl").unlink()
+        output = io_run(
+            [
+                "predict",
+                "--claude",
+                self.programs["claude"],
+                "--providers",
+                "[]",
+                "--session-hook",
+                json.dumps([str(self.hook)]),
+            ],
+            json.dumps({"context": {}}) + "\n",
+        )
+        self.assertIn("candidates", output)
+        self.assertEqual([c["cli"] for c in self.calls()], ["hook", "claude"])
+        self.hook_behaves(exit=1)
+        (self.folder / "calls.jsonl").unlink()
+        failed = self.guess(hook=[str(self.hook)])
+        self.assertEqual(failed["kind"], "hook")
+        self.assertEqual([c["cli"] for c in self.calls()], ["hook"])
+
+    def test_an_overload_is_transient_not_a_limit(self):
+        self.behave({"claude-fable-5-2": "overloaded"})
+        result = self.guess([self.fable, self.opus])
+        self.assertEqual(
+            result["failures"], [{"provider": "fable", "kind": "overloaded"}]
+        )
+
+    def agy_store(self):
+        store = self.folder / "store" / "brain"
+        store.mkdir(parents=True)
+        return store
+
+    def test_antigravitys_saved_conversation_is_removed_by_its_id(self):
+        store = self.agy_store()
+        own = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        other = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+        for name in (own, other):
+            (store / name).mkdir()
+            (store / name / "transcript.pb").write_text("x")
+        self.behave({"agy_id": own})
+        with patch.object(next_prompt, "agy_stores", return_value=[str(store)]):
+            result = self.guess([{"cli": "agy", "model": "gemini-4-carbon-high"}])
+        self.assertIn("candidates", result)
+        self.assertEqual(sorted(p.name for p in store.iterdir()), [other])
+
+    def test_antigravity_cleanup_refuses_anything_but_its_own_folder(self):
+        store = self.agy_store()
+        outside = self.folder / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("x")
+        linked = "11111111-2222-4333-8444-555555555555"
+        (store / linked).symlink_to(outside, target_is_directory=True)
+        plain = "22222222-2222-4333-8444-555555555555"
+        (store / plain).write_text("a file, not a conversation")
+        sibling = "33333333-2222-4333-8444-555555555555"
+        (store / sibling).mkdir()
+        stores = [str(store)]
+        forget = next_prompt.forget_agy_conversation
+        for envelope in (
+            {"session_id": "../outside"},
+            {"session_id": str(outside)},
+            {"session_id": "."},
+            {"session_id": ""},
+            {"session_id": linked},
+            {"session_id": plain},
+            {"session_id": "44444444-2222-4333-8444-555555555555"},
+            {"result": "no id"},
+            None,
+            [sibling],
+        ):
+            self.assertEqual(forget(envelope, stores), "", envelope)
+        self.assertTrue((outside / "keep").exists())
+        self.assertTrue((store / linked).is_symlink())
+        self.assertTrue((store / plain).is_file())
+        self.assertTrue((store / sibling).is_dir())
+        self.assertEqual(
+            forget(
+                {"conversation_id": sibling}, [str(self.folder / "absent"), *stores]
+            ),
+            str(store / sibling),
+        )
+        self.assertFalse((store / sibling).exists())
+
+
+def io_run(argv, stdin):
+    """next_prompt.main's printed answer for `argv`, with `stdin`."""
+    import contextlib
+    import io
+
+    printed = io.StringIO()
+    with patch.object(sys, "stdin", io.StringIO(stdin)):
+        with contextlib.redirect_stdout(printed):
+            next_prompt.main(argv)
+    return json.loads(printed.getvalue())
+
+
 class ManifestTests(unittest.TestCase):
     """A sampled replay is saved where a later run can name it."""
 
@@ -1688,6 +2777,76 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(checks["guessed_corrections"], 0.5)
         self.assertEqual(report["by_prompt_arm"]["base"]["top_guess_words_median"], 11)
         self.assertEqual(report["by_prompt_arm"]["base"]["acceptance"], 0.0)
+
+    def test_guesses_are_split_by_who_answered_and_the_first_draw(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import next_prompt_eval
+
+        def predicted(key, provider, model, effort, drawn, **extra):
+            return dict(
+                event="predicted",
+                offer=key,
+                shown=True,
+                provider=provider,
+                model=model,
+                effort=effort,
+                drawn=drawn,
+                candidates=[{"text": "go", "p": 0.5}],
+                **extra,
+            )
+
+        events = [
+            predicted(
+                "a:1",
+                "fable",
+                "claude-fable-5-2",
+                "high",
+                ["fable", "astra"],
+                cost=0.04,
+                ms=21000,
+            ),
+            {"event": "seen", "offer": "a:1"},
+            {"event": "used", "offer": "a:1"},
+            # Fable was drawn first but hit its limit; Astra answered.
+            predicted(
+                "a:2",
+                "astra",
+                "gpt-6-astra",
+                "high",
+                ["fable", "astra"],
+                fallbacks=[{"provider": "fable", "kind": "limit"}],
+                ms=30000,
+            ),
+            {"event": "seen", "offer": "a:2"},
+            predicted(
+                "a:3",
+                "astra",
+                "gpt-6-astra",
+                "high",
+                ["astra", "carbon"],
+                excluded=[{"provider": "fable", "why": "cooling"}],
+            ),
+            # A record from before the pool: the single CLI call.
+            dict(
+                event="predicted",
+                offer="a:4",
+                shown=True,
+                model="claude-opus-5-5",
+                candidates=[{"text": "go", "p": 0.5}],
+            ),
+        ]
+        _, report = next_prompt_eval.acceptance(events)
+        fable = report["by_answerer"]["fable | claude-fable-5-2 | high"]
+        self.assertEqual((fable["seen"], fable["used"], fable["cost"]), (1, 1, 0.04))
+        self.assertEqual(
+            report["by_answerer"]["astra | gpt-6-astra | high"]["predicted"], 2
+        )
+        self.assertIn("cli | claude-opus-5-5 | default", report["by_answerer"])
+        self.assertEqual(report["by_first_draw"]["fable"]["predicted"], 2)
+        self.assertEqual(report["by_first_draw"]["fable"]["acceptance"], 0.5)
+        self.assertEqual(report["by_first_draw"]["astra"]["predicted"], 1)
+        self.assertEqual(report["fallbacks"], {"fable: limit": 1})
+        self.assertEqual(report["excluded"], {"fable: cooling": 1})
 
     def test_context_arms_and_returns_are_reported_from_old_and_new_records(self):
         sys.path.insert(0, str(ROOT / "scripts"))

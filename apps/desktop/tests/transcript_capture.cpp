@@ -6,6 +6,7 @@
 //
 //   lapis_transcript_capture --jsonl FILE --out SHEET.png [--bench]
 //   lapis_transcript_capture --jsonl FILE --send PROMPT --then RECORDS [--out PREFIX]
+#include "harness_models.hpp"
 #include "media_actions.hpp"
 #include "transcript.hpp"
 
@@ -44,6 +45,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach.h>
 #endif
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -219,7 +221,7 @@ int check_keys(QQuickView& view, QQuickItem* root) {
 // thinking, a search, an edit with a diff and an interim reply.
 const char* const kLiveTurn[] = {
     R"({"type":"user","uuid":"p1","timestamp":"2026-11-11T16:00:00.000Z","message":{"content":"Make the tests cover it"}})",
-    R"({"type":"assistant","uuid":"a1","timestamp":"2026-11-11T16:00:02.000Z","message":{"content":[{"type":"thinking","thinking":"plan"}]}})",
+    R"({"type":"assistant","uuid":"a1","timestamp":"2026-11-11T16:00:02.000Z","message":{"content":[{"type":"thinking","thinking":"Plan the **coverage** first. Then build it and run every test the change touches, including the slow ones that only run nightly, so nothing regresses."}]}})",
     R"({"type":"assistant","uuid":"a2","timestamp":"2026-11-11T16:00:03.000Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Grep","input":{"pattern":"greet","path":"/work/demo"}}]}})",
     R"({"type":"user","uuid":"r1","timestamp":"2026-11-11T16:00:04.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"src/greet.cpp:3"}]}})",
     R"({"type":"assistant","uuid":"a3","timestamp":"2026-11-11T16:00:05.000Z","message":{"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"/work/demo/tests/greet_test.cpp","old_string":"a\nb","new_string":"c\nd\ne"}}]}})",
@@ -278,9 +280,39 @@ void click(QQuickView& view, QQuickItem* item) {
 
 int check_rows(QQuickItem* list, const QString& when, QStringList& what);
 
-// The live work box: a fixed height as steps arrive, scrolled by the wheel
-// without growing, a step opened and closed by clicks, and no diff drawn
-// until its step is opened, live or in an opened "Worked for".
+// Scroll areas inside the thread's rows and footer (a list, a flickable):
+// the thread has one, its own, and nothing in it scrolls on its own.
+int nested_scrollers(QQuickItem* root) {
+    auto* list = root->property("list").value<QQuickItem*>();
+    auto* content = list->property("contentItem").value<QQuickItem*>();
+    int found = 0;
+    const auto walk = [&found](auto&& self, QQuickItem* item) -> void {
+        if (item->inherits("QQuickFlickable"))
+            ++found;
+        for (auto* child : item->childItems())
+            self(self, child);
+    };
+    for (auto* child : content->childItems())
+        walk(walk, child);
+    return found;
+}
+
+// A step row whose entry's title is `title`, or null.
+QQuickItem* step_titled(QQuickItem* root, const char* title) {
+    for (auto* row : named(root, "stepRow")) {
+        const auto entry = row->property("entry").value<QObject*>();
+        if (entry != nullptr && entry->property("title").toString() == QLatin1String(title))
+            return row;
+    }
+    return nullptr;
+}
+
+// A running turn's steps as thread rows: they grow with the turn, the view
+// follows its end, the wheel scrolls the thread (nothing scrolls inside it),
+// a step opens and closes in place by clicks without moving its row, no diff
+// is drawn until its step is opened, and the opened step stays opened as
+// the turn ends under its "Worked for" header, which folds and shows its
+// steps as a group.
 // Cohesive parser/test flow; branching stays local.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int check_live(QQuickView& view, QQuickItem* root, TranscriptModel& model, QFile& file) {
@@ -307,88 +339,192 @@ int check_live(QQuickView& view, QQuickItem* root, TranscriptModel& model, QFile
     };
     root->setProperty("working", true);
     end();
-    auto boxes = named(root, "liveBox");
-    expect(boxes.size() == 1, "one live box while the turn runs");
-    if (boxes.size() != 1)
-        return 1;
-    const auto height = boxes.front()->height();
+    expect(named(root, "liveHeader").size() == 1, "one live header while the turn runs");
+    expect(named(root, "liveBox").empty() && nested_scrollers(root) == 0,
+           "no box and no scroll area inside the thread");
+    // Folded by default: the header, its chevron, and the newest thought as
+    // one dim indented line of its first sentence (two lines at most); the
+    // whole thought shows only once opened.
+    {
+        auto* live_header = named(root, "liveHeader").front();
+        const auto thoughts = named(root, "liveThought");
+        expect(!live_header->property("expanded").toBool() && named(root, "stepRow").empty(),
+               "the running turn's steps start folded under its header");
+        expect(thoughts.size() == 1 &&
+                   thoughts.front()->property("text").toString() ==
+                       QStringLiteral("Plan the coverage first.") &&
+                   thoughts.front()->property("lineCount").toInt() <= 2 &&
+                   thoughts.front()->x() > 0 && named(root, "thoughtText").empty(),
+               "folded, the newest thought is one dim, indented line under the header");
+        click(view, live_header);
+        end();
+        expect(live_header->property("expanded").toBool() && named(root, "liveThought").empty(),
+               "opened, the header lists its steps and drops the thought line");
+        root->setProperty("following", true);
+        end();
+    }
+    // Thinking, the search and the edit; the interim reply is a reply row.
+    expect(named(root, "stepRow").size() == 3, "the running turn's steps are thread rows");
     expect(named(root, "diffCard").empty(), "no diff drawn before a step is opened");
-    expect(named(root, "step").empty(), "no step rows in the thread while it runs");
+    const int rows_before = model.rowCount();
     for (const char* line : kLiveMore)
         file.write(QByteArray(line) + '\n');
     file.flush();
     model.readMore();
     end();
-    boxes = named(root, "liveBox");
-    auto* inner = boxes.empty() ? nullptr : boxes.front()->findChild<QQuickItem*>("liveList");
-    expect(boxes.size() == 1 && boxes.front()->height() == height,
-           "the box keeps its height as steps arrive");
-    expect(inner != nullptr && model.liveStepsModel().rowCount() == 8 &&
-               inner->property("atYEnd").toBool(),
-           "the box lists every step and follows the newest");
-    if (inner == nullptr)
-        return 1;
-    // The wheel scrolls back through the turn inside the box.
-    const auto before = inner->property("contentY").toReal();
-    const auto centre =
-        boxes.front()->mapToScene(QPointF(boxes.front()->width() / 2, boxes.front()->height() / 2));
+    expect(model.rowCount() == rows_before + 4 && model.liveStepsModel().rowCount() == 8 &&
+               named(root, "stepRow").size() == 7,
+           "the running turn grows by a row per step");
+    expect(root->property("following").toBool() && list->property("atYEnd").toBool(),
+           "the thread follows the newest step");
+    expect(nested_scrollers(root) == 0, "still no scroll area inside the thread");
+    // The wheel over a step scrolls the thread itself (in a short window,
+    // so the turn is taller than the view).
+    const auto full = view.size();
+    view.resize(full.width(), 400);
+    end();
+    auto* search = named(root, "stepRow").back();
+    const auto before = list->property("contentY").toReal();
+    const auto centre = search->mapToScene(QPointF(search->width() / 2, search->height() / 2));
     QWheelEvent wheel(centre, view.mapToGlobal(centre.toPoint()), QPoint(0, 60), QPoint(0, 120),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     QCoreApplication::sendEvent(&view, &wheel);
     settle();
-    expect(inner->property("contentY").toReal() < before && !inner->property("follow").toBool() &&
-               boxes.front()->height() == height,
-           "the wheel scrolls back in the box, which does not grow");
-    // Clicking the edit opens it under the box with its diff; again closes.
-    QQuickItem* edit_line = nullptr;
-    const auto lines = [&] {
-        std::vector<QQuickItem*> out;
-        for (auto* child : inner->property("contentItem").value<QQuickItem*>()->childItems())
-            if (child->property("item").isValid())
-                out.push_back(child);
-        return out;
-    };
-    QMetaObject::invokeMethod(inner, "positionViewAtBeginning");
+    expect(list->property("contentY").toReal() < before && !root->property("following").toBool(),
+           "the wheel over a step scrolls the thread");
+    // At the end of a thread taller than the view, following it, the last
+    // step opens below itself: its row stays under the pointer.
+    root->setProperty("following", true);
+    end();
+    auto* last_step = named(root, "stepRow").back();
+    const auto last_at = last_step->mapToScene(QPointF(0, 0));
+    click(view, last_step);
+    (void)view.grabWindow();
     settle();
-    for (auto* line : lines())
-        if (line->property("title").toString() == QLatin1String("Edited"))
-            edit_line = line;
-    expect(edit_line != nullptr, "the edit is a line of the box");
+    // Within a pixel: the list may settle a fractional end offset.
+    const auto unmoved = [](QQuickItem* item, QPointF at) {
+        const auto now = item->mapToScene(QPointF(0, 0));
+        return std::abs(now.x() - at.x()) < 1 && std::abs(now.y() - at.y()) < 1;
+    };
+    expect(named(root, "detailRule").size() == 1 && unmoved(last_step, last_at) &&
+               !root->property("following").toBool(),
+           "the last step opens in place at the thread's end, its row unmoved");
+    click(view, last_step);
+    (void)view.grabWindow();
+    settle();
+    expect(named(root, "detailRule").empty() && unmoved(last_step, last_at), "and closes in place");
+    view.resize(full);
+    // Clicking the edit opens it in place with its diff; again closes. The
+    // row under the pointer stays where it is.
+    end();
+    auto* edit_line = step_titled(root, "Edited");
+    expect(edit_line != nullptr, "the edit is a step row of the thread");
     if (edit_line == nullptr)
         return 1;
+    const auto edit_at = edit_line->mapToScene(QPointF(0, 0));
+    root->setProperty("following", true);
     click(view, edit_line);
-    expect(root->property("liveOpenItem").toInt() == edit_line->property("item").toInt() &&
-               named(root, "diffCard").size() == 1 && boxes.front()->height() == height,
-           "clicking a step opens its diff under the box");
+    (void)view.grabWindow();
+    settle();
+    expect(named(root, "diffCard").size() == 1, "clicking a step opens its diff under it");
+    expect(edit_line->mapToScene(QPointF(0, 0)) == edit_at && !root->property("following").toBool(),
+           "opening it leaves its row where it was, even from the thread's end");
     click(view, edit_line);
-    expect(root->property("liveOpenItem").toInt() == -1 && named(root, "diffCard").empty(),
-           "clicking it again closes it");
-    // The turn ends: the box goes, the work folds, its steps open one by one.
+    (void)view.grabWindow();
+    settle();
+    expect(named(root, "diffCard").empty() && edit_line->mapToScene(QPointF(0, 0)) == edit_at,
+           "clicking it again closes it in place");
+    // Opened again, it stays opened as the turn ends.
+    click(view, edit_line);
     for (const char* line : kLiveEnd)
         file.write(QByteArray(line) + '\n');
     file.flush();
     model.readMore();
     root->setProperty("working", false);
+    root->setProperty("following", true);
     end();
-    expect(named(root, "liveBox").empty(), "the box goes when the turn ends");
-    int work = -1;
-    for (int row = 0; row < model.rowCount(); ++row)
-        if (model.data(model.index(row), TranscriptModel::KindRole).toString() ==
-            QLatin1String("work"))
-            work = row;
-    expect(work >= 0, "the finished turn folds to Worked for");
-    if (work < 0)
+    expect(named(root, "liveHeader").empty() && named(root, "busyText").empty(),
+           "the live header goes when the turn ends");
+    const auto headers = named(root, "workHeader");
+    expect(headers.size() == 1 && headers.front()->property("expanded").toBool(),
+           "the finished turn keeps its steps shown under its Worked for header");
+    expect(named(root, "stepRow").size() == 7 && named(root, "diffCard").size() == 1,
+           "the edit opened while it ran is still opened");
+    if (headers.size() != 1)
         return 1;
-    model.toggleWork(work);
-    end();
-    const auto steps = named(root, "step");
-    expect(steps.size() >= 6 && named(root, "diffCard").empty(),
-           "an opened Worked for lists one-line steps, no diff");
-    for (auto* step : steps)
-        if (step->property("edit").toBool())
-            step->setProperty("open", true);
+    // The header folds and shows the turn's steps as a group, in place.
+    auto* header = headers.front();
+    QMetaObject::invokeMethod(list, "positionViewAtBeginning");
     settle();
-    expect(named(root, "diffCard").size() == 1, "an opened edit step shows its diff");
+    const auto header_at = header->mapToScene(QPointF(0, 0));
+    click(view, header);
+    (void)view.grabWindow();
+    settle();
+    expect(named(root, "stepRow").empty() && named(root, "diffCard").empty() &&
+               header->mapToScene(QPointF(0, 0)) == header_at,
+           "clicking the header folds its steps; the header stays put");
+    click(view, header);
+    (void)view.grabWindow();
+    settle();
+    expect(named(root, "stepRow").size() == 7 && named(root, "diffCard").size() == 1,
+           "clicking it again shows them, the opened edit still opened");
+    end();
+    // A reply recorded while the view follows the end streams in: its block
+    // uncovers top to bottom on the animation clock in about 300 ms, and is
+    // whole after. With reduced motion it lands whole at once.
+    const auto last_reply = [&]() -> QQuickItem* {
+        QQuickItem* row = nullptr;
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, row),
+                                  Q_ARG(int, model.rowCount() - 1));
+        QQuickItem* found = nullptr;
+        const auto walk = [&found](auto&& self, QQuickItem* item) -> void {
+            if (item->objectName() == QLatin1String("replyBlock"))
+                found = item;
+            for (auto* child : item->childItems())
+                self(self, child);
+        };
+        if (row != nullptr)
+            walk(walk, row);
+        return found;
+    };
+    const auto turn = [&](const char* id, const char* text) {
+        const auto line = [id](const char* format, const char* value = "") {
+            return QByteArray(format).replace("ID", id).replace("TEXT", value) + '\n';
+        };
+        file.write(line(R"({"type":"user","uuid":"pID","message":{"content":"Again"}})"));
+        file.write(line(
+            R"({"type":"assistant","uuid":"aID","message":{"content":[{"type":"text","text":"TEXT"}]}})",
+            text));
+        file.write(line(R"({"type":"system","subtype":"turn_duration","durationMs":1000})"));
+        file.flush();
+        root->setProperty("following", true);
+        model.readMore();
+        QMetaObject::invokeMethod(list, "positionViewAtEnd");
+        settle();
+    };
+    const auto wait_ms = [](int ms) {
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < ms)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    };
+    turn("r1", "First line of the streamed reply.\\n\\nA second paragraph under it.");
+    auto* streaming = last_reply();
+    const auto early = streaming != nullptr ? streaming->property("shown").toReal() : -1.0;
+    expect(streaming != nullptr && early < 1.0 && streaming->height() < streaming->implicitHeight(),
+           "a reply landing while the view follows starts uncovering");
+    wait_ms(500);
+    (void)view.grabWindow();
+    streaming = last_reply();
+    expect(streaming != nullptr && streaming->property("shown").toReal() == 1.0 &&
+               streaming->height() == streaming->implicitHeight() && !streaming->clip(),
+           "within half a second the reply is whole");
+    root->setProperty("reducedMotion", true);
+    turn("r2", "Reduced motion lands whole.");
+    streaming = last_reply();
+    expect(streaming != nullptr && streaming->property("shown").toReal() == 1.0,
+           "with reduced motion a reply lands whole at once");
+    root->setProperty("reducedMotion", false);
     end();
     for (const auto& overlap : overlaps)
         std::fprintf(stderr, "live FAIL rows: %s\n", qPrintable(overlap));
@@ -1160,10 +1296,17 @@ int check_bubble(QQuickView& view, QQuickItem* root, TranscriptModel& model,
     // Return takes it; `swallow` Returns are lost first (as a TUI that
     // takes a Return arriving with a paste as part of the paste would).
     auto terminal = view.engine()->evaluate(QStringLiteral(R"((function(mark) {
-        var t = { mark: mark, held: "", swallow: 0, presses: 0, sends: 0 };
+        var t = { mark: mark, held: "", swallow: 0, presses: 0, sends: 0, cleared: 0 };
         t.submit = function(text) { t.sends++; if (t.swallow > 0) { t.swallow--; t.held = text } return true };
         t.press = function() { t.presses++; if (t.swallow > 0) t.swallow--; else t.held = ""; return true };
-        t.screen = function() { return ["", t.mark + " " + t.held.split("\n")[0], ""] };
+        // Control-U presses clear the box; nothing else is expected.
+        t.keys = function(bytes) { if (!/^\u0015+$/.test(bytes)) return false; t.cleared++; t.held = ""; return true };
+        // The box between rules, as Claude Code and agy draw it (agy's
+        // needs the rule under it).
+        t.screen = function() {
+            var rule = "─".repeat(40);
+            return ["", rule, t.mark + " " + t.held.split("\n")[0], rule, ""]
+        };
         return t;
     }))"));
     const auto send = [&](const QString& text) {
@@ -1295,11 +1438,388 @@ int check_bubble(QQuickView& view, QQuickItem* root, TranscriptModel& model,
         wait(check_ms + 120);
         expect(fake.property("presses").toInt() == 0,
                QStringLiteral("%1: a prompt taken at once gets no extra Return").arg(name));
+        // With Control-U to clear the agent's box, a prompt with an
+        // attachment that is still not taken comes back to the bar, chip and
+        // all, and leaves the box, so the next send cannot join it; the bar
+        // says so and the bubble goes.
+        const QStringList shot{QStringLiteral("/tmp/attachments/pasted-1.png")};
+        fake.setProperty("presses", 0);
+        fake.setProperty("swallow", 2);
+        root->setProperty("sendKeys", QVariant::fromValue(fake.property("keys")));
+        root->setProperty("attachments", shot);
+        (void)send(prompt);
+        wait(2 * check_ms + 900);
+        (void)view.grabWindow();
+        bool still_noted = false;
+        for (auto* item : shown_named(root, "pendingPrompt"))
+            still_noted = still_noted || item->property("unsent").toBool();
+        expect(fake.property("presses").toInt() == 1 && fake.property("cleared").toInt() >= 1 &&
+                   fake.property("held").toString().isEmpty(),
+               QStringLiteral("%1: one extra Return, then the box is cleared").arg(name));
+        expect(input->property("text").toString() == prompt &&
+                   root->property("attachments").toStringList() == shot &&
+                   root->property("unsentText").toString().isEmpty() && !still_noted &&
+                   root->property("notice").toString().contains(QLatin1String("back in the bar")),
+               QStringLiteral("%1: the unsent message is back in the bar with its attachment")
+                   .arg(name));
+        root->setProperty("sendKeys", QVariant());
+        root->setProperty("attachments", QStringList{});
+        input->setProperty("text", QString());
+        fake.setProperty("swallow", 0);
     }
     root->setProperty("working", false);
     root->setProperty("screen", QVariant());
     root->setProperty("sendCheckMs", 1500);
     std::puts(failures == 0 ? "bubble: all checks passed" : "bubble: failed");
+    return failures;
+}
+
+// Sending mid-turn, for each CLI (agy in both of its `queuedMessages`
+// modes, from settings.json in the capture's throwaway home), against a
+// stand-in terminal that records what reaches the agent: the waiting
+// bubble's label; its "Send now" (Claude Code Control-X Control-S, agy
+// Alt-M, Codex Escape); Command-Return as each CLI's send now (Codex's only
+// once its steer shows); Escape stopping with nothing typed and showing the
+// terminal otherwise, with Stop's note naming what happens to a waiting
+// message; and for Codex and agy, text in the agent's input box pulled into
+// the bar before a send and after a stop instead of being pasted over.
+// `out`, when given, saves the bubble states as PNGs.
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+int check_send_now(QQuickView& view, QQuickItem* root, TranscriptModel& model,
+                   // Positional contract; callers and tests pin the order.
+                   // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+                   const QString& folder, const QString& out) {
+    int failures = 0;
+    const auto expect = [&failures](bool ok, const QString& what) {
+        if (!ok) {
+            std::fprintf(stderr, "send now FAIL %s\n", qPrintable(what));
+            ++failures;
+        }
+    };
+    auto* input = root->findChild<QQuickItem*>(QStringLiteral("visualComposer"));
+    if (input == nullptr)
+        return 1;
+    auto* list = root->property("list").value<QQuickItem*>();
+    const auto wait = [](int ms) {
+        QElapsedTimer waited;
+        waited.start();
+        while (waited.elapsed() < ms)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    };
+    const auto key = [&view](int code, Qt::KeyboardModifiers mods) {
+        QKeyEvent press(QEvent::KeyPress, code, mods);
+        QKeyEvent release(QEvent::KeyRelease, code, mods);
+        QCoreApplication::sendEvent(&view, &press);
+        QCoreApplication::sendEvent(&view, &release);
+        settle();
+    };
+    // The thread at its end, as following leaves it once a frame has laid
+    // the footer out.
+    const auto to_end = [&view, list] {
+        (void)view.grabWindow();
+        QMetaObject::invokeMethod(list, "positionViewAtEnd");
+        settle();
+        (void)view.grabWindow();
+    };
+    // The visible items named `name` anywhere in the view (the thread's
+    // footer and the bar), and their texts top to bottom.
+    const auto anywhere = [root](const char* name) {
+        std::vector<QQuickItem*> found;
+        const auto walk = [&found, name](auto&& self, QQuickItem* item) -> void {
+            if (!item->isVisible())
+                return;
+            if (item->objectName() == QLatin1String(name) && item->height() > 0)
+                found.push_back(item);
+            for (auto* child : item->childItems())
+                self(self, child);
+        };
+        walk(walk, root);
+        return found;
+    };
+    const auto shown_texts = [&anywhere](const char* name) {
+        auto items = anywhere(name);
+        std::ranges::sort(items, [](QQuickItem* a, QQuickItem* b) {
+            return a->mapToScene({0, 0}).y() < b->mapToScene({0, 0}).y();
+        });
+        QStringList texts;
+        for (auto* item : items)
+            texts << item->property("text").toString();
+        return texts;
+    };
+    QJSValue terminal = view.engine()->evaluate(QStringLiteral(R"((function(mark) {
+        var t = { mark: mark, held: "", steer: false, submits: [], types: [], keys: [],
+                  interrupts: 0, returned: "", dismissals: 0 };
+        t.submit = function(text) { t.submits.push(text); return true };
+        t.type = function(text) { t.types.push(text); t.held = text; return true };
+        t.send = function(bytes) {
+            t.keys.push(bytes);
+            if (bytes === "\u001bm") t.held = "";
+            // Control-U as the CLIs take it: clears the last line, or joins
+            // an empty one to the line above.
+            if (/^\u0015+$/.test(bytes)) {
+                for (var i = 0; i < bytes.length && t.held.length > 0; i++) {
+                    var lines = t.held.split("\n");
+                    if (lines[lines.length - 1].length > 0) lines[lines.length - 1] = "";
+                    else lines.pop();
+                    t.held = lines.join("\n");
+                }
+            }
+            return true
+        };
+        t.interrupt = function() {
+            t.interrupts++;
+            if (t.returned.length > 0) { t.held = t.returned; t.returned = "" }
+            return true
+        };
+        t.press = function() { return true };
+        t.screen = function() {
+            var rows = ["", "  working"];
+            if (t.steer) rows.push("  Messages to be submitted after next tool call");
+            // The box: its lines, then the rule under it (agy's box needs one).
+            t.held.split("\n").forEach(function(line, i) {
+                rows.push((i === 0 ? t.mark + " " : "  ") + line)
+            });
+            rows.push("─".repeat(40));
+            return rows
+        };
+        return t;
+    }))"));
+    QJSEngine::setObjectOwnership(root, QJSEngine::CppOwnership);
+    const auto agy_settings =
+        QDir::home().filePath(QStringLiteral(".gemini/antigravity-cli/settings.json"));
+    QDir().mkpath(QFileInfo(agy_settings).path());
+    struct Case {
+        const char* name;
+        const char* format;
+        const char* mode; // agy's queuedMessages, or null
+        QString queued;   // the waiting bubble's label
+        QString now;      // after its send now
+        QString stop;     // Stop's note while it waits
+        QString bytes;    // what its send now sends as keys
+    };
+    const QString interrupting = QStringLiteral("Interrupting · sent as a new turn");
+    const std::vector<Case> cases{
+        {"claude", "claude", nullptr, QStringLiteral("Queued · read at the next step"),
+         QStringLiteral("Sending now · read in a moment"), QStringLiteral("Interrupt and send"),
+         QStringLiteral("\x18\x13")},
+        {"codex",
+         "codex",
+         nullptr,
+         QStringLiteral("Steering · read after the current step"),
+         interrupting,
+         QStringLiteral("Interrupt and send"),
+         {}},
+        {"agy-queue", "antigravity", "queue", QStringLiteral("Queued · sent when this turn ends"),
+         QStringLiteral("Sending now · read at the next step"),
+         QStringLiteral("Stop · queued text returns to the box"), QStringLiteral("\x1bm")},
+        {"agy-immediate",
+         "antigravity",
+         "send-immediately",
+         QStringLiteral("Sent · read at the next step"),
+         {},
+         QStringLiteral("Stop · queued text returns to the box"),
+         {}},
+    };
+    const auto fixtures = sent_fixtures();
+    for (const auto& c : cases) {
+        const QString name = QString::fromLatin1(c.name);
+        const auto what = [&name](const char* text) {
+            return QStringLiteral("%1: %2").arg(name, QString::fromLatin1(text));
+        };
+        const auto shoot = [&](const char* state) {
+            if (out.isEmpty())
+                return;
+            to_end();
+            (void)view.grabWindow().save(
+                QStringLiteral("%1-sendnow-%2-%3.png").arg(out, name, QString::fromLatin1(state)));
+        };
+        if (c.mode != nullptr) {
+            QFile settings(agy_settings);
+            if (!settings.open(QIODevice::WriteOnly))
+                return 1;
+            settings.write(QByteArray(R"({"queuedMessages":")") + c.mode + "\"}");
+        }
+        const auto& fixture = *std::ranges::find_if(
+            fixtures, [&c](const SentFixture& f) { return qstrcmp(f.format, c.format) == 0; });
+        // A turn running: its prompt and a step recorded, no reply yet.
+        QFile file(QDir(folder).filePath(QStringLiteral("sendnow-%1.jsonl").arg(name)));
+        if (!file.open(QIODevice::WriteOnly))
+            return 1;
+        for (const auto& records : {fixture.before, fixture.prompt, fixture.step})
+            for (const auto& line : records)
+                file.write(line + '\n');
+        file.flush();
+        const QString mark = name == QLatin1String("claude")  ? QStringLiteral("❯")
+                             : name == QLatin1String("codex") ? QStringLiteral("›")
+                                                              : QStringLiteral(">");
+        auto fake = terminal.call({QJSValue(mark)});
+        view.engine()
+            ->evaluate(QStringLiteral(
+                "(function(root, t) { root.dismissed.connect(function() { t.dismissals++ }) })"))
+            .call({view.engine()->newQObject(root), fake});
+        root->setProperty("submit", QVariant::fromValue(fake.property("submit")));
+        root->setProperty("typeText", QVariant::fromValue(fake.property("type")));
+        root->setProperty("sendKeys", QVariant::fromValue(fake.property("send")));
+        root->setProperty("interrupt", QVariant::fromValue(fake.property("interrupt")));
+        root->setProperty("pressReturn", QVariant::fromValue(fake.property("press")));
+        root->setProperty("screen", QVariant::fromValue(fake.property("screen")));
+        root->setProperty("sizeSetting", 15);
+        model.setFormat(lapis::desktop::transcript::format_named(QString::fromLatin1(c.format)));
+        model.setPath(file.fileName());
+        model.loadNow();
+        root->setProperty("working", true);
+        settle();
+        const auto keys = [&fake] {
+            QStringList out;
+            const auto list = fake.property("keys");
+            const auto n = list.property("length").toUInt();
+            for (quint32 i = 0; i < n; ++i)
+                out << list.property(i).toString();
+            return out;
+        };
+        const auto count = [&fake](const char* field) {
+            const auto value = fake.property(field);
+            return value.isArray() ? value.property("length").toInt() : value.toInt();
+        };
+        const auto last = [&fake](const char* field) {
+            const auto list = fake.property(field);
+            const auto n = list.property("length").toUInt();
+            return n > 0 ? list.property(n - 1).toString() : QString();
+        };
+
+        // Return mid-turn: the CLI's own label under the bubble, its send
+        // now beside it (none where Return already sends at the next step),
+        // and Stop's note on what happens to it.
+        input->forceActiveFocus();
+        input->setProperty("text", QStringLiteral("Plain return"));
+        key(Qt::Key_Return, Qt::NoModifier);
+        expect(last("submits") == QLatin1String("Plain return"), what("Return sends with Return"));
+        expect(shown_texts("pendingLabel") == QStringList{c.queued},
+               what("the waiting bubble's label"));
+        expect(shown_texts("pendingSendNow").size() == (c.now.isEmpty() ? 0 : 1),
+               what("the bubble offers send now where the CLI has one"));
+        expect(shown_texts("stopNote") == QStringList{c.stop}, what("Stop says what happens"));
+        shoot("queued");
+
+        // The bubble's send now.
+        const int interrupts = count("interrupts");
+        if (!c.now.isEmpty()) {
+            to_end();
+            const auto links = anywhere("pendingSendNow");
+            if (!links.empty())
+                click(view, links.front());
+            if (name == QLatin1String("codex"))
+                expect(count("interrupts") == interrupts + 1 && keys().isEmpty(),
+                       what("the bubble's Interrupt and send is Escape"));
+            else
+                expect(keys() == QStringList{c.bytes}, what("the bubble's send now key"));
+            expect(shown_texts("pendingLabel") ==
+                       QStringList{name == QLatin1String("codex") ? interrupting : c.now},
+                   what("the bubble says it is sent now"));
+            shoot("urged");
+        }
+
+        // Command-Return with text: shows Send now beside Stop first.
+        fake.setProperty("keys", view.engine()->newArray());
+        input->setProperty("text", QStringLiteral("Right now"));
+        settle();
+        const auto beside = anywhere("visualSendNow");
+        auto* send_now = beside.empty() ? nullptr : beside.front();
+        expect(beside.size() == (c.now.isEmpty() ? 0U : 1U),
+               what("Send now shows beside Stop with text typed"));
+        if (send_now != nullptr)
+            expect(send_now->property("label").toString() ==
+                       (name == QLatin1String("codex") ? QStringLiteral("Interrupt and send")
+                                                       : QStringLiteral("Send now")),
+                   what("Send now's label"));
+        shoot("typed");
+        const int before_interrupts = count("interrupts");
+        key(Qt::Key_Return, Qt::MetaModifier);
+        if (name == QLatin1String("agy-queue")) {
+            expect(last("types") == QLatin1String("Right now") &&
+                       last("submits") != QLatin1String("Right now"),
+                   what("agy's send now pastes with no Return"));
+        } else {
+            expect(last("submits") == QLatin1String("Right now"),
+                   what("Command-Return pastes with Return"));
+        }
+        if (name == QLatin1String("codex")) {
+            wait(300);
+            expect(count("interrupts") == before_interrupts,
+                   what("Codex: no Escape before the steer shows"));
+            fake.setProperty("steer", true);
+            wait(300);
+            expect(count("interrupts") == before_interrupts + 1,
+                   what("Codex: Escape once the steer shows"));
+            fake.setProperty("steer", false);
+        } else {
+            expect(keys().isEmpty(), what("the key waits until the text is in"));
+            wait(450);
+            expect(keys() == (c.bytes.isEmpty() ? QStringList{} : QStringList{c.bytes}),
+                   what("then the CLI's send now key"));
+        }
+        expect(input->property("text").toString().isEmpty(), what("the bar clears"));
+        shoot("sent-now");
+
+        // Escape: with text typed, the terminal; with nothing typed while the
+        // agent works, Stop.
+        const int dismissals = count("dismissals");
+        const int stops = count("interrupts");
+        input->setProperty("text", QStringLiteral("draft"));
+        key(Qt::Key_Escape, Qt::NoModifier);
+        expect(count("dismissals") == dismissals + 1 && count("interrupts") == stops,
+               what("Escape with text shows the terminal"));
+        input->setProperty("text", QString());
+        if (c.mode != nullptr) // agy gives queued text back on Escape
+            fake.setProperty("returned", QStringLiteral("Plain return"));
+        key(Qt::Key_Escape, Qt::NoModifier);
+        expect(count("interrupts") == stops + 1 && count("dismissals") == dismissals + 1,
+               what("Escape with nothing typed stops the turn"));
+        if (c.mode != nullptr) {
+            wait(300);
+            expect(input->property("text").toString() == QLatin1String("Plain return"),
+                   what("text Escape returned to agy's box comes into the bar"));
+            expect(!model.pendingPrompts().contains(QStringLiteral("Plain return")),
+                   what("and its bubble goes"));
+            expect(keys().endsWith(QStringLiteral("\u0015")) &&
+                       fake.property("held").toString().isEmpty(),
+                   what("agy's box is cleared with Control-U"));
+            shoot("returned");
+        }
+
+        // Codex and agy: a draft left in the agent's box is not pasted over.
+        // (The stops' own checks of the box, still waiting, are dropped.)
+        root->setProperty("followUps", QVariantList());
+        if (name != QLatin1String("claude")) {
+            input->setProperty("text", QStringLiteral("Mine"));
+            fake.setProperty("held", QStringLiteral("left in the box\nand a second line"));
+            const int submits = count("submits");
+            key(Qt::Key_Return, Qt::NoModifier);
+            expect(count("submits") == submits &&
+                       input->property("text").toString() ==
+                           QStringLiteral("left in the box\nand a second line\n\nMine"),
+                   what("leftover text comes into the bar, ahead of the message, unsent"));
+            wait(100);
+            // Two lines take three presses, sent at once.
+            expect(fake.property("held").toString().isEmpty() &&
+                       keys().endsWith(QStringLiteral("\u0015\u0015\u0015")) &&
+                       !keys().contains(QStringLiteral("\u0003")) &&
+                       !keys().contains(QStringLiteral("\u0004")),
+                   what("the box is cleared with Control-U only"));
+            key(Qt::Key_Return, Qt::NoModifier);
+            expect(last("submits") == QStringLiteral("left in the box\nand a second line\n\nMine"),
+                   what("then Return sends both"));
+        }
+        root->setProperty("working", false);
+        input->setProperty("text", QString());
+        settle();
+    }
+    QFile::remove(agy_settings);
+    for (const char* name : {"typeText", "sendKeys", "interrupt", "pressReturn", "screen"})
+        root->setProperty(name, QVariant());
+    root->setProperty("submit", QVariant());
+    std::puts(failures == 0 ? "send now: all checks passed" : "send now: failed");
     return failures;
 }
 
@@ -1392,9 +1912,9 @@ int check_work(QQuickView& view, QQuickItem* root, TranscriptModel& model, const
     look();
     expect(model.running().size() == 3, "two subagents and a command run");
     auto strips = shown_named(root, "runningStrip");
-    expect(named(root, "liveBox").size() == 1 && strips.size() == 1 &&
-               strips.front()->height() < 4 * root->property("liveLineHeight").toReal() + 12,
-           "while it works, one strip of three lines under the box");
+    expect(named(root, "liveHeader").size() == 1 && strips.size() == 1 &&
+               shown_named(root, "runningTask").size() == 3 && nested_scrollers(root) == 0,
+           "while it works, three step rows at the thread's end, no box or scroll area");
     // The turn ends; its work runs on.
     file.write(
         QStringLiteral(
@@ -1414,7 +1934,7 @@ int check_work(QQuickView& view, QQuickItem* root, TranscriptModel& model, const
                                    QLatin1String("Waiting on 2 subagents and 1 background task")),
            "idle, the agent shows it waits on its work");
     strips = shown_named(root, "runningStrip");
-    expect(named(root, "liveBox").empty() && strips.size() == 1, "the strip stays, under it");
+    expect(named(root, "liveHeader").empty() && strips.size() == 1, "the rows stay, under it");
     // A subagent's line opens to its own steps, once a frame has placed the
     // footer where the thread's end puts it (its items move when polished).
     (void)view.grabWindow();
@@ -1435,9 +1955,8 @@ int check_work(QQuickView& view, QQuickItem* root, TranscriptModel& model, const
             click(view, line);
             for (int i = 0; i < 5; ++i)
                 settle();
-            const auto boxes = shown_named(root, "subagentList");
-            expect(boxes.size() == 1 && boxes.front()->property("count").toInt() == 2,
-                   "opened, it lists its own two steps");
+            expect(shown_named(root, "subagentStep").size() == 2 && nested_scrollers(root) == 0,
+                   "opened in place, it lists its own two steps as rows");
             click(view, line);
         }
     }
@@ -1536,6 +2055,8 @@ QList<QByteArray> long_history(const char* format) {
 // picture in place lay out over nothing in the thread just swapped from its
 // end to the whole; then the same after switching away and back to it, now
 // kept.
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int check_swapped(QQuickView& view, QQuickItem* root, TranscriptModel& model,
                   const QString& folder) {
     int failures = 0;
@@ -1599,12 +2120,19 @@ int check_swapped(QQuickView& view, QQuickItem* root, TranscriptModel& model,
         expect(problems == 0, what("nothing overlaps while it is recorded"));
         expect(pending_shown(root).isEmpty() && prompt_rows(model, prompt) == 1,
                what("its record takes the bubble's place once"));
-        expect(model.rowCount() > 0 &&
-                   model.data(model.index(model.rowCount() - 1), TranscriptModel::KindRole)
-                           .toString() == QLatin1String("live"),
-               what("the running turn shows"));
+        // The running turn's live header, its steps (if any) after it.
+        int live_header = -1;
+        for (int row = 0; row < model.rowCount(); ++row)
+            if (model.data(model.index(row), TranscriptModel::KindRole).toString() ==
+                QLatin1String("live"))
+                live_header = row;
+        bool steps_after = live_header >= 0;
+        for (int row = live_header + 1; steps_after && row < model.rowCount(); ++row)
+            steps_after = model.data(model.index(row), TranscriptModel::InWorkRole).toBool();
+        expect(steps_after, what("the running turn shows"));
         if (claude) {
-            expect(named(root, "liveBox").size() == 1, what("the live work box shows"));
+            expect(named(root, "liveHeader").size() == 1 && nested_scrollers(root) == 0,
+                   what("the live header shows, its steps rows of the thread"));
             expect(shown_named(root, "runningStrip").size() == 1, what("the running strip shows"));
             const QList<QByteArray> reply{
                 compact({{"type", "assistant"},
@@ -1648,9 +2176,9 @@ int check_swapped(QQuickView& view, QQuickItem* root, TranscriptModel& model,
     return failures;
 }
 
-// --open: the newest step whose verb starts with `verb` opened (the oldest
-// in its "Worked for" with a leading ^), in the live box while it shows,
-// else in its opened "Worked for", and shot there.
+// --open: the newest step whose verb starts with `verb` opened in place
+// (the oldest under its header with a leading ^), its header's steps shown
+// first if they were folded, and shot there.
 // Cohesive parser/test flow; branching stays local.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 QImage open_step(QQuickView& view, QQuickItem* root, TranscriptModel& model, QObject* list,
@@ -1658,25 +2186,22 @@ QImage open_step(QQuickView& view, QQuickItem* root, TranscriptModel& model, QOb
     const bool oldest = verb.startsWith(QLatin1Char('^'));
     if (oldest)
         verb.remove(0, 1);
-    const auto& steps = model.liveStepsModel();
-    for (int row = steps.rowCount() - 1; row >= 0; --row)
-        if (steps.data(steps.index(row), TranscriptModel::TitleRole).toString().startsWith(verb)) {
-            root->setProperty("liveOpenItem",
-                              steps.data(steps.index(row), TranscriptModel::ItemRole).toInt());
-            settle();
-            return shot(view, list, -1);
-        }
     root->setProperty("following", false);
+    const auto kind = [&model](int row) {
+        return model.data(model.index(row), TranscriptModel::KindRole).toString();
+    };
     for (int work = model.rowCount() - 1; work >= 0; --work) {
-        if (model.data(model.index(work), TranscriptModel::KindRole).toString() !=
-            QLatin1String("work"))
+        if (kind(work) != QLatin1String("work") && kind(work) != QLatin1String("live"))
             continue;
-        model.toggleWork(work);
+        const bool folded = !model.data(model.index(work), TranscriptModel::ExpandedRole).toBool();
+        if (folded)
+            model.toggleWork(work);
         std::vector<int> matches;
         for (int row = work + 1; row < model.rowCount(); ++row) {
             const auto index = model.index(row);
-            if (model.data(index, TranscriptModel::InWorkRole).toBool() &&
-                model.data(index, TranscriptModel::TitleRole).toString().startsWith(verb))
+            if (!model.data(index, TranscriptModel::InWorkRole).toBool())
+                break;
+            if (model.data(index, TranscriptModel::TitleRole).toString().startsWith(verb))
                 matches.push_back(row);
         }
         if (!matches.empty()) {
@@ -1684,19 +2209,8 @@ QImage open_step(QQuickView& view, QQuickItem* root, TranscriptModel& model, QOb
             QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, row),
                                       Q_ARG(int, 3 /* ListView.Center */));
             settle();
-            QQuickItem* delegate = nullptr;
-            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, delegate),
-                                      Q_ARG(int, row));
-            const auto walk = [](auto&& self, QQuickItem* item) -> QQuickItem* {
-                if (item->objectName() == QLatin1String("step"))
-                    return item;
-                for (auto* child : item->childItems())
-                    if (auto* hit = self(self, child))
-                        return hit;
-                return nullptr;
-            };
-            if (auto* step = delegate != nullptr ? walk(walk, delegate) : nullptr)
-                step->setProperty("open", true);
+            if (!model.data(model.index(row), TranscriptModel::OpenedRole).toBool())
+                model.toggleStep(row);
             settle();
             // Long enough for the opened task to read its files.
             for (int i = 0; i < 10; ++i)
@@ -1708,7 +2222,8 @@ QImage open_step(QQuickView& view, QQuickItem* root, TranscriptModel& model, QOb
             root->setProperty("following", true);
             return image;
         }
-        model.toggleWork(work);
+        if (folded)
+            model.toggleWork(work);
     }
     std::fprintf(stderr, "no step \"%s\" to open\n", qPrintable(verb));
     root->setProperty("following", true);
@@ -2135,6 +2650,188 @@ int bench_switch(QQuickView& view, TranscriptModel& model, QObject* list, const 
     }
     return 0;
 }
+
+// --picker-checks: an agy agent on Gemini 4 Argon (Medium), as its records
+// say, and the bar's model picker over `agy models` as agy 1.5.7 lists it
+// plus a family and a level no lapis code names (Gemini 5 Neon, Ultra).
+const char* const kPickerRecord =
+    R"({"step_index":0,"type":"USER_INPUT","created_at":"2026-11-12T16:00:00Z","content":"<USER_REQUEST>hi</USER_REQUEST><USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from None to Gemini 4 Argon (Medium). </USER_SETTINGS_CHANGE>"})";
+const char* const kPickerListing = "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n"
+                                   "gemini-4-carbon-high\tGemini 4 Carbon (High)\n"
+                                   "gemini-4-carbon-low\tGemini 4 Carbon (Low)\n"
+                                   "gemini-4-argon-medium\tGemini 4 Argon (Medium)\n"
+                                   "gemini-4-argon-high\tGemini 4 Argon (High)\n"
+                                   "gemini-4-argon-low\tGemini 4 Argon (Low)\n"
+                                   "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+                                   "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n"
+                                   "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+                                   "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+                                   "gemini-pro-orchestrator\tOrchestrator\n"
+                                   "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n"
+                                   "gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\n"
+                                   "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n"
+                                   "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n"
+                                   "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n"
+                                   "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+                                   "claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n"
+                                   "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n"
+                                   "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n"
+                                   "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n"
+                                   "gemini-5-neon-ultra\tGemini 5 Neon (Ultra)\n"
+                                   "gemini-5-neon-low\tGemini 5 Neon (Low)\n";
+
+// The picker shows every family once and scrolls, a family's pick sends its
+// level's own id, the label changes at once with no new record and
+// settles on the CLI's answer, a refusal is shown, and a model the list
+// does not have still shows as reported.
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+int check_picker(QQuickView& view, QQuickItem* root, TranscriptModel& model,
+                 const QString& capture) {
+    int failures = 0;
+    const auto expect = [&failures](bool ok, const char* what) {
+        if (!ok) {
+            std::fprintf(stderr, "picker FAIL %s\n", what);
+            ++failures;
+        }
+    };
+    const auto text_of = [root](const char* name) {
+        auto* item = root->findChild<QObject*>(QString::fromLatin1(name));
+        return item ? item->property("label").toString() : QStringLiteral("<none>");
+    };
+    const auto levels = [root] { return root->property("currentEfforts").toStringList(); };
+    QQmlEngine::setObjectOwnership(root, QQmlEngine::CppOwnership);
+    auto sink = view.engine()
+                    ->evaluate(QStringLiteral(
+                        "(function (root) { const sink = [];"
+                        " root.modelChosen.connect((id, family, effort, label) =>"
+                        "   sink.push([id, family, effort, label].join('|')));"
+                        " root.effortChosen.connect(level => sink.push('effort|' + level));"
+                        " root.pickerOpened.connect(() => sink.push('opened'));"
+                        " return sink })"))
+                    .call({view.engine()->newQObject(root)});
+    const auto last = [&sink] {
+        const int length = sink.property(QStringLiteral("length")).toInt();
+        return length > 0 ? sink.property(static_cast<quint32>(length - 1)).toString() : QString();
+    };
+    root->setProperty("efforts", QStringList{QStringLiteral("low"), QStringLiteral("medium"),
+                                             QStringLiteral("high")});
+    const auto listing = QString::fromLatin1(kPickerListing);
+
+    // A list without the agent's model: shown as reported, fallback levels.
+    QStringList without;
+    for (const auto& line : listing.split(QLatin1Char('\n')))
+        if (!line.contains(QLatin1String("argon")))
+            without << line;
+    root->setProperty("models", lapis::desktop::picker_list(lapis::desktop::picker_models(
+                                    lapis::desktop::agy_models(without.join(QLatin1Char('\n'))))));
+    settle();
+    expect(text_of("visualModel") == QStringLiteral("Gemini 4 Argon"),
+           "a model the list lacks shows as the CLI reported it");
+    expect(levels() == QStringList({QStringLiteral("low"), QStringLiteral("medium"),
+                                    QStringLiteral("high")}),
+           "a model the list lacks offers the fallback levels");
+
+    const auto picker = lapis::desktop::picker_list(
+        lapis::desktop::picker_models(lapis::desktop::agy_models(listing)));
+    root->setProperty("models", picker);
+    settle();
+    expect(levels() == QStringList({QStringLiteral("low"), QStringLiteral("medium"),
+                                    QStringLiteral("high")}),
+           "Argon's own levels");
+
+    // The menu: every family once, scrolling in a short window.
+    auto* button = root->findChild<QObject*>(QStringLiteral("visualModel"));
+    auto* menu = root->findChild<QObject*>(QStringLiteral("visualModelMenu"));
+    expect(button != nullptr && menu != nullptr, "the model button and its menu");
+    if (button == nullptr || menu == nullptr)
+        return 1;
+    QMetaObject::invokeMethod(button, "triggered");
+    for (int i = 0; i < 20 && !menu->property("opened").toBool(); ++i) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        settle();
+    }
+    expect(last() == QStringLiteral("opened"), "opening the menu asks for the lists again");
+    expect(menu->property("opened").toBool(), "the menu opens");
+    const int count = menu->property("count").toInt();
+    QStringList labels;
+    for (int i = 0; i < count; ++i) {
+        QQuickItem* item = nullptr;
+        QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i));
+        if (item != nullptr)
+            labels << item->property("text").toString();
+    }
+    std::printf("picker: %d entries: %s\n", count, qPrintable(labels.join(QStringLiteral(", "))));
+    expect(count == picker.size() && labels.contains(QStringLiteral("Gemini 4 Hydrogen")) &&
+               labels.contains(QStringLiteral("Gemini 5 Neon")) &&
+               labels.count(QStringLiteral("Gemini 4 Hydrogen")) == 1,
+           "every family once, Hydrogen and the new one among them");
+    auto* list = menu->property("contentItem").value<QObject*>();
+    const auto height = menu->property("height").toReal();
+    std::printf("picker: menu %.0f px tall of %.0f, list scrolls: %s\n", height,
+                menu->property("implicitHeight").toReal(),
+                list && list->property("interactive").toBool() ? "yes" : "no");
+    const bool taller =
+        menu->property("implicitHeight").toReal() > menu->property("maxHeight").toReal();
+    expect(height <= menu->property("maxHeight").toReal() + 0.5 && list != nullptr &&
+               list->property("interactive").toBool() == taller,
+           "a list taller than the room it has is held to it and scrolls");
+    if (!capture.isEmpty()) {
+        settle();
+        expect(view.grabWindow().save(capture), "the open picker saved");
+    }
+    QMetaObject::invokeMethod(menu, "close");
+    settle();
+
+    // Hydrogen at the shown level, its own id sent; shown at once.
+    QMetaObject::invokeMethod(root, "chooseModel",
+                              Q_ARG(QVariant, QStringLiteral("gemini-4-hydrogen")));
+    expect(last() == QStringLiteral(
+                         "gemini-4-hydrogen-medium|gemini-4-hydrogen|medium|Gemini 4 Hydrogen"),
+           "Hydrogen sends its medium id");
+    const auto rows = model.rowCount();
+    model.choose(QStringLiteral("gemini-4-hydrogen"), QStringLiteral("medium"),
+                 QStringLiteral("Gemini 4 Hydrogen"), {});
+    settle();
+    expect(model.rowCount() == rows, "no new record");
+    expect(text_of("visualModel") == QStringLiteral("Gemini 4 Hydrogen…") &&
+               text_of("visualEffort") == QStringLiteral("Medium…"),
+           "the label changes at once, marked pending");
+    expect(levels() == QStringList({QStringLiteral("low"), QStringLiteral("medium"),
+                                    QStringLiteral("high"), QStringLiteral("xhigh")}),
+           "Hydrogen's levels, xhigh among them");
+    model.watchChoice({QStringLiteral("  Model set to Gemini 4 Hydrogen (Medium)")});
+    settle();
+    expect(text_of("visualModel") == QStringLiteral("Gemini 4 Hydrogen") &&
+               text_of("visualEffort") == QStringLiteral("Medium"),
+           "the CLI's answer settles it");
+
+    // A new family with a new level: its first level's id, then Ultra.
+    QMetaObject::invokeMethod(root, "chooseModel",
+                              Q_ARG(QVariant, QStringLiteral("gemini-5-neon")));
+    expect(last() == QStringLiteral("gemini-5-neon-low|gemini-5-neon|low|Gemini 5 Neon"),
+           "a new family sends its own level's id");
+    model.choose(QStringLiteral("gemini-5-neon"), QStringLiteral("low"),
+                 QStringLiteral("Gemini 5 Neon"), {});
+    settle();
+    expect(levels() == QStringList({QStringLiteral("low"), QStringLiteral("ultra")}),
+           "a new level is offered");
+    auto* efforts = root->findChild<QObject*>(QStringLiteral("visualEffortMenu"));
+    expect(efforts != nullptr, "the effort menu");
+    if (efforts != nullptr)
+        QMetaObject::invokeMethod(efforts, "chosen", Q_ARG(QString, QStringLiteral("ultra")));
+    expect(last() == QStringLiteral("effort|ultra"), "the new level is sent as /effort's level");
+    model.choose({}, QStringLiteral("ultra"), {}, {});
+    model.watchChoice({QStringLiteral(R"(Gemini 5 Neon has no "ultra" effort (available: low))")});
+    settle();
+    auto* refusal = root->findChild<QQuickItem*>(QStringLiteral("visualChoiceRefusal"));
+    expect(text_of("visualEffort") == QStringLiteral("Low") && refusal != nullptr &&
+               refusal->isVisible() &&
+               refusal->property("text").toString().contains(QStringLiteral("has no")),
+           "a refusal goes back and says why");
+    std::puts(failures == 0 ? "picker: all checks passed" : "picker: failed");
+    return failures == 0 ? 0 : 1;
+}
 } // namespace
 
 // Cohesive parser/test flow; branching stays local.
@@ -2174,19 +2871,25 @@ int run_capture(int argc, char** argv) {
     parser.addOption({"step", "Pixels scrolled per benchmark step", "px", "240"});
     parser.addOption({"keys", "Check the bar's Mac line editing and send keys, then exit"});
     parser.addOption({"live-checks",
-                      "Check the live work box against a made-up running turn (fixed height, "
-                      "steps opening, diffs only when opened), the running strip, the sent "
+                      "Check a made-up running turn's steps as thread rows (no inner scroll "
+                      "area, steps opening in place, diffs only when opened, headers folding), "
+                      "the running tasks' rows, the sent "
                       "prompt's bubble, and those again in a thread just swapped from its end "
                       "to the whole and in a kept one, then exit"});
     parser.addOption({"media-checks",
                       "Check a made-up reply's picture and file: click, drag out, right-click "
                       "menu and its actions (with --out, a capture of the open menu), then exit"});
+    parser.addOption({"picker-checks",
+                      "Check the bar's model and effort pickers over an agy listing with a new "
+                      "family and level: every entry, scrolling, the ids sent, the label at "
+                      "once and on the CLI's answer (with --out, a capture of the open "
+                      "picker), then exit"});
     parser.addOption({"panel", "Save only the panel whose caption starts with this", "caption"});
     parser.addOption({"open",
-                      "Open the newest step whose verb starts with this (in the live box, else in "
-                      "its opened \"Worked for\") and shoot it as the \"Opened\" panel",
+                      "Open the newest step whose verb starts with this in place (showing its "
+                      "header's steps first) and shoot it as the \"Opened\" panel",
                       "verb"});
-    parser.addOption({"working", "Show the agent as working (the live box), with no screen"});
+    parser.addOption({"working", "Show the agent as working (a live header), with no screen"});
     parser.addOption(
         {"live", "Show a running turn whose terminal screen is this text file", "file"});
     parser.addOption(
@@ -2237,7 +2940,17 @@ int run_capture(int argc, char** argv) {
     const bool switching = !switch_paths.isEmpty();
     const bool live_checks = parser.isSet("live-checks");
     const bool media_checks = parser.isSet("media-checks");
+    const bool picker_checks = parser.isSet("picker-checks");
     const bool checking = parser.isSet("check");
+    QFile picker_file(home.filePath(QStringLiteral("transcript_full.jsonl")));
+    if (picker_checks) {
+        if (!picker_file.open(QIODevice::WriteOnly)) {
+            std::fputs("could not write the picker fixture\n", stderr);
+            return 2;
+        }
+        picker_file.write(QByteArray(kPickerRecord) + '\n');
+        picker_file.flush();
+    }
     // --live-checks writes its own made-up running turn and appends to it.
     QFile live_file(home.filePath(QStringLiteral("live.jsonl")));
     QFile media_file(home.filePath(QStringLiteral("media.jsonl")));
@@ -2275,7 +2988,7 @@ int run_capture(int argc, char** argv) {
                 if (!line.trimmed().isEmpty())
                     sent_records << line;
     }
-    if (!keys && !live_checks && !media_checks && !switching &&
+    if (!keys && !live_checks && !media_checks && !picker_checks && !switching &&
         (!parser.isSet("jsonl") || (!parser.isSet("out") && !parser.isSet("census") &&
                                     !parser.isSet("list") && !checking && !sending))) {
         std::fputs("--jsonl and --out are required\n", stderr);
@@ -2305,6 +3018,7 @@ int run_capture(int argc, char** argv) {
     if (!switching) {
         model.setPath(live_checks || sending ? live_file.fileName()
                       : media_checks         ? media_file.fileName()
+                      : picker_checks        ? picker_file.fileName()
                                              : parser.value("jsonl"));
         model.loadNow();
     }
@@ -2331,6 +3045,10 @@ int run_capture(int argc, char** argv) {
             if (kind == QLatin1String("work"))
                 marks << QStringLiteral("%1 steps")
                              .arg(model.data(index, TranscriptModel::StepsRole).toInt());
+            if (model.data(index, TranscriptModel::ExpandedRole).toBool())
+                marks << QStringLiteral("steps shown");
+            if (model.data(index, TranscriptModel::InWorkRole).toBool())
+                marks << QStringLiteral("a step");
             if (kind == QLatin1String("tool") || kind == QLatin1String("divider") ||
                 kind == QLatin1String("command"))
                 marks << model.data(index, TranscriptModel::TitleRole).toString().left(40);
@@ -2459,6 +3177,7 @@ int run_capture(int argc, char** argv) {
         const int live = check_live(view, root, model, live_file);
         const int work = check_work(view, root, model, home.path());
         const int bubbles = check_bubble(view, root, model, home.path());
+        const int send_now = check_send_now(view, root, model, home.path(), parser.value("out"));
         const int overlaps = check_sent_after_reply(view, root, model, home.path());
         std::puts(overlaps == 0 ? "sent after a reply: all checks passed"
                                 : "sent after a reply: failed");
@@ -2466,7 +3185,8 @@ int run_capture(int argc, char** argv) {
         std::puts(ended == 0 ? "working after the turn ended: all checks passed"
                              : "working after the turn ended: failed");
         const int swapped = check_swapped(view, root, model, home.path());
-        return live == 0 && work == 0 && bubbles == 0 && overlaps == 0 && ended == 0 && swapped == 0
+        return live == 0 && work == 0 && bubbles == 0 && send_now == 0 && overlaps == 0 &&
+                       ended == 0 && swapped == 0
                    ? 0
                    : 1;
     }
@@ -2478,6 +3198,8 @@ int run_capture(int argc, char** argv) {
     }
     if (media_checks)
         return check_media(view, root, parser.value("out"));
+    if (picker_checks)
+        return check_picker(view, root, model, parser.value("out"));
     if (checking) {
         // The first screen, three evenly spaced, and the last, each timed
         // from the jump to the frame drawn.
@@ -2607,35 +3329,42 @@ int run_capture(int argc, char** argv) {
     };
     std::vector<Panel> panels{{QStringLiteral("Latest"), shot(view, list, -1)}};
     if (parser.isSet("rows")) {
-        // Only the rows asked for (from --list), each centred; "N+" opens
-        // the turn of the "Worked for" row N first.
+        // Only the rows asked for (from --list), each centred; "N+" shows
+        // the steps of the "Worked for" row N first (rows are listed as
+        // they lay out when read, older turns folded).
         root->setProperty("following", false);
         panels.clear();
         for (const auto& wanted : parser.value("rows").split(QLatin1Char(','))) {
             const bool open = wanted.endsWith(QLatin1Char('+'));
             const int row = QStringView(wanted).left(wanted.size() - (open ? 1 : 0)).toInt();
-            if (open)
+            const bool toggle =
+                open && !model.data(model.index(row), TranscriptModel::ExpandedRole).toBool();
+            if (toggle)
                 model.toggleWork(row);
             panels.push_back({QStringLiteral("Row %1%2").arg(row).arg(open ? " opened" : ""),
                               shot(view, list, open ? row + 1 : row)});
-            if (open)
+            if (toggle)
                 model.toggleWork(row);
         }
         edit = failure = -1;
     } else if (parser.isSet("live")) {
-        // The box's latest edit (else its latest step) opened under it.
-        const auto& steps = model.liveStepsModel();
-        int open = -1;
-        for (int row = steps.rowCount() - 1; row >= 0 && open < 0; --row)
-            if (steps.data(steps.index(row), TranscriptModel::TitleRole).toString() ==
-                QLatin1String("Edited"))
-                open = steps.data(steps.index(row), TranscriptModel::ItemRole).toInt();
-        if (open < 0 && steps.rowCount() > 0)
-            open = steps.data(steps.index(steps.rowCount() - 1), TranscriptModel::ItemRole).toInt();
+        // The running turn's latest edit (else its latest step) opened in place.
+        int open = -1, last = -1;
+        for (int row = model.rowCount() - 1; row >= 0 && open < 0; --row) {
+            const auto index = model.index(row);
+            if (!model.data(index, TranscriptModel::InWorkRole).toBool())
+                continue;
+            if (last < 0)
+                last = row;
+            if (model.data(index, TranscriptModel::TitleRole).toString() == QLatin1String("Edited"))
+                open = row;
+        }
+        if (open < 0)
+            open = last;
         if (open >= 0) {
-            root->setProperty("liveOpenItem", open);
+            model.toggleStep(open);
             panels.push_back({QStringLiteral("Live step opened"), shot(view, list, -1)});
-            root->setProperty("liveOpenItem", -1);
+            model.toggleStep(open);
         }
     }
     if (parser.isSet("open"))
@@ -2662,10 +3391,15 @@ int run_capture(int argc, char** argv) {
                    : work_rows.back();
     }
     if (work >= 0) {
+        // Shot folded and with its steps shown, whichever it starts as.
+        const bool shown = model.data(model.index(work), TranscriptModel::ExpandedRole).toBool();
+        if (shown)
+            model.toggleWork(work);
         panels.push_back({QStringLiteral("Latest turn, folded"), shot(view, list, work)});
         model.toggleWork(work);
         panels.push_back({QStringLiteral("Latest turn, opened"), shot(view, list, work + 2)});
-        model.toggleWork(work);
+        if (!shown)
+            model.toggleWork(work);
     }
     root->setProperty("following", true);
     if (parser.isSet("panel")) {

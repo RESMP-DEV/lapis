@@ -809,9 +809,11 @@ void visual_settings_persist() {
     require(config.load() &&
                 config.visual().value(QStringLiteral("theme")) == QStringLiteral("terminal") &&
                 config.visual().value(QStringLiteral("size")).toInt() == 0 &&
-                !config.visual().value(QStringLiteral("all")).toBool() &&
+                config.visual().value(QStringLiteral("all")).toBool() && config.visualAll() &&
+                Config::defaults().value(QStringLiteral("visual.all")).toBool() &&
                 config.visual().value(QStringLiteral("editor")) == QStringLiteral("auto"),
-            "visual defaults follow the terminal; files open in the first editor installed");
+            "visual defaults follow the terminal, every agent shows as a thread, and files "
+            "open in the first editor installed");
     require(config.setVisual(QStringLiteral("editor"), QStringLiteral("cursor")) &&
                 read_config(path)
                         .value(QStringLiteral("visual"))
@@ -846,8 +848,11 @@ void visual_settings_persist() {
     require(restored.load() &&
                 restored.visual().value(QStringLiteral("theme")) == QStringLiteral("terminal") &&
                 restored.visual().value(QStringLiteral("size")).toInt() == 0 &&
-                !restored.visual().value(QStringLiteral("all")).toBool(),
+                restored.visual().value(QStringLiteral("all")).toBool(),
             "hand-edited visual values fall back");
+    static_cast<void>(write_config(QDir(directory.path()), R"({"visual":{"all":false}})"));
+    require(restored.load() && !restored.visualAll(),
+            "a config that says all: false keeps the terminals");
 }
 
 // visual.keepMB and visual.keepThreads are hand-written: whole numbers from
@@ -893,6 +898,17 @@ void visual_keep_budget_parses() {
     static_cast<void>(write_config(dir, R"({"visual":{"theme":"terminal"}})"));
     require(config.load() && config.visualKeepMB() == 1024 && config.visualKeepThreads() == 32,
             "a reload without the keys restores the defaults");
+    // visual.remoteCacheMB, the remote mirrors' disk budget, parses the same
+    // way: 2048 MB unless a whole number up to 1048576 is written.
+    require(config.visualRemoteCacheMB() == 2048, "the remote cache defaults to 2048 MB");
+    const std::array remote_cases{
+        std::pair{R"({"remoteCacheMB": 64})", 64}, std::pair{R"({"remoteCacheMB": 0})", 0},
+        std::pair{R"({"remoteCacheMB": -3})", 2048}, std::pair{R"({"remoteCacheMB": "9"})", 2048}};
+    for (const auto& [visual, mb] : remote_cases) {
+        static_cast<void>(write_config(dir, QByteArray(R"({"visual":)") + visual + "}"));
+        require(config.load() && config.visualRemoteCacheMB() == mb,
+                "visual.remoteCacheMB parses as documented");
+    }
 }
 
 // Golden file for Settings: every setting it changes lands on its own
@@ -904,7 +920,13 @@ void settings_write_known_keys() {
         QDir(directory.path()),
         R"({"keybindings":{"quit":["Meta+Q"]},"custom":1,)"
         R"("newAgent":{"machines":{"box":{"folder":"~/w"}},"models":{"codex":["m1"]}},)"
-        R"("nextPrompt":{"model":"x","providers":[]}})");
+        R"("nextPrompt":{"model":"x","providers":[{"name":"opus","cli":"claude",)"
+        R"("model":"claude-opus-5-5","effort":"high","timeoutSeconds":75},)"
+        R"({"name":"openrouter","url":"https://openrouter.test/api/v1","model":"d",)"
+        R"("apiKeyEnv":"OPENROUTER_API_KEY","timeoutSeconds":30}],)"
+        R"("random":[{"cli":"codex","model":"gpt-6-astra","effort":"high",)"
+        R"("label":"GPT-6 Astra · high"}],"separate":["~/work/client"],)"
+        R"("off":["~/work/private"]}})");
     Config config;
     config.setSourcePathForTesting(path);
     config.setSystemDark(true);
@@ -946,7 +968,15 @@ void settings_write_known_keys() {
         "custom": 1,
         "newAgent": {"machines": {"box": {"folder": "~/w"}}, "models": {"codex": ["external"]},
                      "harness": "codex", "folder": "~/dev", "mode": "edits"},
-        "nextPrompt": {"model": "x", "providers": [], "auto": true},
+        "nextPrompt": {"model": "x",
+                       "providers": [{"name": "opus", "cli": "claude", "model": "claude-opus-5-5",
+                                      "effort": "high", "timeoutSeconds": 75},
+                                     {"name": "openrouter",
+                                      "url": "https://openrouter.test/api/v1", "model": "d",
+                                      "apiKeyEnv": "OPENROUTER_API_KEY", "timeoutSeconds": 30}],
+                       "random": [{"cli": "codex", "model": "gpt-6-astra", "effort": "high",
+                                   "label": "GPT-6 Astra · high"}],
+                       "separate": ["~/work/client"], "off": ["~/work/private"], "auto": true},
         "harnessUpdates": {"omp": false},
         "interactionLog": {"enabled": true},
         "tabAway": {"overdueHours": 6},
@@ -975,8 +1005,15 @@ void settings_write_known_keys() {
                     QStringLiteral("~/w") &&
                 config.harnessUpdatesOff().contains(QStringLiteral("omp")) &&
                 config.nextPrompt().automatic && config.nextPrompt().model == QStringLiteral("x") &&
+                config.nextPrompt().separate == QStringList{QStringLiteral("~/work/client")} &&
+                config.nextPrompt().off == QStringList{QStringLiteral("~/work/private")} &&
                 config.interactionLog().enabled && config.tabAway().overdueHours == 6,
             "the settings apply at once");
+    require(
+        config.nextPrompt().providers.size() == 2 && config.nextPrompt().random.size() == 1 &&
+            config.nextPrompt().random.at(0).toObject().value(QStringLiteral("label")).toString() ==
+                QStringLiteral("GPT-6 Astra · high"),
+        "a mixed chain and a pool load, and are written back as they were");
 
     // Turning updates back on removes the key rather than writing true;
     // bad values are refused.

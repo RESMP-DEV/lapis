@@ -26,7 +26,11 @@ hand. Besides key bindings and appearance it holds these:
 folder, the approval mode (`edits`, `auto` or `full`), models to offer, and, per
 machine in `machines`, a folder that differs. See [agents](agents.md). A CLI's
 list in `models` is shown as written, in that order, and its first model is
-preselected and passed to the CLI as its model.
+preselected and passed to the CLI as its model. The same list replaces the
+CLI's in the visual view's model menu; a name the CLI also lists keeps the
+CLI's name for it and its effort levels (Antigravity's `gemini-4-hydrogen-high`
+and `gemini-4-hydrogen-low` still show as one Gemini 4 Hydrogen with those two
+levels), and any other name shows as written with no levels of its own.
 
 `harnessArguments` adds your own flags to every new agent of a CLI, alongside
 lapis's selected model, approval mode and resume options. Configured approval
@@ -69,14 +73,20 @@ Settings writes the [visual view](workspace.md#visual-view)'s choices under
 `black`, `claude-light`, `codex-light`), `font` (`system`, `serif`, `avenir`,
 `helvetica`), `codeFont` (`system`, `terminal`, `menlo`), `size` in pixels
 (10 to 40; 0 follows the terminal font), `all`, which shows every Claude
-Code agent as a thread, and `editor`, what Command-click on a file path opens
+Code, Codex and Antigravity agent on this Mac as a thread from the moment it
+opens (on unless the file says `false`; with `false`, agents without a choice
+of their own show their terminals, and each one's **Thread** switch over its
+terminal still turns its thread on), and `editor`, what Command-click on a file path opens
 it in (`vscode`, `cursor`, `zed`, `textedit`, `system`, or `auto` for the first
-of those installed). An unknown name falls back to the first choice.
-`"factory": true` opens the [factory view](workspace.md#factory-view); it is
-written only while the view is on.
+of those installed). An unknown name falls back to the first choice. An
+agent's own **Thread** switch is not in this file: it is saved with the agent
+in lapis's workspace registry (`"view": "thread"` or `"terminal"`) and wins
+over `all` for that agent.
+An old `"factory"` key, from the retired Factory view, is ignored and left as
+it is.
 
 ```json
-"visual": {"theme": "terminal", "font": "system", "codeFont": "system", "size": 0, "all": false, "editor": "auto"}
+"visual": {"theme": "terminal", "font": "system", "codeFont": "system", "size": 0, "all": true, "editor": "auto"}
 ```
 
 Light mode lives there too. `appearance` is `dark`, `light` or `system`
@@ -87,7 +97,8 @@ thread theme is light when its name ends in `-light`; of the window themes,
 `daylight` is light. Choosing a theme of the other kind switches the mode to
 that kind. `theme` and the top-level `theme` record what shows now. A file
 without `appearance` shows what it did before, as dark or light by its thread
-theme.
+theme. While a thread covers the stage, the sidebar and the frames around the
+stage follow the thread's theme rather than the window's.
 
 ```json
 "visual": {"appearance": "system", "darkTheme": "terminal", "lightTheme": "claude-light", "darkWindowTheme": "oled", "lightWindowTheme": "daylight"}
@@ -101,6 +112,16 @@ Twenty conversations of 9 to 358 MB, all kept, measured 0.5 to 0.8 GB.
 
 ```json
 "visual": {"keepMB": 1024, "keepThreads": 32}
+```
+
+A third, `remoteCacheMB`, is the disk the copies of remote Claude Code agents'
+conversations may take under `runtime/remote` (default 2048; 0 keeps only the
+thread being followed). The least recently shown conversation goes first;
+the one followed now is never removed. See
+[agents on other machines](workspace.md#agents-on-other-machines).
+
+```json
+"visual": {"remoteCacheMB": 2048}
 ```
 
 ## Alerts
@@ -261,6 +282,20 @@ longer read or written.
   limit resets); a file that still has them loads, and lapis leaves them as
   written. Each CLI uses the sign-in its machine already has.
 - `nextPrompt` turns on guessed next prompts; see [suggestions](suggestions.md).
+  `nextPrompt.model` and `nextPrompt.effort` (`low` to `max`) choose the
+  single Claude Code call; `nextPrompt.providers` (ordered) and
+  `nextPrompt.random` (a pool drawn from first) replace it with coding-plan
+  CLIs (`claude`, `codex`, `agy`) and OpenAI-compatible endpoints, each with
+  its own `timeoutSeconds` and the `label` shown on its guesses; see
+  [several models](suggestions.md#several-models). `nextPrompt.sessionHook`
+  (a list of 1 to 8 arguments, none by default) is a command your account
+  setup needs before a headless call, for example to register the session
+  with a routing proxy: it runs before every Claude Code call with Claude
+  Code's `SessionStart` input on stdin, and a Claude Code entry's own
+  `sessionHook` replaces it. `nextPrompt.separate` and `nextPrompt.off` (lists of folders, absolute or
+  `~`, empty by default) keep agents in those folders out of other agents'
+  guesses, and give `off` folders no guesses at all; see
+  [keeping folders apart](suggestions.md#keeping-folders-apart).
 - Key bindings are listed in [keys](keys.md); Settings lists them under Keys.
 
 ## Settings

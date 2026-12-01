@@ -469,7 +469,10 @@ bool text_after_cursor(const session::TerminalSnapshot& snapshot) {
 }
 
 SuggestionLayout lay_out_suggestion(const session::TerminalSnapshot& snapshot,
-                                    const QFontMetricsF& metrics, const QString& suggestion) {
+                                    // Positional contract; callers and tests pin the order.
+                                    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+                                    const QFontMetricsF& metrics, const QString& suggestion,
+                                    const QString& author) {
     SuggestionLayout layout;
     const qreal cell_width = metrics.horizontalAdvance(QLatin1Char('M'));
     const int first = snapshot.cursor.column + 1;
@@ -481,6 +484,10 @@ SuggestionLayout lay_out_suggestion(const session::TerminalSnapshot& snapshot,
     const QString text = suggestion.trimmed();
     const QString line = text.section(QLatin1Char('\n'), 0, 0);
     layout.keys = QStringLiteral("  ⇥");
+    // Who wrote the guess is the first thing left out of a narrow row.
+    if (const auto signed_keys = layout.keys + QStringLiteral("  ") + author;
+        !author.isEmpty() && room >= metrics.horizontalAdvance(signed_keys) + 16 * cell_width)
+        layout.keys = signed_keys;
     const qreal keys_width = metrics.horizontalAdvance(layout.keys);
     layout.whole =
         line.size() == text.size() && metrics.horizontalAdvance(line) <= room - keys_width;
@@ -500,9 +507,10 @@ namespace {
 // only under what is drawn.
 void add_suggestion(QSGNode& overlays, QQuickWindow& window,
                     const session::TerminalSnapshot& snapshot, const QFont& font,
-                    const QString& suggestion, bool confident, qreal cell_width, qreal row_height) {
+                    const QString& suggestion, const QString& author, bool confident,
+                    qreal cell_width, qreal row_height) {
     const QFontMetricsF metrics(font);
-    const auto layout = lay_out_suggestion(snapshot, metrics, suggestion);
+    const auto layout = lay_out_suggestion(snapshot, metrics, suggestion, author);
     if (layout.shown.isEmpty())
         return;
     const QPointF origin(layout.column * cell_width, snapshot.cursor.row * row_height);
@@ -777,6 +785,7 @@ struct TerminalSurface::RenderState {
     std::vector<TerminalMatch> link;
     QString suggestion;
     bool suggestion_confident{};
+    QString suggestion_author;
     QString agent_id;
     QString offer_key;
 };
@@ -800,10 +809,11 @@ void TerminalSurface::publishFrame(bool snapshot_changed) {
     if (document_ && !document_->attentionPending()) {
         frame->suggestion = suggestion_;
         frame->suggestion_confident = suggestion_confident_;
+        frame->suggestion_author = suggestion_author_;
         frame->agent_id = document_->agentId();
         frame->offer_key = suggestion_key_;
     }
-    frame->viewport = size();
+    frame->viewport = layoutViewport();
     frame->font_family = use_system_font_ ? QString() : resolved_font_family_;
     frame->font_pixel_size = font_pixel_size_;
     frame->minimum_scale = minimum_scale_;
@@ -1125,7 +1135,8 @@ QSGNode* TerminalSurface::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData
     }
     if (!frame->suggestion.isEmpty() && frame->preedit.isEmpty())
         add_suggestion(*root->overlays, *window(), snapshot, font, frame->suggestion,
-                       frame->suggestion_confident, cell_width, row_height);
+                       frame->suggestion_author, frame->suggestion_confident, cell_width,
+                       row_height);
     add_cursor(*root->overlays, *window(), snapshot, font, cell_width, row_height);
     if (frame->selection)
         add_selection(*root->overlays, snapshot, frame->selection->first, frame->selection->second,
@@ -1170,6 +1181,24 @@ void TerminalSurface::setHoldResize(bool hold) {
         requestResize();
 }
 
+void TerminalSurface::setHoldScreen(bool hold) {
+    if (held_viewport_.has_value() == hold)
+        return;
+    if (hold)
+        held_viewport_ = size();
+    else
+        held_viewport_.reset();
+    emit holdScreenChanged();
+    if (!hold) {
+        publishFrame(false);
+        updateInputContext(Qt::ImCursorRectangle);
+    }
+}
+
+QSizeF TerminalSurface::layoutViewport() const {
+    return held_viewport_ && !held_viewport_->isEmpty() ? *held_viewport_ : size();
+}
+
 void TerminalSurface::setScrollToBottomOnTyping(bool on) {
     if (scroll_to_bottom_on_typing_ == on)
         return;
@@ -1195,6 +1224,17 @@ void TerminalSurface::setInteractive(bool enabled) {
         setActiveFocusOnTab(enabled);
     requestResize();
     emit interactiveChanged();
+}
+
+void TerminalSurface::setDrivesSize(bool enabled) {
+    if (drives_size_ == enabled)
+        return;
+    drives_size_ = enabled;
+    if (enabled) {
+        requestResize();
+        claimSize();
+    }
+    emit drivesSizeChanged();
 }
 
 void TerminalSurface::setFrameInterval(int milliseconds) {
@@ -1289,7 +1329,8 @@ void TerminalSurface::requestResize() {
         grid_size_ = grid;
         emit gridSizeChanged();
     }
-    if (!interactive_ || hold_resize_ || !document_ || !document_->live() || grid.isEmpty())
+    if ((!interactive_ && !drives_size_) || hold_resize_ || !document_ || !document_->live() ||
+        grid.isEmpty())
         return;
     document_->resizeTerminal(
         {static_cast<std::uint16_t>(grid.width()), static_cast<std::uint16_t>(grid.height())});
@@ -1298,7 +1339,7 @@ void TerminalSurface::requestResize() {
 // phone) takes the terminal size back: activating the window, showing the
 // agent on the stage, or moving the pointer over it.
 void TerminalSurface::claimSize() {
-    if (interactive_ && document_ && document_->live())
+    if ((interactive_ || drives_size_) && document_ && document_->live())
         document_->claimTerminalSize();
 }
 void TerminalSurface::hoverMoveEvent(QHoverEvent* event) {
@@ -1562,8 +1603,8 @@ std::optional<TerminalSurface::CellGrid> TerminalSurface::cellGrid() const {
     const QFontMetricsF metrics(cellFont());
     const qreal cell_width = metrics.horizontalAdvance(QLatin1Char('M'));
     const qreal row_height = metrics.height() + 3;
-    const auto layout = surface_layout(snapshot, QSizeF(width(), height()), minimum_scale_,
-                                       QSizeF(cell_width, row_height));
+    const auto layout =
+        surface_layout(snapshot, layoutViewport(), minimum_scale_, QSizeF(cell_width, row_height));
     // A screen slid down part of a row starts that much above its first row.
     const qreal first_row = layout.first_row - historySlide() / (row_height * layout.scale);
     return CellGrid{cell_width * layout.scale,
@@ -1677,7 +1718,7 @@ struct RowText {
     QString text;
     QList<int> columns;
 };
-RowText row_text(const session::TerminalSnapshot& snapshot, int row) {
+RowText row_text(const session::TerminalSnapshot& snapshot, int row, bool typed = false) {
     RowText result;
     const int columns = snapshot.size.columns;
     for (int column = 0; column < columns; ++column) {
@@ -1687,8 +1728,9 @@ RowText row_text(const session::TerminalSnapshot& snapshot, int row) {
         if (kind == session::CellKind::wide_tail || kind == session::CellKind::wrap_spacer)
             continue;
         const auto text = snapshot.text(index);
+        const auto& style = snapshot.cells[index].style;
         const auto value =
-            text.empty() || snapshot.cells[index].style.invisible
+            text.empty() || style.invisible || (typed && style.faint)
                 ? QStringLiteral(" ")
                 : QString::fromUcs4(text.data(), static_cast<qsizetype>(text.size()));
         for (qsizetype unit = 0; unit < value.size(); ++unit)
@@ -1701,7 +1743,22 @@ RowText row_text(const session::TerminalSnapshot& snapshot, int row) {
 bool printable_url_character(char32_t value) {
     return QChar::isPrint(value) && QChar::category(value) != QChar::Other_Format;
 }
+
+// A composer message holding an @ mention (an attached file, or one typed).
+bool has_mention(const QString& text) {
+    static const QRegularExpression mention(QStringLiteral(R"((?:^|\s)@\S)"));
+    return mention.match(text).hasMatch();
+}
 } // namespace
+
+QString TerminalSurface::composerWireText(const QString& text) {
+    // Claude Code 2.1.323 opens its file completion for a mention at the
+    // cursor, and that menu takes the next Return; a space after the
+    // mention leaves it closed.
+    static const QRegularExpression last_mention(QStringLiteral(R"((?:^|\s)@\S+$)"));
+    return last_mention.match(text).hasMatch() ? text + QLatin1Char(' ') : text;
+}
+bool TerminalSurface::composerReturnsLater(const QString& text) { return has_mention(text); }
 
 void TerminalSurface::setSuggestion(const QString& suggestion) {
     if (suggestion_ == suggestion)
@@ -1732,6 +1789,14 @@ void TerminalSurface::setSuggestionKey(const QString& key) {
         filled_.reset(); // The same words can still be a different offer.
     suggestion_key_ = key;
     emit suggestionKeyChanged();
+    publishFrame(false);
+}
+
+void TerminalSurface::setSuggestionAuthor(const QString& author) {
+    if (suggestion_author_ == author)
+        return;
+    suggestion_author_ = author;
+    emit suggestionAuthorChanged();
     publishFrame(false);
 }
 
@@ -1834,7 +1899,8 @@ SuggestionLayout TerminalSurface::presentedSuggestion() const {
         frame->suggestion != suggestion_)
         return {};
     const QFontMetricsF metrics(terminal_font(frame->font_family, frame->font_pixel_size));
-    return lay_out_suggestion(*frame->snapshot, metrics, frame->suggestion);
+    return lay_out_suggestion(*frame->snapshot, metrics, frame->suggestion,
+                              frame->suggestion_author);
 }
 
 // With the Tab flow on (an agent lapis guesses for), Tab (or Option-Tab) types
@@ -1984,13 +2050,19 @@ bool TerminalSurface::pasteText(const QString& text) {
         noteTyped(); // A dropped file or other paste is no longer just the guess.
     return request != 0;
 }
-bool TerminalSurface::submitText(const QString& text) {
+bool TerminalSurface::submitText(const QString& text) { return composerPaste(text, true); }
+bool TerminalSurface::typeText(const QString& text) { return composerPaste(text, false); }
+bool TerminalSurface::composerPaste(const QString& text, bool submit) {
     // Reachable, not inputReady: a history page showing under the visual view
     // is left for live below rather than refusing the message.
     if (!document_ || text.trimmed().isEmpty() || !document_->live() || !document_->reachable() ||
         document_->attentionPending() || pasting_ || window() == nullptr || !window()->isActive())
         return false;
-    const QByteArray bytes = text.toUtf8();
+    const QByteArray bytes = composerWireText(text).toUtf8();
+    // Claude Code 2.1.323 drops a Return that arrives within a few tens of
+    // milliseconds of a paste naming a file, so a message with a mention
+    // goes as the paste, then its own Return once the paste has settled.
+    const bool return_later = submit && composerReturnsLater(text);
     if (bytes.size() > session::wire::max_paste_bytes) {
         emit pasteRefused(
             tr("This message is %1; lapis sends up to %2 at a time.")
@@ -2003,33 +2075,67 @@ bool TerminalSurface::submitText(const QString& text) {
     }
     clearSelection();
     returnProgramToBottom();
-    const auto request = document_->requestPaste(bytes, true);
+    const auto request = document_->requestPaste(bytes, submit && !return_later);
     interaction::paste(this, text, request != 0, "composer");
     if (request == 0) {
         emit pasteRefused(document_->activity());
         return false;
     }
+    if (return_later)
+        returnAfterPaste(request);
     typed_since_arrival_ = false;
     filled_.reset();
     return true;
 }
 
-bool TerminalSurface::pressReturn() {
-    if (!document_ || !document_->live() || !document_->reachable() ||
-        document_->attentionPending() || document_->historyActive() || pasting_ ||
-        window() == nullptr || !window()->isActive())
-        return false;
-    return document_->sendKey(session::TerminalKey::enter, {});
+void TerminalSurface::returnAfterPaste(quint64 request) {
+    // The Return belongs to the agent the paste went to, whichever shows by
+    // then, and follows only a paste the service queued. It is skipped when a
+    // request has come up meanwhile, so it never answers a dialog; the
+    // composer's check then finds the text still in the box.
+    const QPointer<Agent> owner = document_;
+    const auto connection = std::make_shared<QMetaObject::Connection>();
+    *connection = connect(
+        owner.data(), &Agent::pasteResult, owner.data(),
+        [owner, request, connection](quint64 id, bool queued, bool, const QString&) {
+            if (id != request)
+                return;
+            QObject::disconnect(*connection);
+            if (!queued || !owner)
+                return;
+            QTimer::singleShot(composer_return_ms, owner.data(), [owner] {
+                if (owner && owner->live() && owner->reachable() && !owner->attentionPending())
+                    static_cast<void>(owner->sendKey(session::TerminalKey::enter, {}));
+            });
+        });
 }
 
-QStringList TerminalSurface::screenLines() const {
+bool TerminalSurface::composerKeysAccepted() const {
+    return document_ && document_->live() && document_->reachable() &&
+           !document_->attentionPending() && !document_->historyActive() && !pasting_ &&
+           window() != nullptr && window()->isActive();
+}
+
+bool TerminalSurface::pressReturn() {
+    return composerKeysAccepted() && document_->sendKey(session::TerminalKey::enter, {});
+}
+
+bool TerminalSurface::sendKeys(const QString& bytes) {
+    const auto raw = bytes.toUtf8();
+    if (raw.isEmpty() || raw.size() > max_chord_bytes || raw.contains('\x03') ||
+        raw.contains('\x04') || !composerKeysAccepted())
+        return false;
+    return document_->sendText(raw);
+}
+
+QStringList TerminalSurface::screenLines(bool typed) const {
     QStringList rows;
     if (!document_)
         return rows;
     const auto& snapshot = document_->snapshot();
     rows.reserve(snapshot.size.rows);
     for (int row = 0; row < snapshot.size.rows; ++row)
-        rows.append(row_text(snapshot, row).text);
+        rows.append(row_text(snapshot, row, typed).text);
     return rows;
 }
 

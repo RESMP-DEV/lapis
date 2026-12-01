@@ -154,10 +154,14 @@ Dialog {
         return null
     }
 
+    // A theme change lands in one frame: controls ease only their own state
+    // changes (hover, press, selection), never the switch to a new palette.
+    property bool applyingTheme: false
     function applyTheme(name) {
         const theme = themeByName(name)
         if (!theme)
             return
+        applyingTheme = true
         paletteWindow = theme.surface
         paletteSurface = theme.card
         paletteBorder = theme.border
@@ -167,6 +171,7 @@ Dialog {
         paletteSelected = theme.focused
         paletteHover = theme.hoveredCard
         paletteFault = theme.fault
+        applyingTheme = false
     }
 
     Component.onCompleted: applyTheme(currentTheme)
@@ -200,11 +205,11 @@ Dialog {
         border.color: marked || focused ? settings.paletteAccent :
                       hovered ? settings.paletteMuted : settings.paletteBorder
         Behavior on color {
-            enabled: settings.motionEnabled
+            enabled: settings.motionEnabled && !settings.applyingTheme
             ColorAnimation { duration: settings.motionDuration; easing.type: Easing.OutCubic }
         }
         Behavior on border.color {
-            enabled: settings.motionEnabled
+            enabled: settings.motionEnabled && !settings.applyingTheme
             ColorAnimation { duration: settings.motionDuration; easing.type: Easing.OutCubic }
         }
     }
@@ -913,7 +918,7 @@ Dialog {
                     SettingRow {
                         section: "reading"
                         label: qsTr("Show every agent as a thread")
-                        help: qsTr("Each Claude Code, Codex and Antigravity agent on this Mac opens in the reading view.")
+                        help: qsTr("Each Claude Code, Codex and Antigravity agent on this Mac opens in the reading view, from the moment it starts. On by default; an agent's own Thread switch wins for that agent.")
                         keywords: "visual all agents"
                         modified: (settings.visual.all === true) !== settings.defaults["visual.all"]
                         onReset: settings.visualChosen("all", settings.defaults["visual.all"])

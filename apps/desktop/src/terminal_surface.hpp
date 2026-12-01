@@ -66,7 +66,8 @@ terminal_link_at(const session::TerminalSnapshot& snapshot, int column, int row)
 // (elided to the room left before the row's last two cells), whether that is
 // the whole suggestion (else it ends in an ellipsis), the keys hint, the first column
 // and the width drawn. Empty `shown` when there is no room or text follows the
-// cursor, which the suggestion would cover.
+// cursor, which the suggestion would cover. `author`, when given, follows the
+// keys hint only where the row still leaves sixteen cells for the guess.
 struct SuggestionLayout {
     QString shown;
     QString keys;
@@ -76,13 +77,18 @@ struct SuggestionLayout {
 };
 [[nodiscard]] SuggestionLayout lay_out_suggestion(const session::TerminalSnapshot& snapshot,
                                                   const QFontMetricsF& metrics,
-                                                  const QString& suggestion);
+                                                  const QString& suggestion,
+                                                  const QString& author = {});
 
 class TerminalSurface : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(
         lapis::desktop::Agent* document READ document WRITE setDocument NOTIFY documentChanged)
     Q_PROPERTY(bool interactive READ interactive WRITE setInteractive NOTIFY interactiveChanged)
+    // Keeps the live terminal sized to this surface even while interactive is
+    // false (e.g. when Visual View covers the stage), so revealing the terminal
+    // never triggers a delayed resize/redraw. Previews leave this false.
+    Q_PROPERTY(bool drivesSize READ drivesSize WRITE setDrivesSize NOTIFY drivesSizeChanged)
     // Minimum milliseconds between redraws caused by output; 0 redraws every
     // snapshot. Previews use it so a noisy agent cannot flood the renderer.
     Q_PROPERTY(
@@ -93,8 +99,13 @@ class TerminalSurface : public QQuickItem {
     Q_PROPERTY(
         qreal minimumScale READ minimumScale WRITE setMinimumScale NOTIFY minimumScaleChanged)
     // While true the agent keeps its size: a divider or window being dragged
-    // resizes the terminal once, when the drag ends, not every step.
+    // (or the sidebar sliding) resizes the terminal once, when it ends, not
+    // every step.
     Q_PROPERTY(bool holdResize READ holdResize WRITE setHoldResize NOTIFY holdResizeChanged)
+    // While true the screen keeps the layout and scale it had when the hold
+    // began, so glyphs never zoom as the item eases to a new size; the item's
+    // edge clips the screen or shows a margin until the hold ends.
+    Q_PROPERTY(bool holdScreen READ holdScreen WRITE setHoldScreen NOTIFY holdScreenChanged)
     // Typing over a scrolled-back full-screen program returns it to its
     // bottom before the key is delivered.
     Q_PROPERTY(bool scrollToBottomOnTyping READ scrollToBottomOnTyping WRITE
@@ -126,6 +137,10 @@ class TerminalSurface : public QQuickItem {
     // two offers have the same words.
     Q_PROPERTY(
         QString suggestionKey READ suggestionKey WRITE setSuggestionKey NOTIFY suggestionKeyChanged)
+    // Who wrote the suggestion ("Fable 5.2 · high"), muted after the Tab key
+    // when the row has room; empty when not known.
+    Q_PROPERTY(QString suggestionAuthor READ suggestionAuthor WRITE setSuggestionAuthor NOTIFY
+                   suggestionAuthorChanged)
     Q_PROPERTY(bool tabFlow READ tabFlow WRITE setTabFlow NOTIFY tabFlowChanged)
     // Called by Tab with nothing offered and nothing typed: moves to the next
     // agent that needs you and returns true, or returns false and Tab goes to
@@ -139,14 +154,38 @@ class TerminalSurface : public QQuickItem {
     // Sends text and Return to the agent from a composer that holds the
     // keyboard instead of this surface (the visual view's bar). Refused while
     // the agent waits on a request, so typed text never answers a dialog.
+    // Text holding an @ mention goes as the paste and then, composer_return_ms
+    // after the service queued it, its own Return (composerReturnsLater);
+    // other text goes with its Return in one write.
     Q_INVOKABLE bool submitText(const QString& text);
+    // What submitText and typeText paste for `text`: a space after a mention
+    // that ends it, so the CLI's file completion does not open and take the
+    // Return (Claude Code 2.1.323).
+    [[nodiscard]] static QString composerWireText(const QString& text);
+    // Whether submitText sends `text`'s Return separately, after the paste.
+    [[nodiscard]] static bool composerReturnsLater(const QString& text);
+    // Claude Code 2.1.323 took a Return 120 ms after such a paste and lost
+    // one 30 ms after it (under tmux); this leaves room for a loaded machine.
+    static constexpr int composer_return_ms = 350;
+    // The same paste with no Return after it: the composer puts text in the
+    // agent's input box for a key that sends it differently (agy's Alt-M).
+    Q_INVOKABLE bool typeText(const QString& text);
     // One Return for the agent, as the key sends it in the program's
     // keyboard mode: the composer's second try when the agent's input box
     // still holds what submitText sent. Refused as submitText refuses.
     Q_INVOKABLE bool pressReturn();
+    // A short control chord for the agent as raw bytes (Claude Code's
+    // Control-X Control-S, agy's Alt-M as Escape m, Control-U), refused as
+    // pressReturn refuses. Never Control-C or Control-D, which quit a CLI
+    // sitting at an empty prompt: text holding either is refused, as is
+    // anything longer than max_chord_bytes.
+    Q_INVOKABLE bool sendKeys(const QString& bytes);
+    static constexpr qsizetype max_chord_bytes = 16;
     // The screen's rows as text, top to bottom: what the visual view streams
-    // while a turn runs.
-    Q_INVOKABLE [[nodiscard]] QStringList screenLines() const;
+    // while a turn runs. `typed` leaves faint (dimmed) text out as spaces:
+    // a CLI's placeholder or ghost suggestion in its input box is not text
+    // the box holds.
+    Q_INVOKABLE [[nodiscard]] QStringList screenLines(bool typed = false) const;
     // Escape for the agent: how Claude Code and Codex stop a turn.
     Q_INVOKABLE bool interrupt();
     // A valid file URL as QUrl's local or UNC path; empty for other schemes,
@@ -157,10 +196,14 @@ class TerminalSurface : public QQuickItem {
     void setDocument(Agent* document);
     [[nodiscard]] bool interactive() const { return interactive_; }
     void setInteractive(bool enabled);
+    [[nodiscard]] bool drivesSize() const { return drives_size_; }
+    void setDrivesSize(bool enabled);
     [[nodiscard]] int frameInterval() const { return frame_interval_; }
     [[nodiscard]] qreal minimumScale() const { return minimum_scale_; }
     [[nodiscard]] bool holdResize() const { return hold_resize_; }
     void setHoldResize(bool hold);
+    [[nodiscard]] bool holdScreen() const { return held_viewport_.has_value(); }
+    void setHoldScreen(bool hold);
     [[nodiscard]] bool scrollToBottomOnTyping() const { return scroll_to_bottom_on_typing_; }
     void setScrollToBottomOnTyping(bool on);
     void setMinimumScale(qreal scale);
@@ -173,6 +216,8 @@ class TerminalSurface : public QQuickItem {
     void setSuggestionConfident(bool confident);
     [[nodiscard]] const QString& suggestionKey() const { return suggestion_key_; }
     void setSuggestionKey(const QString& key);
+    [[nodiscard]] const QString& suggestionAuthor() const { return suggestion_author_; }
+    void setSuggestionAuthor(const QString& author);
     [[nodiscard]] bool tabFlow() const { return tab_flow_; }
     void setTabFlow(bool enabled);
     [[nodiscard]] QJSValue tabAway() const { return tab_away_; }
@@ -196,9 +241,11 @@ class TerminalSurface : public QQuickItem {
   signals:
     void documentChanged();
     void interactiveChanged();
+    void drivesSizeChanged();
     void frameIntervalChanged();
     void minimumScaleChanged();
     void holdResizeChanged();
+    void holdScreenChanged();
     void scrollToBottomOnTypingChanged();
     void inputOwnershipChanged();
     void fontChanged();
@@ -213,6 +260,7 @@ class TerminalSurface : public QQuickItem {
     // Separate from suggestionChanged: QML binds the key to the suggestion, so
     // a shared signal would re-run that binding from its own write.
     void suggestionKeyChanged();
+    void suggestionAuthorChanged();
     void tabFlowChanged();
     // The suggestion is on screen in the active window, once per suggestion.
     void suggestionSeen(const QString& agentId, const QString& offerKey);
@@ -264,6 +312,8 @@ class TerminalSurface : public QQuickItem {
         qreal scale{};
     };
     [[nodiscard]] std::optional<CellGrid> cellGrid() const;
+    // The size the screen is laid out in: the item's, or the held one.
+    [[nodiscard]] QSizeF layoutViewport() const;
     // Item pixels the history page is drawn below its rows: the part of a row
     // a trackpad scrolled back past it. 0 when live or at the oldest row.
     [[nodiscard]] qreal historySlide() const;
@@ -317,7 +367,10 @@ class TerminalSurface : public QQuickItem {
     int font_pixel_size_{kTerminalFontSizeDefault};
     QSize grid_size_;
     bool interactive_{};
+    bool drives_size_{};
     bool hold_resize_{};
+    // The item size when holdScreen began; the screen is laid out in it.
+    std::optional<QSizeF> held_viewport_;
     bool scroll_to_bottom_on_typing_{true};
     int frame_interval_{};
     qreal minimum_scale_{};
@@ -331,6 +384,7 @@ class TerminalSurface : public QQuickItem {
     bool suggestion_confident_{};
     QString suggestion_;
     QString suggestion_key_;
+    QString suggestion_author_;
     QString seen_;
     QJSValue tab_away_;
     [[nodiscard]] SuggestionLayout presentedSuggestion() const;
@@ -356,6 +410,12 @@ class TerminalSurface : public QQuickItem {
     [[nodiscard]] bool holdFilledOverRequest(bool plain_tab);
     bool takeSuggestion(const QKeyEvent& event);
     quint64 pasteTextRequest(const QString& text, std::optional<bool> submit);
+    // submitText and typeText: the composer's paste, with or without Return.
+    bool composerPaste(const QString& text, bool submit);
+    // The Return for paste `request`, sent once the service queued it.
+    void returnAfterPaste(quint64 request);
+    // Whether a key the composer sends would reach the agent now.
+    [[nodiscard]] bool composerKeysAccepted() const;
     void reportSeen();
     void noteTyped();
     quint64 ime_epoch_{};
