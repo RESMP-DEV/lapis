@@ -20,7 +20,12 @@ Responsiveness is the first product priority, followed by ergonomics and then
 visual polish. Input-to-presentation and warm-switch tails are measured claims
 only when a reviewed receipt names the workload, source, artifact, display, and
 percentiles. Terminal glyphs are never animated. Motion is short,
-interruptible, and respects the user's reduced-motion setting.
+interruptible, and respects the user's reduced-motion setting. Colour feedback
+in the chrome (hover, press, selection, status) shares one 150 ms ease; a change
+of palette (a theme, light or dark, a thread replacing a terminal) is applied
+in a single frame with easing off, because the thread itself cannot ease its
+glyph colours and a half-way chrome colour would lag or contrast-invert beside
+it. Beside a thread, the chrome takes the thread theme's roles.
 
 The current reference machine is an M4 Max with 128 GB unified memory and a
 120 Hz display. That is a measurement context, not a minimum requirement or a
@@ -505,6 +510,20 @@ a finished turn or new request marks it once unless the person is looking
 (stage agent, window active, input within two minutes); looking by any path
 clears it for good; transient statuses and reconnects never re-mark a seen turn.
 
+The one drawn exception is the sidebar's solid dot (`Agent::dotVisible`, Nov
+20, 2026): unseen marks from quiet output (`Need::quiet`, 65% of them in
+`attention.jsonl`, firing mid-turn while agy and Codex run tools) re-flagged
+agents falsely, so the dot lights only for a confirmed end: an observer's
+finished turn (`Need::finished`), a finished-while-away turn an observer
+reported, or agy's transcript. For agy, `Workspace` stats `transcript.jsonl`
+(else `transcript_full.jsonl`, or a remote agent's existing mirror) every two
+seconds and reads only the last 64 KB when it grew: a last complete line that is
+a `PLANNER_RESPONSE` with status `DONE`, text and no tool calls at a new
+`step_index` is a finished turn; a new `USER_INPUT` clears the dot. History
+present on first sight marks nothing. The dot clears with the unseen mark or
+when the status turns to working, and `saveMarks` keeps it (`"dot"`), so a
+restart restores confirmed dots only.
+
 ### Terminal rendering and pacing
 
 The service screen is authoritative; desktop snapshots are replaceable caches.
@@ -580,27 +599,57 @@ whole history by p95 0.79 s. Idle CPU with 19 kept: 0.25% of a core. The
 footprint with all 20 kept was 489 to 774 MB across runs (320 to 435 MB
 before with six). Native GPU presentation and a real window are not measured.
 
-### Factory view
+### Remote threads
 
-The factory view is a window mode over the same workspace, not a second
-workspace: the stage shows the orchestrator agent's thread, and every other
-agent sits in one of four stages on a board beside it. `Workspace` owns the
-model (`workspace_factory.cpp`); the stage rules are a pure function
-(`factory_state.hpp`). A separate judge model may write
-`factory_state.json` beside the registry; lapis only reads it (bounded, a
-symlink refused) and watches the folder so an atomic replace reloads.
-Live state wins over a verdict: a pending request or a waiting agent always
-means Needs You and a working or connecting one In Progress; an `in_progress`
-verdict on a turn no longer running is stale; a settled verdict holds only until the agent's settled status changes after
-`judgedAtMs` (the first status after connecting is not a change, so a restart
-does not discard verdicts). Unjudged agents get a deterministic stage, and
-only an explicit `keepNeeded: false` marks one safe to close. Nothing is
-closed automatically. The orchestrator is a registry pin (`homeAgent`), else
-a sticky automatic choice of the most recently active local agy agent, so it
-never follows the stage. Inspecting a worker selects it on the one stage;
-keyboard ownership follows the existing focus rules, and agent links in the
-thread are resolved by `resolveAgentLink` without touching the transcript
-model.
+Decision (2026-11-13): a Claude Code agent on another machine shows its thread
+by mirroring its conversation file to this Mac and parsing the mirror locally
+with the same `TranscriptModel`. `RemoteThreads` (owned by `Workspace`, GUI
+thread) runs one helper per shown conversation: `remote_thread.py`, sent on
+ssh's standard input to that machine's `python3` (`ssh -o BatchMode=yes -o
+ConnectTimeout=10 -o ControlPath=none -o ServerAliveInterval=15 -o
+ServerAliveCountMax=4 -T -- <host> python3 - follow ...`, the precedent Tab's
+remote helper set), which streams length-prefixed frames (hello, tail, data,
+reset, missing, error) into `<runtime>/remote/<host>/<id>.jsonl`. It resumes
+at the mirror's size after checking the file's inode, first 4 KiB and size;
+a file over 4 MB sends its end first into `<id>.tail.jsonl`, shown until the
+mirror has caught up past it. The conversation is the one the agent's hooks
+last reported through its terminal, a `relayed` resume record the session
+service now keeps, which also makes restarts resume it by rewriting the
+remote command's `s=<id>`. Decision (2026-11-18): an Antigravity (agy) agent
+on another machine is mirrored the same way, into
+`<runtime>/remote/<host>/<id>/transcript_full.jsonl` (agy's file name, so
+`format_of` reads it as agy's). agy never names its conversation, so its
+helper runs with `--discover` and finds it there: the presence lock an agy
+process working in the agent's folder holds open (Linux `/proc`), else that
+process's one open conversation database, else agy's
+`cache/last_conversations.json` entry for the folder. An open database or that
+record never takes a conversation another agy process holds locked, never
+moves a followed one, and several agy agents in one folder decide nothing; a
+lock that differs from the followed conversation sends a `C` frame and lapis
+restarts the helper on it. A `--conversation <id>` in the launch is the
+initial guess. Paths in a remote thread are never resolved on this
+Mac (`TranscriptModel::remote`): no media lookup, no Command-click on files,
+no task files, no fork; attachments are uploaded to the agent's machine
+first, the only thing lapis writes there. Alternatives rejected: a parser
+running remotely would duplicate the three readers in Python, drift from
+them, and send rows rather than records, losing the kept-thread cache; a
+mounted folder (sshfs or similar) needs software installed on the Mac and the
+machine, blocks the GUI thread on network stalls through ordinary file reads,
+and gives no change notification; a new port or daemon would leave something
+running there. Measured on a LAN earlier: an append reaches an open channel in
+2 to 3 ms (p50), an ssh connect takes about 0.3 s and 4 MiB copies in 0.07 s;
+transcripts reach 444 MB, hence the tail first. Codex and Antigravity agents
+over ssh still show their terminal.
+
+### Agent links
+
+A link in a thread that names an agent (`lapis://agent/<id or prefix>` or
+`conversation://<id or prefix>`) is resolved by `Workspace::resolveAgentLink`
+and selects that agent on the stage; keyboard ownership follows the existing
+focus rules and the transcript model is not touched. The Factory view (an
+orchestrator thread beside a judged pipeline board) was removed on
+2026-11-15; a leftover `visual.factory` in lapis.json is ignored and kept as
+written, and a leftover registry `homeAgent` is dropped on the next save.
 
 ### Storage, credentials, and diagnostics
 

@@ -768,8 +768,9 @@ void Config::load_visual(const QJsonObject& root) {
     visual_code_font_ = name("codeFont", "system");
     const int size = visual.value(QStringLiteral("size")).toInt();
     visual_size_ = visual_size(size) ? size : 0;
-    visual_all_ = visual.value(QStringLiteral("all")).toBool();
-    visual_factory_ = visual.value(QStringLiteral("factory")).toBool();
+    // Every agent shows as a thread unless the file says false.
+    const auto all = visual.value(QStringLiteral("all"));
+    visual_all_ = all.isBool() ? all.toBool() : true;
     visual_editor_ = name("editor", "auto");
     // A missing or out-of-range number keeps the default.
     const auto number = [&visual](const char* key, int fallback, int most) {
@@ -779,6 +780,7 @@ void Config::load_visual(const QJsonObject& root) {
     };
     visual_keep_mb_ = number("keepMB", 1024, 65536);
     visual_keep_threads_ = number("keepThreads", 32, 1000);
+    visual_remote_cache_mb_ = number("remoteCacheMB", 2048, 1024 * 1024);
 
     // Light mode. Each kind's theme must be of that kind; a missing or wrong
     // one falls back to the built-in choice, or to what shows now.
@@ -883,7 +885,6 @@ QVariantMap Config::visual() const {
             {QStringLiteral("codeFont"), visual_code_font_},
             {QStringLiteral("size"), visual_size_},
             {QStringLiteral("all"), visual_all_},
-            {QStringLiteral("factory"), visual_factory_},
             {QStringLiteral("editor"), visual_editor_},
             {QStringLiteral("appearance"), appearance_},
             {QStringLiteral("light"), lightShown()},
@@ -931,10 +932,6 @@ bool Config::setVisual(const QString& key, const QVariant& value) {
         if (visual_all_ == value.toBool())
             return true;
         visual_all_ = value.toBool();
-    } else if (key == QLatin1String("factory")) {
-        if (visual_factory_ == value.toBool())
-            return true;
-        visual_factory_ = value.toBool();
     } else {
         return false;
     }
@@ -1419,11 +1416,6 @@ bool Config::persist() {
     visual.insert(QStringLiteral("codeFont"), visual_code_font_);
     visual.insert(QStringLiteral("size"), visual_size_);
     visual.insert(QStringLiteral("all"), visual_all_);
-    // Written only while it is on, so files without it stay as they were.
-    if (visual_factory_)
-        visual.insert(QStringLiteral("factory"), true);
-    else
-        visual.remove(QStringLiteral("factory"));
     visual.insert(QStringLiteral("editor"), visual_editor_);
     if (appearance_chosen_)
         visual.insert(QStringLiteral("appearance"), appearance_);

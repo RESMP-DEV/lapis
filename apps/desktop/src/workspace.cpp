@@ -31,6 +31,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QUuid>
 #include <algorithm>
 #include <array>
@@ -377,6 +378,41 @@ const QRegularExpression& remoteConversation() {
         R"( && s=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) && )"));
     return marker;
 }
+// The process pattern a remote Claude Code command stops before starting:
+// `p="[-]-(resume|session-id) $s"`, or, once followRemoteConversation moved
+// it, `p="[-]-(resume|session-id) ($s|<previous>)"`.
+const QRegularExpression& remoteStopPattern() {
+    static const QRegularExpression pattern(QStringLiteral(
+        R"re(p="\[-\]-\(resume\|session-id\) (?:\$s|\(\$s\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\))")re"));
+    return pattern;
+}
+// Points a remote Claude Code command at `conversation`, the session its
+// hooks last reported (after /clear or /resume there), so a restart or a
+// reconnect resumes the conversation shown rather than the one the agent
+// first started with. The process launched for the previous id still carries
+// that id in its arguments, so the command keeps stopping it too: one
+// conversation never has two writers. False when the command has no `s=`
+// marker or `conversation` is not a UUID; the command is then unchanged.
+bool followRemoteConversation(QString& command, const QString& conversation) {
+    if (QUuid::fromString(conversation).toString(QUuid::WithoutBraces) != conversation ||
+        conversation != conversation.toLower())
+        return false;
+    const auto marker = remoteConversation().match(command);
+    if (!marker.hasMatch())
+        return false;
+    const auto previous = marker.captured(1);
+    if (previous == conversation)
+        return true;
+    // A command saved before the stop pattern existed only has its id moved.
+    QString moved = command;
+    if (const auto stop = remoteStopPattern().match(command, marker.capturedEnd(0));
+        stop.hasMatch())
+        moved.replace(stop.capturedStart(0), stop.capturedLength(0),
+                      QStringLiteral(R"re(p="[-]-(resume|session-id) ($s|%1)")re").arg(previous));
+    moved.replace(marker.capturedStart(1), marker.capturedLength(1), conversation);
+    command = std::move(moved);
+    return true;
+}
 QString newConversation() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 // A remote agent's machine and the command ssh runs there:
 // `ssh [-o option]... -t <machine> <command>`.
@@ -515,6 +551,19 @@ QString withRemoteHooks(const QString& words, const QString& harness,
     }
     return words;
 }
+// The folder a remote command starts in (`cd <folder> && ...`), as text on
+// that machine: ~ stays its home. Empty when the command does not start so.
+QString remoteCommandFolder(const QString& command) {
+    if (!command.startsWith(QStringLiteral("cd ")))
+        return {};
+    const bool home = command.mid(3, 2) == QStringLiteral("~/");
+    const auto start = home ? 5 : 3;
+    const auto end = shellWordEnd(command, start);
+    if (end < start || command.mid(end, 4) != QStringLiteral(" && "))
+        return {};
+    const auto word = unquotedWord(command.mid(start, end - start));
+    return home ? QStringLiteral("~/") + word : word;
+}
 // A saved remote Claude Code or Codex agent gains the hooks above when it
 // starts again, as it gains connection options: the login shell's command is
 // the shell word after `-lic `, single-quoted unless it is one plain word.
@@ -539,6 +588,32 @@ void addRemoteHooks(session::LaunchSpec& launch, const QString& harness) {
     if (hooked == words)
         return;
     launch.arguments.last() = line.left(start) + shellWord(hooked) + line.mid(end);
+}
+// The words an agent's CLI starts with: a local agent's arguments, or for a
+// remote one the words of the login shell's command (the shell word after
+// `-lic `, each word in it as shellWord wrote it). Only read for its model
+// and effort options; a word of the hook preamble may come out split.
+QStringList launchWords(const session::LaunchSpec& launch) {
+    const auto remote = remoteCommand(launch);
+    if (!remote)
+        return launch.arguments;
+    const auto& line = remote->second;
+    const QString lead = QStringLiteral("-lic ");
+    const auto start = line.indexOf(lead) + lead.size();
+    if (start < lead.size() || start >= line.size())
+        return {};
+    const auto inner = unquotedWord(line.mid(start, shellWordEnd(line, start) - start));
+    QStringList words;
+    for (qsizetype at = 0; at < inner.size();) {
+        if (inner.at(at) == QLatin1Char(' ')) {
+            ++at;
+            continue;
+        }
+        const auto end = shellWordEnd(inner, at);
+        words << unquotedWord(inner.mid(at, end - at));
+        at = end;
+    }
+    return words;
 }
 // Options every agent's ssh starts with. Its own connection: one shared
 // through the user's ControlMaster ends with the ssh that opened it, so
@@ -686,6 +761,11 @@ Workspace::~Workspace() {
     }
     if (headless_ && registry_lock_ && registry_lock_->isLocked())
         QFile::remove(storage_path_ + QStringLiteral(".restoring"));
+    // Closes in flight are left to their services (the registry lists them
+    // under "closing" for the next window); nothing they emit while their
+    // connections go may reach this half-destroyed workspace.
+    for (const auto& entry : closing_)
+        QObject::disconnect(entry.item.get(), nullptr, this, nullptr);
 }
 
 Agent::Agent(QString title, QString directory, QString activity, QColor accent,
@@ -737,7 +817,6 @@ Workspace::Workspace(WorkspaceMode mode, WorkspaceOptions options)
       headless_(options.headless), update_timeout_ms_(std::max(qint64{1}, options.updateTimeoutMs)),
       fixture_mode_(mode == WorkspaceMode::fixture) {
     transcript_ = new TranscriptModel(this);
-    setupFactory();
     // Before selecting clears the arriving agent's unseen mark, so a choice
     // is recorded with the state the person chose from.
     choice_settle_.setSingleShot(true);
@@ -786,9 +865,6 @@ Workspace::Workspace(WorkspaceMode mode, WorkspaceOptions options)
                 ? QDir(rootDirectory()).filePath(QStringLiteral("runtime/workspace.json"))
                 : QFileInfo(options.storagePath).absoluteFilePath();
         restore();
-        // The factory judge writes its verdicts beside the registry.
-        setFactoryStatePath(QDir(QFileInfo(storage_path_).absolutePath())
-                                .filePath(QStringLiteral("factory_state.json")));
         // Tab's move log lives beside the registry, owner-only.
         tab_ranker_ = std::make_unique<TabRanker>(QFileInfo(storage_path_).absolutePath());
         restoreSelection();
@@ -797,6 +873,10 @@ Workspace::Workspace(WorkspaceMode mode, WorkspaceOptions options)
         conversation_pins_.setInterval(5000);
         connect(&conversation_pins_, &QTimer::timeout, this, &Workspace::pinConversations);
         conversation_pins_.start();
+        agy_turn_timer_.setInterval(2000);
+        connect(&agy_turn_timer_, &QTimer::timeout, this, &Workspace::checkAgyTurns);
+        agy_turn_timer_.start();
+        setupRemoteThreads();
         return;
     }
     add("Codex", "lapis", "UI preview", "#87cbac", "~/lapis\r\n\r\n> Ready for the next step.\r\n");
@@ -849,8 +929,10 @@ Workspace::Workspace(WorkspaceMode mode, WorkspaceOptions options)
         throw std::logic_error("session card count does not match the id table");
     for (std::size_t i = 0; i < items_.size(); ++i)
         items_[i]->setAgentId(QString::fromLatin1(ids[i]));
+    // Sample cards run no CLI: no harness, so the visual view leaves them
+    // on their terminals.
     for (const auto& item : items_) {
-        agents_.insert(item->agentId(), {active_category_, {}, {}});
+        agents_.insert(item->agentId(), {active_category_, {}, {}, {}});
         watch(item.get());
     }
     restoreSelection();
@@ -1079,6 +1161,78 @@ Agent* Workspace::agent(const QString& id) const {
             return item.get();
     return nullptr;
 }
+QString Workspace::resolveAgentLink(const QString& link) const {
+    const auto text = link.trimmed();
+    QString key;
+    bool conversation = false;
+    for (const auto* prefix : {"lapis://agent/", "conversation://", "lapis://conversation/"}) {
+        const auto scheme = QLatin1String(prefix);
+        if (text.startsWith(scheme, Qt::CaseInsensitive)) {
+            key = text.mid(scheme.size());
+            conversation = !scheme.endsWith(QLatin1String("agent/"));
+            break;
+        }
+    }
+    // Only the identifier: no trailing slash, query or fragment.
+    key = QUrl::fromPercentEncoding(key.toUtf8());
+    key = key.section(QLatin1Char('/'), 0, 0).section(QLatin1Char('?'), 0, 0);
+    key = key.section(QLatin1Char('#'), 0, 0).trimmed();
+    if (key.isEmpty() || key.size() > 64)
+        return {};
+    QString found;
+    for (const auto& item : items_) {
+        const auto& id = item->agentId();
+        const auto name = conversation ? agentConversation(id) : id;
+        if (name.isEmpty())
+            continue;
+        if (name.compare(key, Qt::CaseInsensitive) == 0)
+            return id;
+        if (name.startsWith(key, Qt::CaseInsensitive)) {
+            if (!found.isEmpty() && found != id)
+                return {}; // a prefix two agents share names neither
+            found = id;
+        }
+    }
+    return found;
+}
+// Positional contract; callers and tests pin the order.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+bool Workspace::addFixtureAgent(const QString& id, const QString& title, const QString& category,
+                                const QString& harness, const QString& content) {
+    if (!fixture_mode_ || id.isEmpty() || agents_.contains(id) ||
+        this->category(category) == nullptr)
+        return false;
+    const auto bytes = content.toUtf8();
+    auto item = std::make_unique<Agent>(
+        title, QStringLiteral("lapis"), QString{}, QColor(QStringLiteral("#87cbac")),
+        std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+    item->setAgentId(id);
+    item->setHarnessId(harness);
+    AgentRecord record{category, {}, {}};
+    record.harness = harness;
+    agents_.insert(id, record);
+    items_.push_back(std::move(item));
+    watch(items_.back().get());
+    changed();
+    return true;
+}
+bool Workspace::setFixtureConversation(const QString& id, const QString& file) {
+    if (!fixture_mode_ || !agents_.contains(id))
+        return false;
+    fixture_files_.insert(id, file);
+    return true;
+}
+// Positional contract; callers and tests pin the order.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+bool Workspace::setFixtureLaunch(const QString& id, const QString& program,
+                                 const QStringList& arguments) {
+    if (!fixture_mode_ || !agents_.contains(id))
+        return false;
+    auto& launch = agents_[id].launch;
+    launch.program = program;
+    launch.arguments = arguments;
+    return true;
+}
 bool Workspace::requestAttention(const FixtureRequest& request) {
     auto* target = agent(request.agent_id);
     return fixture_mode_ && target && target->addFixtureRequest(request.request_id, request.reason);
@@ -1157,9 +1311,9 @@ void Workspace::noteStructuralFocus() {
 // Cohesive parser/test flow; branching stays local.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void Workspace::watch(Agent* item) {
-    watchFactory(item);
     // Its unseen mark and whether it is at work outlive a window (GuiState).
     connect(item, &Agent::unseenChanged, this, &Workspace::marksChanged);
+    connect(item, &Agent::dotVisibleChanged, this, &Workspace::marksChanged);
     connect(item, &Agent::statusChanged, this, &Workspace::marksChanged);
     connect(item, &Agent::connectionChanged, this, [this, item] { finishClosing(item); });
     // The service reports why a session ended just after the state changes.
@@ -1507,6 +1661,12 @@ QString Workspace::agentConversation(const QString& id) const {
     const auto record = session::read_resume_record(entry->endpoint);
     if (record && record->agent == entry->harness && resumable(*record, entry->harness))
         return record->session_id;
+    // A Claude Code agent on another machine before its hooks reported a
+    // session: the one its command starts or resumes (`s=<id>`).
+    if (const auto remote = remoteCommand(entry->launch);
+        remote && entry->harness == QLatin1String("claude"))
+        if (const auto marker = remoteConversation().match(remote->second); marker.hasMatch())
+            return marker.captured(1);
     return entry->conversation.isEmpty() ? entry->managed_resume_identity : entry->conversation;
 }
 bool Workspace::moveAgent(const QString& id, const QString& categoryId) {
@@ -1652,14 +1812,11 @@ bool Workspace::removeAgent(const QString& id) {
             "This agent may still be running. End it in the agent before removing it."));
     return discardAgent(id);
 }
-bool Workspace::discardAgent(const QString& id) {
-    const auto* item = agent(id);
-    if (!item)
-        return false;
+Workspace::ClosingAgent
+Workspace::takeAgent(std::vector<std::unique_ptr<Agent>>::iterator position) {
+    const auto* item = position->get();
+    const auto id = item->agentId();
     const auto item_category = agents_.value(id).category;
-    const auto closed_agent = agents_.value(id);
-    const auto closed_title = item->title();
-    const auto previous = checkpoint();
     // A closed agent hands focus to its right neighbor in its own category, or
     // to its left one at that category's end, even while another strip is shown.
     QVariantList list;
@@ -1676,19 +1833,18 @@ bool Workspace::discardAgent(const QString& id) {
             if (category.selected == id)
                 category.selected = next;
     }
-    const auto position = std::find_if(items_.begin(), items_.end(),
-                                       [&](const auto& value) { return value.get() == item; });
-    const auto index = std::distance(items_.begin(), position);
-    auto retained = std::move(*position);
+    ClosingAgent taken;
+    taken.index = static_cast<std::size_t>(std::distance(items_.begin(), position));
+    taken.before =
+        std::next(position) != items_.end() ? (*std::next(position))->agentId() : QString();
+    taken.record = agents_.value(id);
+    taken.title = item->title();
+    taken.item = std::move(*position);
     items_.erase(position);
     agents_.remove(id);
-    restoreSelection();
-    if (!save()) {
-        items_.insert(items_.begin() + index, std::move(retained));
-        rollback(previous);
-        emit errorChanged();
-        return false;
-    }
+    return taken;
+}
+void Workspace::forgetAgent(const QString& id, const Agent* item) {
     reconnects_.remove(id);
     reattaches_.remove(id);
     worked_remotely_.remove(id);
@@ -1698,13 +1854,32 @@ bool Workspace::discardAgent(const QString& id) {
     waiting_since_.remove(id);
     parked_at_.remove(id);
     turn_starts_.remove(id);
+    if (remote_threads_ != nullptr)
+        remote_threads_->forget(id);
     if (choice_)
         std::erase_if(choice_->candidates,
                       [&id](const TabCandidate& candidate) { return candidate.session == id; });
-    rememberClosed(closed_agent, closed_title);
+}
+bool Workspace::discardAgent(const QString& id) {
+    const auto position = std::find_if(items_.begin(), items_.end(),
+                                       [&](const auto& value) { return value->agentId() == id; });
+    if (position == items_.end())
+        return false;
+    const auto previous = checkpoint();
+    auto taken = takeAgent(position);
+    restoreSelection();
+    if (!save()) {
+        items_.insert(items_.begin() + static_cast<std::ptrdiff_t>(taken.index),
+                      std::move(taken.item));
+        rollback(previous);
+        emit errorChanged();
+        return false;
+    }
+    forgetAgent(id, taken.item.get());
+    rememberClosed(taken.record, taken.title);
     changed();
     // QML delegates can still hold the removed object during this call stack.
-    retained.release()->deleteLater();
+    taken.item.release()->deleteLater();
     return true;
 }
 QString Workspace::homeDirectory() const { return QDir::homePath(); }
@@ -1720,6 +1895,14 @@ void Agent::setHarnessId(const QString& id) {
     emit identityChanged();
     emit statusChanged();
 }
+QString configured_model_label(const QString& id) {
+    static const QRegularExpression glm(QStringLiteral(R"(^glm-(\d+(?:\.\d+)?)(.*)$)"),
+                                        QRegularExpression::CaseInsensitiveOption);
+    if (const auto match = glm.match(id); match.hasMatch())
+        return QStringLiteral("GLM ") + match.captured(1) + match.captured(2);
+    return id;
+}
+
 // The models a CLI offers the person. A list in the config replaces the CLI's
 // as written, in its order and named as the CLI names them; none is the CLI's
 // default, so the form picks the first and passes it as the model.
@@ -1737,10 +1920,105 @@ std::vector<ModelChoice> Workspace::modelChoices(const QString& harness) const {
             continue;
         const auto known = std::find_if(found.begin(), found.end(),
                                         [&](const ModelChoice& model) { return model.id == name; });
-        picked.push_back(
-            {.id = name, .name = known == found.end() ? name : known->name, .isDefault = false});
+        if (known == found.end())
+            picked.push_back(
+                {.id = name, .name = configured_model_label(name), .isDefault = false});
+        else
+            picked.push_back({.id = name,
+                              .name = known->name,
+                              .isDefault = false,
+                              .efforts = known->efforts,
+                              .resolved = known->resolved});
     }
     return picked;
+}
+
+void Workspace::setHarnessModels(HarnessModels* models) {
+    if (harness_models_ != nullptr)
+        harness_models_->disconnect(this);
+    harness_models_ = models;
+    if (models == nullptr)
+        return;
+    connect(models, &HarnessModels::changed, this, [this] {
+        ++models_revision_;
+        emit modelsChanged();
+    });
+    connect(models, &QObject::destroyed, this, [this] { harness_models_ = nullptr; });
+}
+
+void Workspace::refreshModels() {
+    if (harness_models_ != nullptr)
+        harness_models_->refreshIfOlder();
+}
+
+QVariantList Workspace::pickerModels(const QString& harness) const {
+    return picker_list(picker_models(modelChoices(harness)));
+}
+
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+QVariantMap Workspace::agentModel(const QString& id) const {
+    const auto entry = agents_.constFind(id);
+    if (entry == agents_.cend())
+        return {};
+    const auto& harness = entry->harness;
+    const bool agy = harness == QLatin1String("agy");
+    const auto choices = modelChoices(harness);
+    const auto picker = agy ? picker_models(choices) : std::vector<PickerModel>{};
+    auto launched = launched_model(harness, launchWords(entry->launch));
+    QString from = launched.model.isEmpty() ? QString() : QStringLiteral("launch");
+    if (launched.model.isEmpty() && !remoteCommand(entry->launch)) {
+        // The CLI's own default, as this Mac's CLI has it.
+        if (agy) {
+            auto* transcript = qobject_cast<TranscriptModel*>(transcript_);
+            const auto saved = transcript ? transcript->antigravityModelSetting() : QString();
+            const auto split = transcript::split_level(saved);
+            // "Gemini 4 Hydrogen (XHigh)" as the id of that family's level.
+            QString chosen = split.model;
+            for (const auto& model : picker)
+                if (model.name == split.model) {
+                    chosen = model.id;
+                    for (const auto& level : model.levels)
+                        if (level.effort == split.effort && !level.id.isEmpty())
+                            chosen = level.id;
+                }
+            if (!chosen.isEmpty()) {
+                launched = {.model = chosen, .effort = split.effort};
+                from = QStringLiteral("settings");
+            }
+        }
+        if (from.isEmpty() && !choices.empty()) {
+            const auto preselected =
+                std::find_if(choices.begin(), choices.end(),
+                             [](const ModelChoice& model) { return model.isDefault; });
+            const auto& model = preselected != choices.end() ? *preselected : choices.front();
+            // Claude Code's "default" entry stands for the model it names.
+            const auto named = model.id == QLatin1String("default") ? model.resolved : model.id;
+            if (!named.isEmpty()) {
+                launched.model = named;
+                from = QStringLiteral("list");
+            }
+        }
+    }
+    if (from.isEmpty() && launched.effort.isEmpty())
+        return {};
+    QString resolved;
+    for (const auto& model : choices)
+        if (model.id == launched.model)
+            resolved = model.resolved;
+    // An agy model id names its level: that is its effort, and its file
+    // reports the family by name.
+    for (const auto& model : picker)
+        for (const auto& level : model.levels)
+            if (!level.id.isEmpty() && level.id == launched.model) {
+                if (launched.effort.isEmpty())
+                    launched.effort = level.effort;
+                resolved = model.name;
+            }
+    return {{QStringLiteral("model"), launched.model},
+            {QStringLiteral("effort"), launched.effort},
+            {QStringLiteral("resolved"), resolved},
+            {QStringLiteral("from"), from}};
 }
 
 QVariantList Workspace::availableHarnesses() const {
@@ -1749,11 +2027,17 @@ QVariantList Workspace::availableHarnesses() const {
         if (!harness.offered)
             continue;
         QVariantList models;
+        // The new-agent form shows a CLI's first few (a configured list as
+        // written); the visual view's picker (pickerModels) shows them all.
+        const bool configured = !agent_defaults_.models.value(harness.id).isEmpty();
         if (harness.modelOption != HarnessModelOption::unsupported)
-            for (const auto& model : modelChoices(harness.id))
+            for (const auto& model : modelChoices(harness.id)) {
+                if (!configured && models.size() >= HarnessModels::kMostShown)
+                    break;
                 models.append(QVariantMap{{QStringLiteral("id"), model.id},
                                           {QStringLiteral("name"), model.name},
                                           {QStringLiteral("default"), model.isDefault}});
+            }
         result.append(
             QVariantMap{{QStringLiteral("id"), harness.id},
                         {QStringLiteral("name"), harness.label},
@@ -2015,6 +2299,9 @@ QJsonObject Workspace::agentRecord(const AgentRecord& agent, const QString& id,
         serialized.insert(QStringLiteral("autoTitle"), true);
     if (!agent.conversation.isEmpty())
         serialized.insert(QStringLiteral("conversation"), agent.conversation);
+    // Only a chosen view is written; earlier builds ignore the field.
+    if (!agent.view.isEmpty())
+        serialized.insert(QStringLiteral("view"), agent.view);
     const auto resume_option = resumeOption(agent.harness);
     if (agent.managed_resume_index >= 0 &&
         agent.managed_resume_index + 1 < agent.launch.arguments.size() &&
@@ -2060,9 +2347,15 @@ bool Workspace::save(const QString& renamedId, const QString& renamedTitle) {
                      {"activeCategory", active_category_},
                      {"categories", groups},
                      {"agents", agents}};
-    // The factory view's pinned orchestrator; earlier builds ignore it.
-    if (!home_agent_id_.isEmpty())
-        root.insert(QStringLiteral("homeAgent"), home_agent_id_);
+    // Agents closed whose processes have not yet ended (closeAgent); earlier
+    // builds and the phone gateway ignore the list.
+    QJsonArray closing;
+    for (const auto& entry : closing_)
+        closing.append(agentRecord(entry.record, entry.item->agentId(), entry.title));
+    for (const auto& kept : unreadable_closing_)
+        closing.append(kept);
+    if (!closing.isEmpty())
+        root.insert(QStringLiteral("closing"), closing);
     const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
     if (data.size() > qint64{1024} * 1024)
         return saveError(QStringLiteral("Workspace metadata exceeds the 1 MiB limit."));
@@ -2196,6 +2489,14 @@ bool conversationSaved(const session::ResumeRecord& record) {
 bool pinnedHarness(const QString& harness) {
     return harness == QLatin1String("agy") || harness == QLatin1String("codex");
 }
+// The CLIs whose thread on another machine is mirrored (remote_threads.hpp).
+bool remoteThreadHarness(const QString& harness) {
+    return harness == QLatin1String("claude") || harness == QLatin1String("agy");
+}
+bool uuidText(const QString& text) {
+    return !text.isEmpty() && QUuid::fromString(text).toString(QUuid::WithoutBraces) == text &&
+           text == text.toLower();
+}
 } // namespace
 conversation_owner::Agent Workspace::conversationOwner(const QString& id) const {
     const auto& entry = *agents_.constFind(id);
@@ -2231,15 +2532,128 @@ void Workspace::applyPins(const QHash<QString, QString>& pins) {
         error_ = error;
     }
 }
+bool Workspace::visualSupported(const QString& id) const {
+    const auto entry = agents_.constFind(id);
+    if (entry == agents_.cend())
+        return false;
+    if (!agentMachine(*entry).isEmpty())
+        return remoteThreadHarness(entry->harness) && remote_threads_ != nullptr &&
+               remote_threads_->supported(id);
+    return entry->harness == QLatin1String("claude") || pinnedHarness(entry->harness);
+}
+QString Workspace::agentView(const QString& id) const {
+    const auto entry = agents_.constFind(id);
+    return entry == agents_.cend() ? QString() : entry->view;
+}
+// An agent ID and its view name; declared in workspace.hpp.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+bool Workspace::setAgentView(const QString& id, const QString& view) {
+    const auto entry = agents_.find(id);
+    if (entry == agents_.end() ||
+        !(view.isEmpty() || view == QLatin1String("thread") || view == QLatin1String("terminal")))
+        return false;
+    if (entry->view == view)
+        return true;
+    if (!mutableRegistry())
+        return false;
+    const auto was = entry->view;
+    entry->view = view;
+    if (!save()) {
+        entry->view = was;
+        emit errorChanged();
+        return false;
+    }
+    emit viewChanged(id);
+    return true;
+}
+bool Workspace::remoteAgent(const QString& id) const {
+    const auto entry = agents_.constFind(id);
+    return entry != agents_.cend() && !agentMachine(*entry).isEmpty();
+}
+std::optional<RemoteThreads::Target> Workspace::remoteTarget(const QString& id) const {
+    const auto entry = agents_.constFind(id);
+    if (entry == agents_.cend() || !remoteThreadHarness(entry->harness))
+        return std::nullopt;
+    const auto remote = remoteCommand(entry->launch);
+    if (!remote)
+        return std::nullopt;
+    auto conversation = agentConversation(id);
+    if (entry->harness == QLatin1String("agy") && !uuidText(conversation)) {
+        // agy names its conversation only when lapis resumed one
+        // (`--conversation <id>`); otherwise the helper finds it there.
+        conversation.clear();
+        const auto words = launchWords(entry->launch);
+        if (const auto at = words.indexOf(QStringLiteral("--conversation"));
+            at >= 0 && at + 1 < words.size() && uuidText(words.at(at + 1)))
+            conversation = words.at(at + 1);
+    }
+    return RemoteThreads::Target{remote->first, remoteCommandFolder(remote->second), conversation,
+                                 entry->launch.program, entry->harness};
+}
+QString Workspace::visualUnavailable(const QString& id) const {
+    const auto entry = agents_.constFind(id);
+    if (entry == agents_.cend() || agentMachine(*entry).isEmpty())
+        return {};
+    if (!remoteThreadHarness(entry->harness))
+        return QStringLiteral("On another machine only Claude Code and Antigravity show as a "
+                              "thread");
+    if (remote_threads_ == nullptr)
+        return QStringLiteral("This window keeps no remote threads");
+    return remote_threads_->unavailable(id);
+}
+QVariantMap Workspace::remoteThreadState(const QString& id) const {
+    return remote_threads_ != nullptr && remoteAgent(id) ? remote_threads_->state(id)
+                                                         : QVariantMap{};
+}
+QString Workspace::visualFolder(const QString& id) const {
+    const auto entry = agents_.constFind(id);
+    if (entry == agents_.cend())
+        return {};
+    if (const auto remote = remoteCommand(entry->launch))
+        return remoteCommandFolder(remote->second);
+    return entry->launch.directory;
+}
+QVariantMap Workspace::uploadAttachment(const QString& id, const QString& local) {
+    if (remote_threads_ == nullptr || !remoteAgent(id))
+        return {{QStringLiteral("error"), QStringLiteral("This agent is on this Mac.")}};
+    QString error;
+    const auto token = remote_threads_->upload(id, local, &error);
+    if (token.isEmpty())
+        return {{QStringLiteral("error"), error}};
+    return {{QStringLiteral("token"), token}};
+}
+void Workspace::setupRemoteThreads() {
+    if (fixture_mode_ || storage_path_.isEmpty())
+        return;
+    const auto runtime = QFileInfo(storage_path_).absolutePath();
+    remote_threads_ = new RemoteThreads(
+        runtime, [this](const QString& agent) { return remoteTarget(agent); }, this);
+    connect(remote_threads_, &RemoteThreads::changed, this, &Workspace::remoteThreadChanged);
+    connect(remote_threads_, &RemoteThreads::uploadProgress, this, &Workspace::attachmentProgress);
+    connect(remote_threads_, &RemoteThreads::uploadFinished, this, &Workspace::attachmentUploaded);
+    auto* transcript = qobject_cast<TranscriptModel*>(transcript_);
+    const auto mirrors = QDir(runtime).filePath(QStringLiteral("remote")) + QLatin1Char('/');
+    transcript->setRemoteCheck([this, mirrors](const QString& agent, const QString& path) {
+        return (!agent.isEmpty() && remoteAgent(agent)) || path.startsWith(mirrors);
+    });
+    connect(transcript, &TranscriptModel::pathChanged, this, [this, transcript] {
+        remote_threads_->setShown(transcript->shown().value(QStringLiteral("agent")).toString());
+    });
+}
+void Workspace::setRemoteCacheMB(int mb) {
+    if (remote_threads_ != nullptr)
+        remote_threads_->setCacheLimit(qint64{std::max(0, mb)} * 1024 * 1024);
+}
 QString Workspace::conversationFile(const QString& id) {
     if (fixture_mode_)
         return fixture_files_.value(id);
-    const auto entry = agents_.constFind(id);
-    if (entry == agents_.cend() || !agentMachine(*entry).isEmpty())
+    if (remoteAgent(id))
+        return remote_threads_ != nullptr && remoteThreadHarness(agents_.value(id).harness)
+                   ? remote_threads_->file(id)
+                   : QString();
+    if (!visualSupported(id))
         return {};
-    const auto& harness = entry->harness;
-    if (harness != QLatin1String("claude") && !pinnedHarness(harness))
-        return {};
+    const auto& harness = agents_.constFind(id)->harness;
     if (pinnedHarness(harness)) {
         // Codex names its conversation when its first turn ends; agy never
         // does. Until then the agent's own process says which it writes, and
@@ -2251,18 +2665,17 @@ QString Workspace::conversationFile(const QString& id) {
             if (const auto held =
                     conversation_owner::held_conversation(harness, owner.endpoint, owner.known);
                 !held.isEmpty() && held != owner.known)
-                applyPins({{id, held}});
+                pinConversations();
     }
     return knownConversationFile(id);
 }
 QString Workspace::knownConversationFile(const QString& id) {
-    const auto entry = agents_.constFind(id);
-    if (entry == agents_.cend() || !agentMachine(*entry).isEmpty())
+    // A remote agent's thread is mirrored only while shown (conversationFile).
+    if (remoteAgent(id) || !visualSupported(id))
         return {};
+    const auto entry = agents_.constFind(id);
     const auto& harness = entry->harness;
     const bool codex = harness == QLatin1String("codex");
-    if (harness != QLatin1String("claude") && !pinnedHarness(harness))
-        return {};
     const auto conversation = agentConversation(id);
     // A conversation id is a UUID; anything else never names a file.
     if (QUuid::fromString(conversation).isNull())
@@ -2418,6 +2831,44 @@ void Workspace::setLaunchSize(QSize size) {
                                          static_cast<std::uint16_t>(size.height())};
     if (!unsized_starts_.empty())
         startUnsized();
+    queueBackgroundFits();
+}
+void Workspace::queueBackgroundFits() {
+    if (fixture_mode_ || headless_ || !launch_size_)
+        return;
+    // The newest grid replaces any fits still waiting; the focused agent is
+    // sized by the stage itself.
+    background_fits_.clear();
+    const auto* focused = focusedAgent();
+    for (const auto& item : items_)
+        if (item && item.get() != focused && item->live())
+            background_fits_.emplace_back(item.get());
+    if (background_fits_.empty()) {
+        background_fit_timer_.stop();
+        return;
+    }
+    if (!background_fit_timer_.isActive()) {
+        background_fit_timer_.setSingleShot(true);
+        connect(&background_fit_timer_, &QTimer::timeout, this, &Workspace::fitNextInBackground,
+                Qt::UniqueConnection);
+        // The stage's own resize goes first.
+        background_fit_timer_.start(background_fit_interval_ms);
+    }
+}
+void Workspace::fitNextInBackground() {
+    if (!launch_size_)
+        return;
+    const auto* focused = focusedAgent();
+    while (!background_fits_.empty()) {
+        const QPointer<Agent> next = background_fits_.front();
+        background_fits_.erase(background_fits_.begin());
+        // One resize, then the next one later; an agent already at the grid
+        // (or held by a phone) costs no wait.
+        if (next && next != focused && next->live() && next->fitTerminalInBackground(*launch_size_))
+            break;
+    }
+    if (!background_fits_.empty())
+        background_fit_timer_.start(background_fit_interval_ms);
 }
 void Workspace::startUnsized() {
     unsized_timer_.stop();
@@ -2819,6 +3270,18 @@ auto Workspace::restoredLaunch(const AgentRecord& agent, QString* diagnostic)
         ResumeLaunch plan{std::move(launch), agent.managed_resume_index,
                           agent.managed_resume_identity};
         auto record = session::read_resume_record(agent.endpoint);
+        // A remote Claude Code agent resumes the session its hooks last
+        // reported, by rewriting the id its command names; nothing is added
+        // to ssh's own arguments, and nothing is checked on this Mac's disk
+        // (the command looks for the transcript on that machine).
+        if (remoteCommand(plan.launch)) {
+            if (agent.harness == QLatin1String("claude") && record &&
+                record->agent == agent.harness && record->source != session::ResumeSource::terminal)
+                followRemoteConversation(plan.launch.arguments.last(), record->session_id);
+            applyStartupDefaults(agent, plan);
+            plan.launch = session::validate_launch(plan.launch);
+            return plan;
+        }
         // With no record from the CLI, the conversation lapis pinned from the
         // agent's own process (an agy agent's, always) is the one to resume.
         if (!record && !agent.conversation.isEmpty())
@@ -2914,7 +3377,7 @@ void Workspace::loadManagedResume(const QJsonValue& value, AgentRecord& agent) {
 void Workspace::loadAgents(const QJsonArray& agents) {
     QMap<QString, AgentRecord> metadata;
     std::vector<std::unique_ptr<Agent>> restored;
-    const auto directory = QFileInfo(storage_path_).absolutePath();
+    QSet<QString> taken;
     unreadable_agents_ = {};
     QStringList why;
     for (const auto& value : agents) {
@@ -2922,67 +3385,9 @@ void Workspace::loadAgents(const QJsonArray& agents) {
         // the whole workspace: its service may still be running, and a later
         // lapis may read it.
         try {
-            const auto object = value.toObject();
-            const auto id = object.value(QStringLiteral("id")).toString();
-            const auto title = object.value(QStringLiteral("title")).toString();
-            const auto harness =
-                object.value(QStringLiteral("harness")).toString(QStringLiteral("codex"));
-            if (!find_harness(harness) || (object.contains(QStringLiteral("harness")) &&
-                                           !object.value(QStringLiteral("harness")).isString()))
-                throw std::runtime_error("Invalid agent harness");
-            AgentRecord agent{object.value(QStringLiteral("category")).toString(),
-                              object.value(QStringLiteral("endpoint")).toString(),
-                              {object.value(QStringLiteral("program")).toString(),
-                               {},
-                               object.value(QStringLiteral("directory")).toString(),
-                               {100, 30},
-                               harness == QStringLiteral("codex") ? session::AgentMode::codex
-                                                                  : session::AgentMode::terminal},
-                              harness};
-            const auto resume = object.value(QStringLiteral("resumeThread")).toString();
-            if ((object.contains(QStringLiteral("resumeThread")) &&
-                 !object.value(QStringLiteral("resumeThread")).isString()) ||
-                (!resume.isEmpty() &&
-                 (harness != QStringLiteral("codex") || QUuid(resume).isNull())))
-                throw std::runtime_error("Invalid native resume identity");
-            if (!resume.isEmpty())
-                agent.launch.arguments = {QStringLiteral("resume"), resume};
-            // The full literal argument list, when recorded, is what the running
-            // service was launched with; it is part of the launch fingerprint.
-            if (object.contains(QStringLiteral("arguments")))
-                agent.launch.arguments = savedArguments(object.value(QStringLiteral("arguments")));
-            if (object.contains(QStringLiteral("managedResume")))
-                loadManagedResume(object.value(QStringLiteral("managedResume")), agent);
-            agent.named = object.value(QStringLiteral("named")).toBool();
-            agent.auto_title = object.value(QStringLiteral("autoTitle")).toBool();
-            // A pin that is not a conversation id is dropped; it is found again.
-            if (const auto pinned = object.value(QStringLiteral("conversation")).toString();
-                !QUuid::fromString(pinned).isNull())
-                agent.conversation = pinned;
-            // "account" named a retired lapis-managed plan; it is ignored and
-            // dropped on the next save, and the agent uses its machine's own
-            // sign-in from its next start (see prepareStart).
-            // Claude agents saved before the service adapter ran as terminals; the
-            // launch must match the one their running service was created with.
-            if (harness == QStringLiteral("claude") &&
-                object.value(QStringLiteral("mode")).toString() == QStringLiteral("claude"))
-                agent.launch.agent = session::AgentMode::claude;
-            if (QUuid(id).isNull() || metadata.contains(id) || !validName(title) ||
-                std::none_of(categories_.begin(), categories_.end(),
-                             [&](const auto& category) { return category.id == agent.category; }) ||
-                agent.endpoint != QDir(directory).filePath(id + QStringLiteral(".sock")) ||
-                !QFileInfo(agent.launch.program).isAbsolute() ||
-                agent.launch.program.size() > 4096 || agent.launch.program.contains(QChar::Null) ||
-                !QFileInfo(agent.launch.directory).isAbsolute() ||
-                agent.launch.directory.size() > 4096 ||
-                agent.launch.directory.contains(QChar::Null))
-                throw std::runtime_error("Invalid agent record");
-            auto item = std::make_unique<Agent>(title, agent.launch.directory, QString{},
-                                                QColor(QStringLiteral("#87cbac")), "");
-            item->setAgentId(id);
-            item->setHarnessId(harness);
-            item->setStatusSource(statusSource(agent));
-            metadata.insert(id, agent);
+            auto [agent, item] = readAgent(value.toObject(), taken);
+            taken.insert(item->agentId());
+            metadata.insert(item->agentId(), agent);
             restored.push_back(std::move(item));
         } catch (const std::exception& error) {
             const auto title = value.toObject().value(QStringLiteral("title")).toString().left(80);
@@ -2996,6 +3401,101 @@ void Workspace::loadAgents(const QJsonArray& agents) {
     if (!why.isEmpty())
         fail(QStringLiteral("Not restored, kept in the registry: ") +
              why.join(QStringLiteral("; ")));
+}
+// Agents a window closed whose processes had not ended when it last saved.
+// They stay out of every list; connectRestoredAgents finishes each close.
+void Workspace::loadClosing(const QJsonArray& closing) {
+    closing_.clear();
+    unreadable_closing_ = {};
+    QSet<QString> taken(agents_.keyBegin(), agents_.keyEnd());
+    for (const auto& value : closing) {
+        try {
+            auto [agent, item] = readAgent(value.toObject(), taken);
+            taken.insert(item->agentId());
+            item->setClosing(true);
+            ClosingAgent entry;
+            entry.title = item->title();
+            entry.item = std::move(item);
+            entry.record = agent;
+            entry.index = items_.size();
+            entry.restored = true;
+            entry.since.start();
+            closing_.push_back(std::move(entry));
+        } catch (const std::exception& error) {
+            // Kept as read, never restarted: a later build may finish it.
+            qWarning().noquote()
+                << "Closing agent not read:"
+                << value.toObject().value(QStringLiteral("title")).toString().left(80)
+                << error.what();
+            unreadable_closing_.append(value);
+        }
+    }
+}
+std::pair<Workspace::AgentRecord, std::unique_ptr<Agent>>
+Workspace::readAgent(const QJsonObject& object, const QSet<QString>& taken) const {
+    const auto directory = QFileInfo(storage_path_).absolutePath();
+    const auto id = object.value(QStringLiteral("id")).toString();
+    const auto title = object.value(QStringLiteral("title")).toString();
+    const auto harness = object.value(QStringLiteral("harness")).toString(QStringLiteral("codex"));
+    if (!find_harness(harness) || (object.contains(QStringLiteral("harness")) &&
+                                   !object.value(QStringLiteral("harness")).isString()))
+        throw std::runtime_error("Invalid agent harness");
+    AgentRecord agent{object.value(QStringLiteral("category")).toString(),
+                      object.value(QStringLiteral("endpoint")).toString(),
+                      {object.value(QStringLiteral("program")).toString(),
+                       {},
+                       object.value(QStringLiteral("directory")).toString(),
+                       {100, 30},
+                       harness == QStringLiteral("codex") ? session::AgentMode::codex
+                                                          : session::AgentMode::terminal},
+                      harness};
+    const auto resume = object.value(QStringLiteral("resumeThread")).toString();
+    if ((object.contains(QStringLiteral("resumeThread")) &&
+         !object.value(QStringLiteral("resumeThread")).isString()) ||
+        (!resume.isEmpty() && (harness != QStringLiteral("codex") || QUuid(resume).isNull())))
+        throw std::runtime_error("Invalid native resume identity");
+    if (!resume.isEmpty())
+        agent.launch.arguments = {QStringLiteral("resume"), resume};
+    // The full literal argument list, when recorded, is what the running
+    // service was launched with; it is part of the launch fingerprint.
+    if (object.contains(QStringLiteral("arguments")))
+        agent.launch.arguments = savedArguments(object.value(QStringLiteral("arguments")));
+    if (object.contains(QStringLiteral("managedResume")))
+        loadManagedResume(object.value(QStringLiteral("managedResume")), agent);
+    agent.named = object.value(QStringLiteral("named")).toBool();
+    agent.auto_title = object.value(QStringLiteral("autoTitle")).toBool();
+    // A pin that is not a conversation id is dropped; it is found again.
+    if (const auto pinned = object.value(QStringLiteral("conversation")).toString();
+        !QUuid::fromString(pinned).isNull())
+        agent.conversation = pinned;
+    // A view this build does not know follows visual.all and is dropped on
+    // the next save.
+    if (const auto view = object.value(QStringLiteral("view")).toString();
+        view == QLatin1String("thread") || view == QLatin1String("terminal"))
+        agent.view = view;
+    // "account" named a retired lapis-managed plan; it is ignored and
+    // dropped on the next save, and the agent uses its machine's own
+    // sign-in from its next start (see prepareStart).
+    // Claude agents saved before the service adapter ran as terminals; the
+    // launch must match the one their running service was created with.
+    if (harness == QStringLiteral("claude") &&
+        object.value(QStringLiteral("mode")).toString() == QStringLiteral("claude"))
+        agent.launch.agent = session::AgentMode::claude;
+    if (QUuid(id).isNull() || taken.contains(id) || !validName(title) ||
+        std::none_of(categories_.begin(), categories_.end(),
+                     [&](const auto& category) { return category.id == agent.category; }) ||
+        agent.endpoint != QDir(directory).filePath(id + QStringLiteral(".sock")) ||
+        !QFileInfo(agent.launch.program).isAbsolute() || agent.launch.program.size() > 4096 ||
+        agent.launch.program.contains(QChar::Null) ||
+        !QFileInfo(agent.launch.directory).isAbsolute() || agent.launch.directory.size() > 4096 ||
+        agent.launch.directory.contains(QChar::Null))
+        throw std::runtime_error("Invalid agent record");
+    auto item = std::make_unique<Agent>(title, agent.launch.directory, QString{},
+                                        QColor(QStringLiteral("#87cbac")), "");
+    item->setAgentId(id);
+    item->setHarnessId(harness);
+    item->setStatusSource(statusSource(agent));
+    return {std::move(agent), std::move(item)};
 }
 void Workspace::lockRegistry() {
     registry_lock_ = std::make_unique<QLockFile>(storage_path_ + QStringLiteral(".lock"));
@@ -3050,21 +3550,21 @@ void Workspace::restore() {
             (root.value(QStringLiteral("version")).toInt() != 1 &&
              root.value(QStringLiteral("version")).toInt() != 2) ||
             !root.value(QStringLiteral("agents")).isArray() || groups.isEmpty() ||
-            groups.size() > 32 || agents.size() > 128)
+            groups.size() > 32 || agents.size() > 128 ||
+            root.value(QStringLiteral("closing")).toArray().size() > 128)
             throw std::runtime_error("Invalid workspace registry format");
         loadCategories(groups);
         loadAgents(agents);
+        loadClosing(root.value(QStringLiteral("closing")).toArray());
         active_category_ = root.value(QStringLiteral("activeCategory")).toString();
         if (std::none_of(categories_.begin(), categories_.end(),
                          [&](const auto& category) { return category.id == active_category_; }))
             active_category_ = categories_.front().id;
-        if (const auto home = root.value(QStringLiteral("homeAgent")).toString();
-            agents_.contains(home))
-            home_agent_id_ = home;
         connectRestoredAgents();
     } catch (const std::exception& error) {
         items_.clear();
         agents_.clear();
+        closing_.clear();
         categories_ = {{QStringLiteral("general"), QStringLiteral("General"), {}}};
         active_category_ = QStringLiteral("general");
         focused_index_ = -1;
@@ -3084,6 +3584,18 @@ void Workspace::connectRestoredAgents() {
     };
     std::vector<RestartPlan> restarting;
     QStringList restart_failures;
+    // Closes an earlier window left in flight: a service that is gone took
+    // its agent with it, so it is never started again; a running one is
+    // reattached out of sight below and asked to end again.
+    const auto before = closing_.size();
+    std::erase_if(closing_, [](const ClosingAgent& entry) {
+        if (serviceRunning(entry.record.endpoint))
+            return false;
+        qInfo().noquote() << "Finished closing" << entry.title;
+        return true;
+    });
+    if (closing_.size() != before && !save())
+        fail(error_);
     for (const auto& item : items_) {
         watch(item.get());
         const auto entry = agents_.find(item->agentId());
@@ -3131,6 +3643,15 @@ void Workspace::connectRestoredAgents() {
                 Qt::UniqueConnection);
         unsized_timer_.start(unsized_wait_ms);
     }
+    // The window finishes them; a helper keeps them in the registry.
+    if (!headless_)
+        for (auto& entry : closing_) {
+            auto* item = entry.item.get();
+            connect(item, &Agent::connectionChanged, this, [this, item] { finishClosing(item); });
+            armCloseDeadline(entry);
+            item->startLive(entry.record.endpoint, entry.record.launch,
+                            session::wire::AttachMode::reconnect);
+        }
     if (restore_agents_ && !headless_)
         watchNetwork();
 }
@@ -3284,45 +3805,207 @@ bool Workspace::closeAgent(const QString& id, bool abandon) {
         return false;
     auto* item = agent(id);
     if (!item)
-        return false;
+        return closingAgentIds().contains(id); // a second close of one already going
     if (!item->live() || item->connectionState() == QStringLiteral("ended") ||
         (abandon && !item->reachable()))
         return discardAgent(id);
-    if (item->closing())
-        return true;
-    if (!item->terminate())
-        return fail(QStringLiteral("lapis could not reach this agent's session to end it. "
-                                   "Reconnect it, or exit the agent, then close it."));
+    const auto unreachable = QStringLiteral("lapis could not reach this agent's session to end it. "
+                                            "Reconnect it, or exit the agent, then close it.");
+    if (!item->reachable())
+        return fail(unreachable);
+    // The agent leaves every list now, before the service is asked to end
+    // it; the registry records it as closing in the same save, so a relaunch
+    // mid-close neither shows it nor starts it again.
+    const auto position = std::find_if(items_.begin(), items_.end(),
+                                       [&](const auto& value) { return value.get() == item; });
+    const auto previous = checkpoint();
+    closing_.push_back(takeAgent(position));
+    restoreSelection();
+    if (!save()) {
+        auto taken = std::move(closing_.back());
+        closing_.pop_back();
+        items_.insert(items_.begin() + static_cast<std::ptrdiff_t>(taken.index),
+                      std::move(taken.item));
+        rollback(previous);
+        emit errorChanged();
+        return false;
+    }
+    closing_.back().since.start();
+    closing_.back().attempted = true;
+    // Nothing it does while ending may chime, mark or count: only its end.
+    disconnect(item, nullptr, this, nullptr);
+    connect(item, &Agent::connectionChanged, this, [this, item] { finishClosing(item); });
     item->setClosing(true);
+    forgetAgent(id, item);
+    changed();
+    if (!item->terminate()) {
+        returnClosing(item, unreachable);
+        return false;
+    }
+    // Looked up again: the signals above may have reached other code.
+    const auto entry = closingEntry(item);
+    if (entry == closing_.end())
+        return true;
+    entry->terminate_sent = true;
+    armCloseDeadline(*entry);
+    qInfo().noquote() << "Closing" << entry->title << "in the background";
+    // Reopen's entry reads the CLI's resume record, which can walk its
+    // conversation folders: after this call, not before the agent is gone.
+    QTimer::singleShot(0, this, [this, id] {
+        const auto found =
+            std::find_if(closing_.begin(), closing_.end(),
+                         [&id](const ClosingAgent& value) { return value.item->agentId() == id; });
+        if (found != closing_.end())
+            rememberClosed(found->record, found->title, id);
+    });
     return true;
 }
 
+QStringList Workspace::closingAgentIds() const {
+    QStringList ids;
+    for (const auto& entry : closing_)
+        ids.append(entry.item->agentId());
+    return ids;
+}
+std::vector<Workspace::ClosingAgent>::iterator Workspace::closingEntry(const Agent* item) {
+    return std::find_if(closing_.begin(), closing_.end(),
+                        [item](const ClosingAgent& entry) { return entry.item.get() == item; });
+}
+// The service hangs up the process, then sends SIGTERM at 1.5 s and SIGKILL
+// at 3 s (PtyProcess::hangup) and reports `ended` as it stops. Ten seconds
+// covers that escalation and a loaded machine; past it, a service that still
+// runs is holding a live agent, which must not stay invisible.
+void Workspace::armCloseDeadline(ClosingAgent& entry) {
+    entry.serial = ++closing_serial_;
+    QTimer::singleShot(
+        close_deadline_, this,
+        [this, guarded = QPointer<Agent>(entry.item.get()), serial = entry.serial] {
+            if (!guarded)
+                return;
+            const auto found = closingEntry(guarded);
+            if (found == closing_.end() || found->serial != serial)
+                return;
+            if (!serviceRunning(found->record.endpoint)) {
+                endClosing(guarded);
+                return;
+            }
+            const auto seconds = std::chrono::ceil<std::chrono::seconds>(close_deadline_).count();
+            returnClosing(guarded,
+                          QStringLiteral("%1 did not end within %2 s of closing, so it is "
+                                         "back in its place and may still be running. Exit "
+                                         "it inside the agent, then close it.")
+                              .arg(found->title)
+                              .arg(seconds));
+        });
+}
+
 void Workspace::finishClosing(Agent* item) {
-    if (!item->closing())
+    const auto found = closingEntry(item);
+    if (found == closing_.end())
         return;
     const auto state = item->connectionState();
+    const bool failed_state =
+        state == QStringLiteral("disconnected") || state == QStringLiteral("replaced");
+    if (!failed_state)
+        found->attempted = true;
+    if (state == QStringLiteral("ready") && !found->terminate_sent) {
+        // Read back mid-close after a relaunch and reattached: ask again.
+        if (!item->terminate()) {
+            returnClosing(item, QStringLiteral("lapis could not finish closing %1 after "
+                                               "restarting; it is back in its place.")
+                                    .arg(found->title));
+            return;
+        }
+        found->terminate_sent = true;
+        armCloseDeadline(*found);
+        return;
+    }
+    const QPointer<Agent> guarded(item);
     if (state == QStringLiteral("ended")) {
-        const QPointer<Agent> guarded(item);
         // Remove outside the connection's own signal delivery.
         QMetaObject::invokeMethod(
             this,
             [this, guarded] {
-                if (guarded && guarded->closing() && removeAgent(guarded->agentId()))
-                    return;
                 if (guarded)
-                    guarded->setClosing(false);
+                    endClosing(guarded);
             },
             Qt::QueuedConnection);
         return;
     }
-    if (state == QStringLiteral("disconnected") || state == QStringLiteral("replaced")) {
-        // A session service older than the close request rejects it and drops
-        // this view while its agent keeps running: reattach and say so.
-        item->setClosing(false);
-        fail(QStringLiteral("This agent's session service predates closing from lapis, so the "
-                            "agent is still running. Exit it inside the agent, then close it."));
-        item->reconnect();
-    }
+    if (!failed_state || !found->attempted)
+        return;
+    QMetaObject::invokeMethod(
+        this,
+        [this, guarded, restored = found->restored] {
+            // A connection starting again passes through "disconnected" first.
+            if (!guarded || closingEntry(guarded) == closing_.end() ||
+                (guarded->connectionState() != QStringLiteral("disconnected") &&
+                 guarded->connectionState() != QStringLiteral("replaced")))
+                return;
+            // The service owns the process: once it is gone, so is the agent.
+            if (!serviceRunning(closingEntry(guarded)->record.endpoint)) {
+                endClosing(guarded);
+                return;
+            }
+            // A session service older than the close request rejects it and
+            // drops this view while its agent keeps running: bring it back,
+            // reattach and say so.
+            returnClosing(guarded,
+                          restored ? QStringLiteral("lapis could not reattach to finish closing "
+                                                    "this agent after restarting; it is still "
+                                                    "running and back in its place.")
+                                   : QStringLiteral("This agent's session service predates "
+                                                    "closing from lapis, so the agent is still "
+                                                    "running. Exit it inside the agent, then "
+                                                    "close it."));
+            guarded->reconnect();
+        },
+        Qt::QueuedConnection);
+}
+
+void Workspace::endClosing(Agent* item) {
+    const auto found = closingEntry(item);
+    if (found == closing_.end())
+        return;
+    auto entry = std::move(*found);
+    closing_.erase(found);
+    qInfo().noquote() << "Closed" << entry.title << "after"
+                      << (entry.since.isValid() ? entry.since.elapsed() : 0) << "ms";
+    // A failed save leaves it under "closing"; the next start drops it once
+    // its service is gone.
+    if (!save())
+        emit errorChanged();
+    entry.item.release()->deleteLater();
+}
+
+void Workspace::returnClosing(Agent* item, const QString& message) {
+    const auto found = closingEntry(item);
+    if (found == closing_.end())
+        return;
+    auto entry = std::move(*found);
+    closing_.erase(found);
+    const auto id = item->agentId();
+    item->setClosing(false);
+    disconnect(item, nullptr, this, nullptr);
+    if (category(entry.record.category) == nullptr)
+        entry.record.category = active_category_;
+    auto position = std::find_if(items_.begin(), items_.end(), [&](const auto& value) {
+        return !entry.before.isEmpty() && value->agentId() == entry.before;
+    });
+    if (position == items_.end())
+        position =
+            items_.begin() + static_cast<std::ptrdiff_t>(std::min(entry.index, items_.size()));
+    items_.insert(position, std::move(entry.item));
+    agents_.insert(id, entry.record);
+    watch(item);
+    if (std::erase_if(closed_, [&id](const ClosedAgent& closed) { return closed.agent_id == id; }) >
+        0)
+        emit closedChanged();
+    qWarning().noquote() << "Close failed; returned" << entry.title << "-" << message;
+    if (!save())
+        emit errorChanged();
+    changed();
+    fail(message);
 }
 void Agent::restoreUnseen(bool unseen, qint64 neededAtMs) {
     needed_at_ms_ = std::max<qint64>(0, neededAtMs);
@@ -3330,6 +4013,8 @@ void Agent::restoreUnseen(bool unseen, qint64 neededAtMs) {
     if (unseen_ == unseen)
         return;
     unseen_ = unseen;
+    if (!unseen)
+        setDotVisible(false);
     emit unseenChanged();
 }
 void Agent::setUnseen(bool unseen) {
@@ -3339,7 +4024,16 @@ void Agent::setUnseen(bool unseen) {
     unseen_ = unseen;
     if (unseen)
         needed_at_ms_ = QDateTime::currentMSecsSinceEpoch();
+    else
+        setDotVisible(false);
     emit unseenChanged();
+}
+void Agent::setDotVisible(bool visible) {
+    visible = visible && unseen_;
+    if (dot_visible_ == visible)
+        return;
+    dot_visible_ = visible;
+    emit dotVisibleChanged();
 }
 
 void Agent::noteOutput() {
@@ -3378,8 +4072,11 @@ void Agent::noteOutput() {
 //   already marked.
 // - Restarts keep marks (restoreMarks); a turn that ended while no window ran
 //   is marked once (watchFinishWhileAway).
-// - Tab, the chime and agent_state.json read this mark; the window does not
-//   draw it. The status mark shows only what the agent is doing.
+// - Tab, the chime and agent_state.json read this mark. The window draws only
+//   the sidebar dot (dotVisible): a confirmed finished turn (Need::finished,
+//   or Need::away an observer reported), never quiet output. It clears with
+//   the mark or when a new turn starts. The status mark shows only what the
+//   agent is doing.
 namespace {
 bool transient_kind(const QString& kind) {
     return kind == QLatin1String("connecting") || kind == QLatin1String("unknown") ||
@@ -3401,22 +4098,31 @@ void Workspace::logMark(const Agent* item, const char* event, const QString& why
                {QStringLiteral("status"), item->statusKind()},
                {QStringLiteral("why"), why}});
 }
-QString Workspace::markNeedsYou(Agent* item, Need need) {
+QString Workspace::markNeedsYou(Agent* item, Need need, bool confirmed) {
     const auto why = need == Need::finished  ? QStringLiteral("finished")
                      : need == Need::quiet   ? QStringLiteral("quiet")
                      : need == Need::request ? QStringLiteral("request")
                                              : QStringLiteral("away");
+    // Quiet output and requests never light the dot; requests have their mark.
+    const bool dot = need == Need::finished || (need == Need::away && confirmed);
     if (looking(item)) {
         logMark(item, "seen", QStringLiteral("looking: ") + why);
         return QStringLiteral("looking");
     }
-    if (item->unseen())
+    if (item->unseen()) {
+        // Already unseen (quiet output marked it first): a confirmed end of
+        // the same turn still lights the dot.
+        if (dot)
+            item->setDotVisible(true);
         return QStringLiteral("waiting");
+    }
     if (need != Need::request && unchanged_ && unchanged_(item)) {
         logMark(item, "seen", QStringLiteral("unchanged: ") + why);
         return QStringLiteral("unchanged");
     }
     item->setUnseen(true);
+    if (dot)
+        item->setDotVisible(true);
     logMark(item, "unseen", why);
     return QStringLiteral("marked");
 }
@@ -3435,6 +4141,9 @@ void Workspace::noteStatus(Agent* item) {
     last_kind_.insert(item, now);
     if (previous == now)
         return;
+    // A new turn: the last one's dot has served its purpose.
+    if (now == QLatin1String("working"))
+        item->setDotVisible(false);
     // A turn waiting on a request is still the turn.
     const bool in_turn =
         previous == QLatin1String("working") || previous == QLatin1String("waiting");
@@ -3462,14 +4171,14 @@ Agent::StatusSource Workspace::statusSource(const AgentRecord& agent) {
                                                             : Agent::StatusSource::output;
 }
 // Command-Shift-T brings it back, resuming its conversation where it can.
-void Workspace::rememberClosed(const AgentRecord& agent, const QString& title) {
+void Workspace::rememberClosed(const AgentRecord& agent, const QString& title, const QString& id) {
     if (fixture_mode_)
         return;
     auto plan = restoredLaunch(agent);
     if (!plan)
         return;
     closed_.push_back({agent.category, title, agent.harness, std::move(*plan),
-                       QFileInfo(agent.launch.program).fileName() == QStringLiteral("ssh")});
+                       QFileInfo(agent.launch.program).fileName() == QStringLiteral("ssh"), id});
     if (closed_.size() > 10)
         closed_.erase(closed_.begin());
     emit closedChanged();
@@ -3535,6 +4244,8 @@ QJsonObject Workspace::saveMarks() const {
         QJsonObject mark{{QStringLiteral("neededAtMs"), item->neededAtMs()}};
         if (item->unseen())
             mark.insert(QStringLiteral("unseen"), true);
+        if (item->dotVisible())
+            mark.insert(QStringLiteral("dot"), true);
         if (working)
             mark.insert(QStringLiteral("working"), true);
         if (const auto conversation = agentConversation(item->agentId()); !conversation.isEmpty())
@@ -3572,6 +4283,9 @@ void Workspace::restoreMarks(const QJsonObject& marks) {
                                                               : item->neededAtMs());
         if (unseen)
             logMark(item, "unseen", QStringLiteral("restored"));
+        // Only a confirmed turn's dot comes back; a quiet mark stays undrawn.
+        if (mark.value(QStringLiteral("dot")).toBool())
+            item->setDotVisible(true);
         if (mark.value(QStringLiteral("working")).toBool())
             watchFinishWhileAway(item, recent);
     }
@@ -3592,7 +4306,7 @@ void Workspace::watchFinishWhileAway(Agent* item, bool recent) {
             (kind == QLatin1String("idle") && item->statusSource() != Agent::StatusSource::output);
         if (kind != QLatin1String("finished") && kind != QLatin1String("idle"))
             return;
-        markNeedsYou(item, Need::away);
+        markNeedsYou(item, Need::away, observed);
         if (observed && recent)
             emit finishedWhileAway(item);
     };
@@ -3600,6 +4314,109 @@ void Workspace::watchFinishWhileAway(Agent* item, bool recent) {
     // The status may already have arrived.
     if (settledKind(item->statusKind()))
         check();
+}
+
+// agy's turns from its transcript ---------------------------------------------
+
+void Workspace::checkAgyTurns() {
+    QSet<QString> present;
+    for (const auto& item : items_) {
+        const auto& id = item->agentId();
+        const auto entry = agents_.constFind(id);
+        if (entry == agents_.cend() || entry->harness != QLatin1String("agy"))
+            continue;
+        present.insert(id);
+        checkAgyTurn(item.get(), agy_turns_[id]);
+    }
+    for (auto state = agy_turns_.begin(); state != agy_turns_.end();)
+        state = present.contains(state.key()) ? std::next(state) : agy_turns_.erase(state);
+}
+
+// Cohesive parser flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void Workspace::checkAgyTurn(Agent* item, AgyTurns& state) {
+    const auto& id = item->agentId();
+    // The path is looked up again every 30 s (or each tick while unknown):
+    // the conversation may change after /new or a resume.
+    if (state.path.isEmpty() || --state.resolve_in <= 0) {
+        state.resolve_in = 15;
+        auto full =
+            fixture_mode_ ? fixture_files_.value(id)
+            : remoteAgent(id)
+                ? (remote_threads_ != nullptr ? remote_threads_->mirroredFile(id) : QString())
+                : knownConversationFile(id);
+        if (!full.isEmpty()) {
+            // The compact transcript beside transcript_full.jsonl is smaller.
+            const auto compact = QFileInfo(full).dir().filePath(QStringLiteral("transcript.jsonl"));
+            if (QFileInfo(full).fileName() == QLatin1String("transcript_full.jsonl") &&
+                QFileInfo(compact).isFile())
+                full = compact;
+        }
+        if (full != state.path)
+            state =
+                AgyTurns{.path = full, .size = -1, .step = -1, .resolve_in = 15, .primed = false};
+    }
+    if (state.path.isEmpty())
+        return;
+    const QFileInfo info(state.path);
+    const auto size = info.size();
+    if (size == state.size || size <= 0)
+        return;
+    // A file that shrank was rewritten: its steps are read afresh.
+    const bool first_sight = !state.primed || size < state.size;
+    if (size < state.size)
+        state.step = -1;
+    state.primed = true;
+    state.size = size;
+    QFile file(state.path);
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    constexpr qint64 tail_bytes = qint64{64} * 1024;
+    const auto offset = std::max<qint64>(0, size - tail_bytes);
+    if (!file.seek(offset))
+        return;
+    auto lines = file.read(size - offset).split('\n');
+    // The last piece is unfinished (or empty after the final newline); the
+    // first is cut when the tail starts mid-file.
+    lines.removeLast();
+    if (offset > 0 && !lines.isEmpty())
+        lines.removeFirst();
+    const auto seen = state.step;
+    bool new_input = false;
+    QJsonObject last;
+    for (const auto& line : lines) {
+        if (line.trimmed().isEmpty())
+            continue;
+        const auto record = QJsonDocument::fromJson(line).object();
+        if (record.isEmpty())
+            continue;
+        last = record;
+        const auto index = record.value(QLatin1String("step_index"));
+        if (!index.isDouble())
+            continue;
+        const auto step = static_cast<qint64>(index.toDouble());
+        if (step <= seen)
+            continue;
+        state.step = std::max(state.step, step);
+        if (record.value(QLatin1String("type")).toString() == QLatin1String("USER_INPUT"))
+            new_input = true;
+    }
+    // History already written when first seen marks nothing.
+    if (first_sight)
+        return;
+    if (new_input)
+        item->setDotVisible(false);
+    const auto step = last.value(QLatin1String("step_index"));
+    const bool final_reply =
+        last.value(QLatin1String("type")).toString() == QLatin1String("PLANNER_RESPONSE") &&
+        last.value(QLatin1String("status")).toString() == QLatin1String("DONE") &&
+        last.value(QLatin1String("tool_calls")).toArray().isEmpty() &&
+        !last.value(QLatin1String("content")).toString().trimmed().isEmpty() && step.isDouble() &&
+        static_cast<qint64>(step.toDouble()) > seen;
+    if (!final_reply)
+        return;
+    emit needsYou(item, markNeedsYou(item, Need::finished));
+    emit turnFinished(item);
 }
 
 QJsonArray Workspace::saveClosed() const {

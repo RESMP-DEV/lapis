@@ -3,10 +3,10 @@
 
 #include "config.hpp"
 #include "conversation_owner.hpp"
-#include "factory_state.hpp"
 #include "harness_catalog.hpp"
 #include "harness_models.hpp"
 #include "history_strip.hpp"
+#include "remote_threads.hpp"
 #include "tab_ranker.hpp"
 #include <lapis/session/terminal.hpp>
 
@@ -40,7 +40,6 @@
 #include <set>
 #include <vector>
 
-class QFileSystemWatcher;
 class QProcess;
 
 namespace lapis::desktop {
@@ -81,14 +80,19 @@ class Agent final : public QObject {
     Q_PROPERTY(qreal historyPosition READ historyPosition NOTIFY historyChanged)
     Q_PROPERTY(qreal historySpan READ historySpan NOTIFY historyChanged)
     Q_PROPERTY(QColor accent READ accent CONSTANT)
-    // True while a close request waits for the process to end; cleared if the
-    // service rejects the close and the agent remains attached.
+    // True while a close request waits for the process to end, when the
+    // agent is already out of every list (Workspace::closeAgent); cleared if
+    // the close fails and the agent returns.
     Q_PROPERTY(bool closing READ closing NOTIFY statusChanged)
     // Finished a turn or started needing a response while the person was not
     // looking at it; cleared for good once they look (Workspace::looking).
-    // Bookkeeping for Tab, the chime and agent_state.json; the window does not
-    // draw it.
+    // Bookkeeping for Tab, the chime and agent_state.json; the window draws
+    // only its confirmed subset (dotVisible).
     Q_PROPERTY(bool unseen READ unseen NOTIFY unseenChanged)
+    // The sidebar's solid dot: an unseen mark from a confirmed finished turn
+    // (an observer's word, or agy's transcript ending a turn), never from
+    // quiet output. Clears with the unseen mark and when a new turn starts.
+    Q_PROPERTY(bool dotVisible READ dotVisible NOTIFY dotVisibleChanged)
   public:
     Agent(QString title, QString directory, QString activity, QColor accent,
           std::string_view content);
@@ -131,6 +135,9 @@ class Agent final : public QObject {
     // A mark an earlier window saved: unseen or not, and when it began to
     // need you. Restoring emits unseenChanged and nothing else.
     void restoreUnseen(bool unseen, qint64 neededAtMs);
+    [[nodiscard]] bool dotVisible() const { return dot_visible_; }
+    // Shown only while unseen: clearing the unseen mark clears it too.
+    void setDotVisible(bool visible);
     // When it last began to need you (ms since the epoch); 0 before that.
     [[nodiscard]] qint64 neededAtMs() const { return needed_at_ms_; }
     // Where activity comes from: a service-side observer (Claude Code's hook
@@ -211,6 +218,10 @@ class Agent final : public QObject {
     // Sends queued scroll-back debt forward in bounded wheel messages.
     void returnProgramToBottom();
     void resizeTerminal(session::TerminalSize size);
+    // Off the stage: sizes the agent to the stage's grid unless another
+    // device holds it (see LiveConnection::fitInBackground). True when a
+    // resize went out.
+    bool fitTerminalInBackground(session::TerminalSize size);
     // Someone is at this window: take the size back from another device.
     void claimTerminalSize();
     [[nodiscard]] QString statusLabel() const;
@@ -269,6 +280,7 @@ class Agent final : public QObject {
     void attentionChanged();
     void attentionArrived();
     void unseenChanged();
+    void dotVisibleChanged();
     void pasteResult(quint64 requestId, bool queued, bool submit, const QString& message);
 
   private:
@@ -287,6 +299,7 @@ class Agent final : public QObject {
     QString updating_;
     bool unseen_{};
     bool restored_unseen_{};
+    bool dot_visible_{};
     qint64 needed_at_ms_{};
     StatusSource status_source_{StatusSource::observer};
     // Output estimate: several frames close together read as activity, and a
@@ -300,6 +313,9 @@ class Agent final : public QObject {
     // Shows the strip's view once its pages are here, fetching the next one
     // it lacks.
     void showStrip();
+    // With the view shown, fetches the nearest page around it the strip
+    // lacks, one at a time, so scrolling on finds its rows already here.
+    void prefetchHistory();
     // Moves past the strip's oldest row: a service that does not place its
     // pages has older ones to put on top.
     void extendStrip();
@@ -337,6 +353,16 @@ class Agent final : public QObject {
     // The screen when browsing was asked for: the archive answering is at
     // least as new, so it can repeat rows the screen shows but never miss one.
     std::optional<session::TerminalSnapshot> strip_screen_;
+    // The outstanding request fetches a page near the view ahead of need; it
+    // neither holds the view nor reads as pending history.
+    bool history_prefetching_{};
+    // Pages from the last browse, kept across returning to live. Eviction
+    // drops a session's oldest rows, which moves every kept row by the same
+    // count, so they rejoin a later browse once a page fetched then carries
+    // the ID of one of them: that page's place gives the shift.
+    std::vector<HistoryStrip::Page> strip_reuse_;
+    QString strip_reuse_session_;
+    void reuseKeptPages(quint64 page_id, std::uint64_t offset);
     int strip_rows_asked_{};
     quint64 strip_oldest_page_{};
     bool strip_extending_{};
@@ -441,14 +467,9 @@ class Workspace final : public QObject {
     // The visual view's conversation: the stage sets its path to an agent's
     // conversationFile() while that agent shows as a thread.
     Q_PROPERTY(QObject* transcript READ transcript CONSTANT)
-    // Factory view (workspace_factory.cpp): one orchestrator conversation and
-    // every other agent in four pipeline stages.
-    Q_PROPERTY(QString homeAgentId READ homeAgentId NOTIFY homeAgentChanged)
-    Q_PROPERTY(
-        lapis::desktop::Agent* effectiveHomeAgent READ effectiveHomeAgent NOTIFY homeAgentChanged)
-    Q_PROPERTY(QVariantList attentionInbox READ attentionInbox NOTIFY attentionInboxChanged)
-    Q_PROPERTY(QVariantList factoryPipeline READ factoryPipeline NOTIFY factoryPipelineChanged)
-    Q_PROPERTY(QVariantMap factorySummary READ factorySummary NOTIFY factoryPipelineChanged)
+    // Counts the CLIs' model lists changing; bindings that read
+    // availableHarnesses or pickerModels name it to follow them.
+    Q_PROPERTY(int modelsRevision READ modelsRevision NOTIFY modelsChanged)
   public:
     explicit Workspace(WorkspaceMode mode = WorkspaceMode::live, WorkspaceOptions options = {});
     ~Workspace() override;
@@ -456,6 +477,25 @@ class Workspace final : public QObject {
     [[nodiscard]] QString homeDirectory() const;
     Q_INVOKABLE [[nodiscard]] QVariantList availableHarnesses() const;
     [[nodiscard]] std::vector<ModelChoice> modelChoices(const QString& harness) const;
+    // The visual view's model picker for a CLI (picker_models over
+    // modelChoices): every entry, each {id, name, resolved, levels: [{effort,
+    // id}]}, a family's levels carrying the id that selects each.
+    Q_INVOKABLE [[nodiscard]] QVariantList pickerModels(const QString& harness) const;
+    // What an agent runs before its conversation file reports it, for the
+    // visual view's bar (TranscriptModel's shown `started`): {model, effort,
+    // resolved, from}. From its launch words first (launched_model; a
+    // remote agent's command there too; an agy model id's level as its
+    // effort), `from` "launch". With no model there, a local agent's CLI
+    // default: agy's saved default (`from` "settings"), else the entry its
+    // list marks default, else the first the new-agent form would preselect
+    // (`from` "list"). A remote agent's CLI default is that machine's and
+    // is not looked up here. `resolved` is the API id the CLI's list gives
+    // the model. Empty when nothing is known.
+    Q_INVOKABLE [[nodiscard]] QVariantMap agentModel(const QString& id) const;
+    // Asks the CLIs for their models again when the last ask is over a
+    // minute old (a picker opening); the answer arrives later.
+    Q_INVOKABLE void refreshModels();
+    [[nodiscard]] int modelsRevision() const { return models_revision_; }
     Q_INVOKABLE [[nodiscard]] QString displayPath(const QString& directory) const;
     [[nodiscard]] Agent* agent(const QString& id) const;
     // Development fixture v1 only. No calls are accepted in a live workspace.
@@ -514,7 +554,7 @@ class Workspace final : public QObject {
     Q_INVOKABLE [[nodiscard]] QVariantMap agentPlace(const QString& id) const;
     void setAgentDefaults(const AgentDefaults& defaults) { agent_defaults_ = defaults; }
     // Where the new-agent forms' model lists come from; lapis keeps it.
-    void setHarnessModels(const HarnessModels* models) { harness_models_ = models; }
+    void setHarnessModels(HarnessModels* models);
     // Starts an agent; returns its id, or "" with workspaceError(). Without
     // `select` the category's selection is left alone, so an agent started
     // from another device never takes the stage from a shown agent.
@@ -524,11 +564,19 @@ class Workspace final : public QObject {
     [[nodiscard]] bool holdsRegistry() const {
         return registry_lock_ != nullptr && registry_lock_->isLocked();
     }
-    // Close an agent. A reachable agent is ended through its session
-    // service first and closes once the process exits. An unreachable one
-    // stays unless `abandon` accepts that it may still be running outside
-    // lapis.
+    // Close an agent. A reachable agent leaves every list at once, within
+    // this call, while its session service ends the process in the
+    // background; it returns to its place with an error if the close fails
+    // (the service refuses, or no `ended` arrives within the close deadline
+    // while the service still runs). An unreachable one stays unless
+    // `abandon` accepts that it may still be running outside lapis.
     Q_INVOKABLE bool closeAgent(const QString& id, bool abandon = false);
+    // Agents closed but not yet ended, hidden from every list.
+    [[nodiscard]] QStringList closingAgentIds() const;
+    // How long a closed agent may take to end before it returns (10 s).
+    void setCloseDeadlineForTesting(std::chrono::milliseconds deadline) {
+        close_deadline_ = deadline;
+    }
     Q_INVOKABLE bool restartAgent(const QString& id);
     // Ends an agent's CLI and starts it again in its card, resuming its
     // conversation as a restart does: a CLI rereads its settings (Claude
@@ -555,10 +603,44 @@ class Workspace final : public QObject {
     // Antigravity's transcript_full.jsonl. The conversation lapis knows
     // (observer, notify or hook record, the pinned one, or the resumed one)
     // names it. For Codex and Antigravity this first finds and pins the one
-    // the agent's own process is writing (conversation_owner.hpp). Empty for
-    // an agent on another machine, a CLI the view cannot read, or before the
-    // CLI saved anything.
+    // the agent's own process is writing (conversation_owner.hpp). For a
+    // Claude Code agent on another machine it is this Mac's mirror of the
+    // file there (RemoteThreads), once data arrived; asking starts or keeps
+    // its helper. Empty for another CLI over ssh, a CLI the view cannot read,
+    // or before the CLI saved anything.
     Q_INVOKABLE [[nodiscard]] QString conversationFile(const QString& id);
+    // Whether the visual view can show this agent as a thread: a Claude
+    // Code, Codex or Antigravity agent on this Mac, whose file
+    // conversationFile finds once its CLI saved something, or a Claude Code
+    // agent on another machine unless its mirror failed with nothing cached.
+    // Before the file shows the view shows an empty thread.
+    Q_INVOKABLE [[nodiscard]] bool visualSupported(const QString& id) const;
+    // Why an agent on another machine cannot show (or follow) its thread now:
+    // no python3 there, ssh needs a password, no conversation file there yet,
+    // the connection was lost. Empty when nothing is wrong or not known.
+    Q_INVOKABLE [[nodiscard]] QString visualUnavailable(const QString& id) const;
+    // The person's own view for one agent: "thread" or "terminal" (the
+    // thread's Thread switch, the one over its terminal, Commands, Escape in
+    // the thread), or "" to follow visual.all. Saved with the agent in the
+    // registry, so it holds across restarts; viewChanged reports a change.
+    Q_INVOKABLE [[nodiscard]] QString agentView(const QString& id) const;
+    // Records `view` ("thread", "terminal" or "" to forget) for an agent;
+    // false for an unknown agent or view, or when the registry cannot save.
+    Q_INVOKABLE bool setAgentView(const QString& id, const QString& view);
+    // A remote agent's mirror for the view (RemoteThreads::state); empty for
+    // an agent on this Mac.
+    Q_INVOKABLE [[nodiscard]] QVariantMap remoteThreadState(const QString& id) const;
+    // The folder the view names and resolves paths against: the launch
+    // folder on this Mac, or the folder on the agent's machine as its
+    // command names it ("~/proj"), never resolved here.
+    Q_INVOKABLE [[nodiscard]] QString visualFolder(const QString& id) const;
+    // Copies a file the composer attaches to the agent's machine (see
+    // RemoteThreads::upload): {token} while it goes, or {error}.
+    // attachmentUploaded reports where it landed.
+    Q_INVOKABLE QVariantMap uploadAttachment(const QString& id, const QString& local);
+    // visual.remoteCacheMB: the mirrors' disk budget.
+    void setRemoteCacheMB(int mb);
+    [[nodiscard]] RemoteThreads* remoteThreads() const { return remote_threads_; }
     // Copies an agent's conversation up to `record` (a saved record's uuid;
     // `before` stops just ahead of it) into a new conversation beside it and
     // returns the new id for resumeAgent, or empty.
@@ -661,40 +743,22 @@ class Workspace final : public QObject {
     void setHarnessUpdatesOff(QSet<QString> harnesses) {
         harness_updates_off_ = std::move(harnesses);
     }
-    // The orchestrator the person pinned (saved in the registry), or empty.
-    [[nodiscard]] const QString& homeAgentId() const { return home_agent_id_; }
-    // The pinned agent while it is open; else the agy agent chosen before
-    // while it stays open, else the most recently active agy agent on this
-    // Mac, else the stage agent. Once chosen, an automatic choice stays
-    // while it is open, so the orchestrator does not follow the stage.
-    [[nodiscard]] Agent* effectiveHomeAgent() const;
-    // Pins `agentId` as the orchestrator; empty unpins. False for an agent
-    // that is not open or a registry that cannot be saved.
-    Q_INVOKABLE bool setHomeAgent(const QString& agentId);
     // The agent a citation names: lapis://agent/<id or unique prefix> or
     // conversation://<conversation id or unique prefix>; empty for none.
     Q_INVOKABLE [[nodiscard]] QString resolveAgentLink(const QString& link) const;
-    // Agents other than the orchestrator with a request pending, oldest first.
-    [[nodiscard]] QVariantList attentionInbox() const;
-    // Every agent but the orchestrator, by stage then sidebar order (see
-    // factory_state.hpp for the stage rules and the judge's file).
-    [[nodiscard]] QVariantList factoryPipeline() const;
-    [[nodiscard]] QVariantMap factorySummary() const;
-    // <registry folder>/factory_state.json; empty without a registry.
-    [[nodiscard]] const QString& factoryStatePath() const { return factory_state_path_; }
-    // Reads the judge's file again now (it is also watched).
-    Q_INVOKABLE void reloadFactoryState();
-    // Fixture workspaces only, for tests and captures: another sample agent,
-    // a conversation file to show for one, and where the judge's file is.
+    // Fixture workspaces only, for tests and captures: another sample agent
+    // and a conversation file to show for one.
     bool addFixtureAgent(const QString& id, const QString& title, const QString& category,
                          const QString& harness, const QString& content);
     bool setFixtureConversation(const QString& id, const QString& file);
-    void setFactoryStatePath(const QString& path);
+    // One pass of the agy transcript check the two-second timer runs.
+    void checkAgyTurnsForTesting() { checkAgyTurns(); }
+    // The command a fixture agent was started with, as a saved agent keeps
+    // it (agentModel reads it); never run.
+    bool setFixtureLaunch(const QString& id, const QString& program, const QStringList& arguments);
   signals:
-    void homeAgentChanged();
-    void attentionInboxChanged();
-    void factoryPipelineChanged();
     void focusChanged();
+    void modelsChanged();
     // A Codex or Claude turn ended; terminal agents' output pauses do not count.
     // A new request for you arrives here too, once its attention is applied.
     void turnFinished(lapis::desktop::Agent* item);
@@ -714,8 +778,23 @@ class Workspace final : public QObject {
     void parkedChanged();
     // A turn that ended while no window watched (see restoreMarks).
     void finishedWhileAway(lapis::desktop::Agent* item);
+    // A remote agent's thread changed: its file, support or state.
+    void remoteThreadChanged(const QString& agentId);
+    // An agent's own view choice changed (setAgentView).
+    void viewChanged(const QString& agentId);
+    // An attachment upload (uploadAttachment) moved on or ended: `remote`
+    // is its path on the agent's machine, or empty with `error`.
+    void attachmentProgress(const QString& token, double fraction);
+    void attachmentUploaded(const QString& token, const QString& remote, const QString& error);
 
   private:
+    RemoteThreads* remote_threads_{}; // child; null without a registry
+    [[nodiscard]] std::optional<RemoteThreads::Target> remoteTarget(const QString& id) const;
+    [[nodiscard]] bool remoteAgent(const QString& id) const;
+    // The mirrors live beside the registry (<runtime>/remote); the
+    // transcript learns which threads are remote, so it never resolves their
+    // paths on this Mac.
+    void setupRemoteThreads();
     [[nodiscard]] static QString rootDirectory();
     [[nodiscard]] static QString defaultEndpoint();
     std::vector<std::unique_ptr<Agent>> items_;
@@ -723,7 +802,8 @@ class Workspace final : public QObject {
     QSet<QString> harness_updates_off_;
     AgentDefaults agent_defaults_;
     QString ssh_config_{QDir::home().filePath(QStringLiteral(".ssh/config"))};
-    const HarnessModels* harness_models_{};
+    HarnessModels* harness_models_{};
+    int models_revision_{};
     bool restore_agents_{};
     bool update_harnesses_{};
     bool headless_{};
@@ -775,6 +855,9 @@ class Workspace final : public QObject {
         // CLI has not named it (agy never does; Codex before its first turn
         // ends): kept, and resumed on restart, until the process holds another.
         QString conversation{};
+        // "thread" or "terminal" when the person chose one for this agent
+        // (agentView); empty follows visual.all.
+        QString view{};
     };
     std::vector<Category> categories_;
     QMap<QString, AgentRecord> agents_;
@@ -845,7 +928,51 @@ class Workspace final : public QObject {
     void loadCategories(const QJsonArray& groups);
     static void loadManagedResume(const QJsonValue& value, AgentRecord& agent);
     void loadAgents(const QJsonArray& agents);
+    // One saved agent record and the card it restores; throws when invalid.
+    // `taken` holds the ids already read, which a duplicate may not reuse.
+    std::pair<AgentRecord, std::unique_ptr<Agent>> readAgent(const QJsonObject& object,
+                                                             const QSet<QString>& taken) const;
+    void loadClosing(const QJsonArray& closing);
+    // An agent closed from the window whose process has not yet ended: gone
+    // from every list the window, the phone and agent_state.json show, kept
+    // here with its connection until its service reports `ended`. The
+    // registry saves it under "closing", which earlier builds and the phone
+    // gateway ignore, so a relaunch mid-close neither shows nor restarts it.
+    struct ClosingAgent {
+        std::unique_ptr<Agent> item;
+        AgentRecord record;
+        QString title;
+        // Where it returns if the close fails: in front of the agent that
+        // followed it, else at its old index.
+        std::size_t index{};
+        QString before;
+        // Which close (or deadline) is current; a stale deadline is ignored.
+        quint64 serial{};
+        // Read back from the registry: it reattaches before ending again.
+        bool restored{};
+        bool terminate_sent{};
+        // Its connection has tried to attach since the close began; before
+        // that, "disconnected" is only the state a new card starts in.
+        bool attempted{};
+        QElapsedTimer since;
+    };
+    std::vector<ClosingAgent> closing_;
+    quint64 closing_serial_{};
+    QJsonArray unreadable_closing_;
+    std::chrono::milliseconds close_deadline_{std::chrono::seconds(10)};
+    std::vector<ClosingAgent>::iterator closingEntry(const Agent* item);
+    // Removes the agent from items_ and agents_ and moves each category's
+    // selection of it to its neighbour; nothing is saved or deleted.
+    ClosingAgent takeAgent(std::vector<std::unique_ptr<Agent>>::iterator position);
+    // The per-agent bookkeeping dropped once an agent leaves the lists.
+    void forgetAgent(const QString& id, const Agent* item);
+    void armCloseDeadline(ClosingAgent& entry);
     void finishClosing(Agent* item);
+    // The process ended: drop the closing agent and save.
+    void endClosing(Agent* item);
+    // The close failed: the agent returns to its place, still running, and
+    // `message` says so.
+    void returnClosing(Agent* item, const QString& message);
     [[nodiscard]] static Agent::StatusSource statusSource(const AgentRecord& agent);
     [[nodiscard]] static QStringList savedArguments(const QJsonValue& value);
     static void applyStartupDefaults(const AgentRecord& agent, ResumeLaunch& plan);
@@ -857,10 +984,13 @@ class Workspace final : public QObject {
         QString harness;
         ResumeLaunch plan;
         bool remote{};
+        // The closed agent's id, in memory only: a close that fails takes
+        // its reopen entry back.
+        QString agent_id{};
     };
     // Newest last; at most ten.
     std::vector<ClosedAgent> closed_;
-    void rememberClosed(const AgentRecord& agent, const QString& title);
+    void rememberClosed(const AgentRecord& agent, const QString& title, const QString& id = {});
     // Marks an agent saved at work as finished if its first settled status
     // after the restart is not work; `recent` also reports finishedWhileAway.
     void watchFinishWhileAway(Agent* item, bool recent);
@@ -871,7 +1001,24 @@ class Workspace final : public QObject {
     QHash<const Agent*, QString> last_kind_;
     // Why an agent may need the person; the one rule that marks it unseen.
     enum class Need : std::uint8_t { finished, quiet, request, away };
-    QString markNeedsYou(Agent* item, Need need);
+    // `confirmed` says an away turn was an observer's word (a finished one
+    // always is): only a confirmed turn lights the sidebar dot.
+    QString markNeedsYou(Agent* item, Need need, bool confirmed = false);
+    // agy's turns from its transcript, every two seconds: a final reply
+    // (PLANNER_RESPONSE, DONE, text and no tool calls) at a new step is a
+    // confirmed finished turn; new input (USER_INPUT) starts a turn. History
+    // already there when first seen marks nothing.
+    struct AgyTurns {
+        QString path;      // transcript.jsonl beside transcript_full.jsonl, else that
+        qint64 size{-1};   // when last read; unchanged costs one stat
+        qint64 step{-1};   // newest step_index read
+        int resolve_in{0}; // ticks until the path is looked up again
+        bool primed{};     // the file's history was read once
+    };
+    QHash<QString, AgyTurns> agy_turns_;
+    QTimer agy_turn_timer_;
+    void checkAgyTurns();
+    void checkAgyTurn(Agent* item, AgyTurns& state);
     void logMark(const Agent* item, const char* event, const QString& why) const;
     Looking looking_;
     Looking unchanged_;
@@ -952,6 +1099,15 @@ class Workspace final : public QObject {
     QTimer unsized_timer_;
     static constexpr int unsized_wait_ms = 3000;
     void startUnsized();
+    // When the stage's grid is told (at startup and after the window or the
+    // sidebar resize), live agents off the stage are sized to it too, one
+    // every background_fit_interval_ms, so switching to one shows it at once
+    // instead of resizing and redrawing it then.
+    std::vector<QPointer<Agent>> background_fits_;
+    QTimer background_fit_timer_;
+    static constexpr int background_fit_interval_ms = 200;
+    void queueBackgroundFits();
+    void fitNextInBackground();
     std::chrono::milliseconds reconnect_first_hold_{std::chrono::seconds(20)};
     std::optional<std::chrono::milliseconds> reconnect_wait_;
     void reconnectIfDropped(const QString& id);
@@ -972,33 +1128,8 @@ class Workspace final : public QObject {
     void retryConnectionsNow();
     int focused_index_{-1};
     bool fixture_mode_{};
-    // Factory view state (workspace_factory.cpp).
-    QString home_agent_id_;
-    mutable QString auto_home_id_;  // the automatic orchestrator, once chosen
-    mutable qint64 auto_home_at_{}; // when that choice last showed activity
-    QString published_home_id_;
-    QString published_pin_id_;
-    QString factory_state_path_;
-    factory::State factory_state_;
-    QFileSystemWatcher* factory_watcher_{};
-    QTimer factory_publish_;
-    mutable QTimer factory_expiry_;
-    // When each agent's settled status or requests last changed in this run.
-    QHash<QString, qint64> factory_changed_at_;
-    QHash<QString, QString> factory_kind_;
-    QHash<QString, bool> factory_attention_pending_;
+    // Fixture agents' conversation files (setFixtureConversation).
     QHash<QString, QString> fixture_files_;
-    mutable bool factory_dirty_{true};
-    mutable QVariantList factory_items_;
-    mutable QVariantMap factory_summary_;
-    mutable QVariantList attention_inbox_;
-    void setupFactory();
-    void watchFactory(Agent* item);
-    void scheduleFactory();
-    void publishFactory();
-    void rebuildFactory() const;
-    void watchFactoryFile();
-    [[nodiscard]] QString factoryAutoHome() const;
 };
 
 } // namespace lapis::desktop

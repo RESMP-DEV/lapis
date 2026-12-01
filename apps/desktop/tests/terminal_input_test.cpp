@@ -27,6 +27,7 @@
 #include <QObject>
 #include <QPointingDevice>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QSGRendererInterface>
 #include <QTemporaryDir>
 #include <QThread>
@@ -441,6 +442,65 @@ void size_returns_to_this_window() {
     surface.setDocument(nullptr);
     surface.setDocument(&f.document);
     require(resize_frames(peer) == claim, "Showing the agent on the stage did not claim the size");
+}
+
+// A stage that eases to a new width (the sidebar sliding) holds the agent's
+// grid and sends the final size once; an unheld stage sends each new grid.
+void held_resize_sends_once() {
+    Fixture f;
+    QQuickWindow window;
+    // Tall enough that the screen's width, not its height, sets its scale.
+    window.setGeometry(100, 100, 900, 1200);
+    lapis::desktop::TerminalSurface surface(window.contentItem());
+    surface.setSize(QSizeF(900, 1200));
+    f.document.startLive(f.endpoint, f.launch, wire::AttachMode::discover);
+    surface.setDocument(&f.document);
+    surface.setInteractive(true);
+    auto peer = f.accept();
+    static_cast<void>(f.request(peer));
+    f.hello(peer);
+    f.screen(peer);
+    static_cast<void>(resize_frames(peer));
+    const auto grid = [&] {
+        const auto size = surface.gridSize();
+        return lapis::session::TerminalSize{static_cast<std::uint16_t>(size.width()),
+                                            static_cast<std::uint16_t>(size.height())};
+    };
+    // Eighteen frames of a 296 px slide, as the stage's width eases.
+    const auto slide = [&](qreal from, qreal to) {
+        for (int frame = 1; frame <= 18; ++frame) {
+            const qreal t = frame / 18.0;
+            const qreal eased = 1 - (1 - t) * (1 - t) * (1 - t);
+            surface.setWidth(from + (to - from) * eased);
+            QCoreApplication::processEvents();
+        }
+    };
+    slide(900, 604);
+    const auto unheld = resize_frames(peer);
+    require(unheld.size() > 5, "An unheld stage did not follow its width");
+    require(unheld.back() == grid(), "An unheld stage did not end at its grid");
+
+    // The screen's scale shows in the cursor's height.
+    const auto cursor_height = [&] {
+        return surface.inputMethodQuery(Qt::ImCursorRectangle).toRectF().height();
+    };
+    const auto narrow_cursor = cursor_height();
+    surface.setHoldResize(true);
+    surface.setHoldScreen(true);
+    slide(604, 900);
+    require(resize_frames(peer).empty(), "A held stage resized the agent while it slid");
+    require(cursor_height() == narrow_cursor, "A held screen zoomed its glyphs with the stage");
+    require(surface.gridSize().width() > static_cast<int>(unheld.back().columns),
+            "A held stage did not track the grid it will request");
+    surface.setHoldResize(false);
+    const std::vector<lapis::session::TerminalSize> once{grid()};
+    require(resize_frames(peer) == once, "Releasing the hold did not send the final size once");
+    require(cursor_height() == narrow_cursor, "The screen's hold ended with the size's");
+    surface.setHoldScreen(false);
+    require(cursor_height() != narrow_cursor, "Releasing the screen kept the held layout");
+    surface.setHoldResize(true);
+    surface.setHoldResize(false);
+    require(resize_frames(peer).empty(), "Releasing an unchanged hold resized the agent");
 }
 
 // Links are found across the rows they wrap onto, without sentence punctuation.
@@ -1162,9 +1222,189 @@ void long_pastes() {
             "Lost paste receipt must report uncertainty without replay");
 }
 
+// The visual view's composer: a paste with no Return (typeText), control
+// chords as their exact bytes (sendKeys), never Control-C or Control-D, and
+// the screen read without the faint placeholder an input box shows.
+void composer_keys() {
+    Fixture f;
+    QQuickWindow window;
+    window.setGeometry(100, 100, 640, 360);
+    lapis::desktop::TerminalSurface surface(window.contentItem());
+    surface.setSize(QSizeF(640, 360));
+    surface.setHoldResize(true);
+    surface.setDocument(&f.document);
+    surface.setInteractive(true);
+    f.document.startLive(f.endpoint, f.launch, wire::AttachMode::discover);
+    auto peer = f.accept();
+    static_cast<void>(f.request(peer));
+    f.hello(peer, 1, true);
+    f.screen(peer);
+    window.show();
+    until([&] { return window.isExposed(); });
+    lapis::desktop::test::activate_test_window(window);
+    until([&] { return window.isActive(); });
+    settle();
+    static_cast<void>(text_frames(peer));
+    require(surface.typeText(QStringLiteral("hold this")), "typeText was refused");
+    auto packet = peer.read();
+    require(packet.kind == wire::Kind::paste_request, "typeText must be one paste request");
+    const auto typed = wire::decode_paste_request(packet.payload);
+    require(typed.text == "hold this" && !typed.submit, "typeText must paste with no Return");
+    peer.send(wire::Kind::paste_result,
+              wire::encode_paste_result({typed.attachment, typed.request_id, true, {}}));
+    settle();
+    require(surface.submitText(QStringLiteral("go")), "submitText was refused");
+    const auto submitted = wire::decode_paste_request(peer.read().payload);
+    require(submitted.text == "go" && submitted.submit, "submitText must paste with Return");
+    peer.send(wire::Kind::paste_result,
+              wire::encode_paste_result({submitted.attachment, submitted.request_id, true, {}}));
+    settle();
+    // Each chord goes as its bytes, in order.
+    const std::array<QByteArray, 3> chords{QByteArray("\x18\x13"), QByteArray("\x1bm"),
+                                           QByteArray("\x15")};
+    QByteArray expected;
+    for (const auto& chord : chords) {
+        require(surface.sendKeys(QString::fromLatin1(chord)), "A chord was refused");
+        expected += chord;
+    }
+    require(text_frames(peer, expected.size()) == expected,
+            "Chords must reach the agent as their exact bytes");
+    for (const auto* refused : {"\x03", "\x04", "a\x03", "0123456789abcdefg"})
+        require(!surface.sendKeys(QString::fromLatin1(refused)),
+                "Control-C, Control-D and long text must be refused");
+    require(!surface.sendKeys(QString()), "An empty chord must be refused");
+    require(text_frames(peer).isEmpty(), "A refused chord sent bytes");
+    // A faint placeholder is on the screen but not in the typed rows (the
+    // fixture's screen is four columns wide).
+    f.terminal.feed("\x1b[2J\x1b[H\xe2\x80\xba \x1b[2mAs\x1b[22m");
+    peer.send(wire::Kind::snapshot,
+              wire::encode_snapshot_message({{f.identity, 1}, 2, f.terminal.snapshot()}));
+    until([&] { return surface.screenLines().value(0) == QStringLiteral("› As"); });
+    require(surface.screenLines(true).value(0).trimmed() == QStringLiteral("›"),
+            "Typed rows must leave faint text out");
+}
+
 // Typing returns a scrolled-back full-screen program to its bottom before the
 // key, whether it reports the mouse or scrolls with arrow keys, and the
 // setting can leave the view where it is.
+// A composer message with an @ mention (an attachment) against a stand-in for
+// Claude Code 2.1.323 as it behaved under tmux: a Return arriving with or just
+// after a paste that names a file is lost, and a mention at the cursor opens
+// the file completion, which takes the next Return. The message is submitted
+// exactly once: the paste with a space after the mention, then one Return of
+// its own once the paste has settled.
+// Cohesive parser/test flow; branching stays local.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void composer_mentions() {
+    Fixture f;
+    QQuickWindow window;
+    window.setGeometry(100, 100, 640, 360);
+    lapis::desktop::TerminalSurface surface(window.contentItem());
+    surface.setSize(QSizeF(640, 360));
+    surface.setHoldResize(true);
+    surface.setDocument(&f.document);
+    surface.setInteractive(true);
+    f.document.startLive(f.endpoint, f.launch, wire::AttachMode::discover);
+    auto peer = f.accept();
+    static_cast<void>(f.request(peer));
+    f.hello(peer, 1, true);
+    f.screen(peer);
+    window.show();
+    until([&] { return window.isExposed(); });
+    lapis::desktop::test::activate_test_window(window);
+    until([&] { return window.isActive(); });
+    settle();
+    static_cast<void>(text_frames(peer));
+
+    struct StandIn {
+        QByteArray box;
+        bool menu{};
+        QElapsedTimer since_paste;
+        int submits{};
+        int returns{};
+    } cli;
+    static const QRegularExpression mention_at_cursor(QStringLiteral(R"((?:^|\s)@\S+$)"));
+    // Reads what reaches the agent, answers pastes as admitted (`admit`),
+    // and plays it on the stand-in until `done`.
+    const auto play = [&](const std::function<bool()>& done, bool admit, int ms) {
+        QElapsedTimer waited;
+        waited.start();
+        while (!done() && waited.elapsed() < ms) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            peer.bytes += peer.socket->readAll();
+            wire::Frame frame;
+            while (wire::take_frame(peer.bytes, frame)) {
+                if (frame.kind == wire::Kind::paste_request) {
+                    const auto request = wire::decode_paste_request(frame.payload);
+                    cli.box += request.text;
+                    cli.menu = mention_at_cursor.match(QString::fromUtf8(cli.box)).hasMatch();
+                    cli.since_paste.start();
+                    if (request.submit)
+                        ++cli.returns; // the Return in the paste's own write: lost
+                    peer.send(wire::Kind::paste_result,
+                              wire::encode_paste_result(
+                                  {request.attachment, request.request_id, admit, {}}));
+                } else if (frame.kind == wire::Kind::key) {
+                    const auto key = wire::decode_control(frame.payload).payload;
+                    require(static_cast<unsigned char>(key.at(0)) ==
+                                static_cast<unsigned char>(lapis::session::TerminalKey::enter),
+                            "Only a Return may follow a composer paste");
+                    ++cli.returns;
+                    if (cli.since_paste.isValid() && cli.since_paste.elapsed() < 50)
+                        continue; // too soon after the paste: lost
+                    if (cli.menu) {
+                        cli.menu = false; // the completion takes it
+                        continue;
+                    }
+                    if (!cli.box.trimmed().isEmpty()) {
+                        ++cli.submits;
+                        cli.box.clear();
+                    }
+                }
+            }
+        }
+    };
+
+    const auto message = QStringLiteral("look at this\n\n@/tmp/attachments/pasted-1.png");
+    require(lapis::desktop::TerminalSurface::composerWireText(message) == message + u' ' &&
+                lapis::desktop::TerminalSurface::composerWireText(QStringLiteral("a@b.c")) ==
+                    QStringLiteral("a@b.c") &&
+                lapis::desktop::TerminalSurface::composerReturnsLater(message) &&
+                !lapis::desktop::TerminalSurface::composerReturnsLater(
+                    QStringLiteral("mail me at a@b.c")),
+            "A space follows only a mention that ends the text; only a mention sends Return later");
+    QElapsedTimer clock;
+    clock.start();
+    require(surface.submitText(message), "submitText with a mention was refused");
+    play([&] { return cli.submits > 0; }, true, 3000);
+    const auto took = clock.elapsed();
+    play([] { return false; }, true, 600); // nothing more follows
+    require(cli.submits == 1 && cli.returns == 1 && cli.box.isEmpty(),
+            "A message with a mention must submit exactly once, with one Return");
+    require(took >= lapis::desktop::TerminalSurface::composer_return_ms - 20,
+            "The Return must wait for the paste to settle");
+
+    // A mention not at the end: the paste unchanged, the Return still later.
+    cli = {};
+    const auto first = QStringLiteral("@/tmp/attachments/a.png\n\nwhat is this");
+    require(surface.submitText(first), "submitText with a leading mention was refused");
+    play([&] { return cli.submits > 0; }, true, 3000);
+    require(cli.submits == 1 && cli.returns == 1, "A leading mention must submit once");
+
+    // A paste the service did not queue gets no Return.
+    cli = {};
+    require(surface.submitText(message), "submitText was refused");
+    play([] { return false; }, false, 900);
+    require(cli.returns == 0 && cli.submits == 0, "An unqueued paste must get no Return");
+
+    // typeText (agy's Alt-M path) gets the space but never a Return.
+    cli = {};
+    require(surface.typeText(message), "typeText with a mention was refused");
+    play([] { return false; }, true, 900);
+    require(cli.returns == 0 && cli.box == (message + u' ').toUtf8() && !cli.menu,
+            "typeText must paste the mention with a space and no Return");
+}
+
 void typing_returns_to_bottom() {
     Fixture f;
     QQuickWindow window;
@@ -1790,6 +2030,44 @@ void selection_and_scroll() {
     require(replacement.document.sendText(QByteArray("s")), "Replacement input was refused");
     require(text_frames(restarted_peer, 1) == QByteArray("s"), "Replacement input was lost");
 }
+
+// A stage terminal covered by Visual View has interactive == false but
+// drivesSize == true: it keeps the PTY sized to the stage so revealing the
+// terminal triggers no resize/redraw, while a preview surface (both false)
+// never resizes the PTY.
+void covered_stage_keeps_size_and_switches_without_resize() {
+    Fixture f;
+    QQuickWindow window;
+    window.setGeometry(100, 100, 640, 360);
+    lapis::desktop::TerminalSurface preview(window.contentItem());
+    preview.setSize(QSizeF(320, 180));
+    f.document.startLive(f.endpoint, f.launch, wire::AttachMode::discover);
+    preview.setDocument(&f.document);
+    auto peer = f.accept();
+    static_cast<void>(f.request(peer));
+    f.hello(peer);
+    f.screen(peer);
+    require(resize_frames(peer).empty(), "A preview surface must not resize the terminal");
+
+    lapis::desktop::TerminalSurface stage(window.contentItem());
+    stage.setSize(QSizeF(640, 360));
+    stage.setDrivesSize(true);
+    stage.setDocument(&f.document);
+    const lapis::session::TerminalSize desk{static_cast<std::uint16_t>(stage.gridSize().width()),
+                                            static_cast<std::uint16_t>(stage.gridSize().height())};
+    const auto initial = resize_frames(peer);
+    require(!initial.empty() && initial.back() == desk,
+            "A covered stage with drivesSize did not resize the terminal to its grid");
+    f.terminal.resize(desk);
+    peer.send(wire::Kind::snapshot,
+              wire::encode_snapshot_message({{f.identity, 1}, 2, f.terminal.snapshot()}));
+    until([&] { return f.document.snapshot().size == desk; });
+
+    // Switching from Visual View to Terminal View flips interactive true.
+    stage.setInteractive(true);
+    require(resize_frames(peer).empty(),
+            "Switching from Visual View to Terminal View sent a redundant resize");
+}
 } // namespace
 int main(int argc, char** argv) {
     const bool background = argc == 2 && std::string_view(argv[1]) == "--background";
@@ -1813,11 +2091,15 @@ int main(int argc, char** argv) {
         presentation_callback_lifetime();
         suggestions();
         long_pastes();
+        composer_keys();
+        composer_mentions();
         selection_and_scroll();
         typing_returns_to_bottom();
         links_follow_wrapped_rows();
         command_links_open();
         size_returns_to_this_window();
+        held_resize_sends_once();
+        covered_stage_keeps_size_and_switches_without_resize();
         if (background)
             std::cout << "Background Qt/software mode; native macOS input and GPU not exercised\n";
         std::cout << "Qt IME commit/cancel, replacement rejection, paste, long paste, suggestions, "

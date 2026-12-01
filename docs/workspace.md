@@ -11,8 +11,20 @@ in order, on from a category's last agent into the next category's first, and
 Command-1 to 9 still go to the first nine categories (a category's name shows
 its shortcut on hover). The agent on the stage has a leading edge in its
 category's colour and a faint fill of it, and the shown category's name is bold
-in its full colour while the others' are quieter. Larger terminal text makes the sidebar's
-names larger too. With nothing open, the stage lists what to do next (new
+in its full colour while the others' are quieter. The sidebar is a side panel
+rather than a thin rail: 240, 260 or 288 pixels wide for the minimal, compact
+and comfortable densities, never more than 30% of the
+window, with names a step larger than the rest of the chrome and taller rows.
+Larger terminal text makes the sidebar's names, rows and width larger too; a
+long name ends in an ellipsis and shows in full on hover. While a thread (the
+visual view) covers the stage, the sidebar, the gaps around the stage, the
+stage's frame, the agent's title over the stage and the strip's frames take the thread's
+theme, so the panel reads as part of the same page; with a terminal showing
+they keep the window theme. Terminals keep their own colours either way. Hover,
+press, selection and status colours ease over one short 150 ms transition; a
+change of theme, of light or dark, or between a thread and a terminal lands at
+once everywhere, with no half-way colour, and nothing eases with reduced motion
+or a zero-duration theme. With nothing open, the stage lists what to do next (new
 agent, resume, terminal, reopen, the latest conversations and the categories
 that have agents), moved with up and down and run with Return, so nothing needs
 the mouse.
@@ -22,7 +34,22 @@ eight colours (grey, blue, red, yellow, green, pink, purple, cyan) by its place
 in the list until you choose one under **Colour** in its menu (a right-click on
 its name); a chosen colour is kept with the category in `runtime/workspace.json`
 in the lapis folder. A narrow
-window, or Command-B, hides the sidebar and shows a category selector instead.
+window (under 860 pixels), or Command-B, hides the sidebar. The top of the
+window then holds one quiet line instead: a dot in the agent's category colour
+and the agent's title as its sidebar row names it (the category's name when no
+agent is open), muted, in the space above the stage. It is not a button and
+takes no clicks or keyboard; hovering it names the category. Hidden with
+Command-B the line holds no controls. Only when the window is too narrow for
+the sidebar, the previews are off and the category has more than one agent does
+a small agent selector at the line's right end pick the agent on the stage with
+the pointer. Commands still
+opens with its shortcut, and categories change with Command-1 to 9, the next
+and previous category shortcuts, the same entries in Commands, or by showing
+the sidebar again. Command-B (or the Settings switch) slides the sidebar in from
+the window's edge in under a fifth of a second while that line fades; pressing
+it again mid-slide turns it back, and with reduced motion it changes at once.
+The agent's terminal keeps its size during the slide and is resized once when
+it ends.
 
 The strip of live previews under the stage is off unless you turn it on with
 **Show agent previews** in Commands (or `previewsVisible` in
@@ -46,9 +73,13 @@ opening agent's row is its title alone.
 | Hollow square | Opening, or status unknown |
 | Dash | Ended |
 
-The mark never says whether you have looked at an agent: a finished agent looks
-the same either way, and lapis draws no unseen dots, category counts or Dock
-badge. Look at an agent when you want to. Attention never reorders categories
+The mark never says whether you have looked at an agent. One thing does: a small
+solid dot in the accent colour at the right of a sidebar row means a turn
+really ended there while you were not looking (the agent's own report, or for
+agy a final reply in its transcript). Output going quiet never lights it.
+Looking at the agent, or its next turn starting, clears it; a restart keeps
+it. A rare mark on the row takes its place. lapis draws no category counts or
+Dock badge. Look at an agent when you want to. Attention never reorders categories
 or takes the keyboard.
 
 Keyboard focus, activity, pending requests and lost connections each have their
@@ -65,6 +96,26 @@ also drag along it to reorder. Command-click and Shift-click pick several to dra
 together. Categories drag up and down the sidebar. Commands and an agent's menu
 (a right-click on its row or card) rename, reorder or move an agent without
 restarting it.
+
+## Closing an agent
+
+Command-W (or **Close** on a card or in the agent's menu) closes the agent in
+front. A running agent is confirmed first. Once you close it, the agent is gone
+at once from the sidebar, the strip, the stage, the counts
+and the visual view, and its right neighbour (or its left one at the end of
+the category) takes the stage, as if it had already ended. Its session service
+ends the process in the background: a hangup, then SIGTERM at 1.5 s and
+SIGKILL at 3 s. An agent that has already ended, or one that cannot be reached
+and that you agree to abandon, is simply removed.
+
+Until the process ends, `runtime/workspace.json` lists the agent under
+`closing` rather than with the agents, so quitting or restarting lapis mid-close
+does not bring it back: the next window drops it once its service is gone, and
+reattaches out of sight to a service still running and asks it again. If the
+close fails (the service refuses it, as one older than closing from lapis
+does, or the process is still running 10 seconds later) the agent returns to
+its place in the sidebar, still running, with an error saying so; it does not
+take the stage.
 
 ## Commands
 
@@ -83,70 +134,107 @@ conversation the CLI saves on this Mac (Claude Code's transcript, Codex's
 rollout under `~/.codex/sessions`, Antigravity's
 `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl`)
 and follows it as the agent works; anything it does not recognize shows as a
-plain block. Agents on other machines show their terminal only.
+plain block. A Claude Code agent on another machine shows its thread too
+([below](#agents-on-other-machines)); other CLIs over ssh show their terminal
+only.
+
+A new agent opens on its thread, not its terminal. Until its CLI saves its
+first message the thread is empty, with the CLI's name, its folder and
+**Starting…** or **Ready for your first message**; the bar works as always.
+While the CLI has not drawn its input box yet, what you type stays in the bar
+(**Not sent: … is still starting**). Your first prompt shows at once as a
+bubble, and the thread takes over from the CLI's file within about a second
+of it being saved. If the CLI opens on a screen of its own instead of its
+input box (trust this folder, a login, an update menu), the terminal shows
+with the keyboard and a note, so you answer it there; lapis never answers it,
+and the thread covers the terminal again once the input box is back. That
+check holds off while you are typing in the bar, and never uncovers for an
+agent at work or one raising a request.
 
 Switching agents shows each thread at once. Threads stay read in memory while
 they fit a budget (`visual.keepMB` and `visual.keepThreads` in
 [config](config.md#visual-view)), so going back to one shows it where you left
-it, scrolled place and opened work included; with **all agents** shown as
-threads, lapis reads every local agent's thread ahead a few seconds after it
+it, scrolled place and opened work included; with every agent shown as a
+thread (`visual.all`, the default), lapis reads every local agent's thread ahead a few seconds after it
 opens. A thread not read yet shows its newest turns at once and the earlier
 history fills in above them a moment later without moving what is on screen.
 
-As in the Codex app, a finished turn folds to your prompt, one **Worked for
-3m 12s** line, and the final reply. A turn a background task or subagent woke
-shows only that line and the reply, with no "finished" notice. Clicking the
-line opens the thinking and steps between, indented, under a summary of the
-work ("ran 4 commands, edited 2 files, read 3 files") as one-line steps; each step then opens on its own to show its command output
-or diff, and a step that took a second or more shows how long ("12s", "3m
-4s", "1h 2m", "2d 3h").
+A turn reads as your prompt, a plain **Worked for 3m 12s** header, the parts
+of its work one by one, and the final reply. Each part is one dimmed line in
+the thread's own column, scrolled with the thread (there is no box and nothing
+scrolls on its own): a small mark for its kind (a ring for thinking, a dot for
+a call, a square for an edit, a diamond for a subagent or background task, a
+gently pulsing accent dot while it runs), what it did ("Read greet.cpp",
+"Edited greet_test.cpp +12 −3", "Ran ctest", a thought's first sentence), how
+long it took once that is a second or more ("12s", "3m 4s", "1h 2m", "2d 3h"),
+and a chevron when it has more to show. The model's short notes between steps
+show as replies among them. Clicking a line opens it in place to its whole
+thought, command and output, diff, or tool input and result; clicking it again
+closes it. The line clicked stays where it is (the thread stops following its
+end until you scroll back there), and an opened step stays opened as new rows
+arrive, after it scrolls out of view, and when you switch agents and back.
+An edit's diff shows only once its step is opened.
 
-While the agent works, the running turn is your prompt, a line such as
-**Working · 2m 10s · 14 steps**, and under it one small box four lines tall:
-the turn's steps as the CLI records them, one line each ("Read greet.cpp",
-"Edited greet_test.cpp +12 −3", "Ran ctest 14s", "Thought for 6s", the
-model's short notes between steps), the newest at the bottom and earlier ones
-rolling up and out. The wheel or trackpad over the box scrolls back through
-the turn without the box growing (past either end it scrolls the thread).
-Clicking a step opens it under the box, as an opened "Worked for" step does,
-and clicking it again closes it. The box shows only what the conversation
-file holds, never the terminal's screen; for Claude Code a last line reads
-"Thinking…" once the newest step is done. When the turn ends the box goes and
-the turn folds as above. While the conversation compacts (a `/compact`, or
-Claude Code's own when the context fills) the line reads **Compacting
-conversation for 1m 3s** with nothing under it.
+Clicking a **Worked for** header folds that turn's steps to the header alone,
+which then sums the work up as the Codex app does ("ran 4 commands, edited 2
+files, read 3 files"); clicking it again shows them. When a thread is first
+shown, the latest finished turn with steps and every turn after it show their
+steps; older turns start folded so long threads stay readable. A turn a
+background task or subagent woke shows only its header and the reply, with no
+"finished" notice.
 
-The model's thinking shows dimmed as it goes. While the newest step is a
-thought, it fills the rest of the box with its last lines (the box does not
-grow); an older thought is one dim line with its first sentence. In an opened
-"Worked for" a thought is the same one line with how long it took, and it opens
-to the whole thought as dim prose. A thought the CLI saved empty, or that is
-only agy's stock "I'm thinking through how to approach this.", is a plain
-**Thought** line that does not open; that stock line is also dropped from the
-front of a real thought, and runs of blank lines fold to one. An opened step
-(thought, command output, diff) sits a little in from the thread behind a thin
-rule, with more room below it than above.
+Messages other agents send with `lapis-peers send` are not your prompts,
+whether pasted in or delivered to Claude Code by a hook wake. A
+Claude Code or Codex turn that one starts (the message, the work it caused
+and the agent's answer, up to the next prompt) folds to one quiet line under
+your thread: **From Example agent**, its time and a chevron, then the first
+line of the answer, or "working…" while it runs. Clicking it shows the whole exchange in
+place, the message in an outlined bubble naming its sender; clicking again
+folds it. Each exchange has its own line, so a burst of them stacks closely.
+An exchange stays whole when something in it is yours: a prompt you sent
+into it, a question to you not answered yet, or a request waiting in the
+terminal. Following the end keeps the end of the reply to your last prompt
+in view; folded lines that would push it off the top wait a short scroll
+below it, and **↓** goes to the very end. Tab's guesses never take another
+agent's message for something you typed.
+
+While the agent works, the running turn's header is a line such as **Working ·
+2m 10s · 14 steps**, and its steps appear under it as the CLI records them,
+the newest at the bottom; the thread follows its end unless you scrolled up.
+Its header folds and shows its steps like a finished turn's. The steps are
+only what the conversation file holds, never the terminal's screen; for Claude
+Code a last line reads "Thinking…" once the newest step is done. When the turn
+ends the header becomes **Worked for** and its steps stay as they were. While
+the conversation compacts (a `/compact`, or Claude Code's own when the context
+fills) the line reads **Compacting conversation for 1m 3s**.
+
+A thought shows as one dim line with its first sentence and how long it took,
+and opens to the whole thought as dim prose. A thought the CLI saved empty, or
+that is only agy's stock "I'm thinking through how to approach this.", is a
+plain **Thought** line that does not open; that stock line is also dropped from
+the front of a real thought, and runs of blank lines fold to one. An opened step
+(thought, command output, diff) sits under its line behind a thin rule from its
+mark, with more room below it than above.
 
 Subagents and background tasks are steps of their own. A subagent is one line,
-**Subagent · Map the lexer · 4m 10s · 23 steps**, running (with a dot) or done;
+**Subagent · Map the lexer · 4m 10s · 23 steps**, running (pulsing) or done;
 clicking it opens how it went (its type, model, tokens), what it was asked, its
-own steps as one-line rows in a box like the live box (each opens under it; a
-subagent's own subagents stay lines) and its final report. Its steps are read
+own steps as step lines (each opens in place; a subagent's own subagents stay
+lines; past 150 only the newest show) and its final report. Its steps are read
 from its own conversation file only when it is opened. A background command or
 monitor is one line too, **Started in background · npm test --watch**; the
 agent's later looks at its output and its end attach to that line, which opens
 to its status, exit code, run time, how often it was checked and its last lines
-of output, rather than adding rows. The turn a finished task wakes still folds
-to its own "Worked for" line with no "finished" row.
+of output, rather than adding rows. The turn a finished task wakes still has
+its own "Worked for" header with no "finished" row.
 
-While any run, a strip under the live box lists them, one quiet line each:
+While any run, the thread ends in one step line each:
 **Subagent · Map the lexer · Explore / Sonnet 5.5 · 3m 12s · 14 steps**,
-**Background · npm test --watch · 1m 5s**. It is at most four lines tall and
-scrolls past that; with more than four it is one line, **3 subagents and 2
-background tasks running**, that opens the list. A line opens its task under
-the strip, and finished ones leave it. When the agent's turn has ended but its
-work runs on, the thread ends in **Waiting on 2 subagents · 4m 2s** (counted
-from the turn's end) and the strip, instead of looking finished.
+**Background · npm test --watch · 1m 5s**. With more than four they are one
+line, **3 subagents and 2 background tasks running**, that shows them. A line
+opens its task in place, and finished ones leave. When the agent's turn has
+ended but its work runs on, the thread ends in **Waiting on 2 subagents · 4m
+2s** (counted from the turn's end) and those lines, instead of looking finished.
 
 A task counts as running until its end is recorded. One whose end never was
 (the CLI quit) counts as ended, with "no end recorded", once its last sign of
@@ -155,28 +243,82 @@ last write to its own file (a subagent's conversation, a command's output); a
 monitor also stops at its own expiry. All of this is read from the files, so it
 is the same after lapis restarts.
 
-A prompt you send while the agent works shows at once under the box, marked
-**Queued · the agent reads it at its next step**; several keep their order.
+A prompt you send while the agent works shows at once under its steps, marked
+with what its CLI will do with it; several keep their order:
+
+| CLI | Return mid-turn | Mark under the prompt |
+| --- | --- | --- |
+| Claude Code | queues it; read at the next tool boundary | **Queued · read at the next step** |
+| Codex | steers the turn; delivered once the running tool or reply finishes | **Steering · read after the current step** |
+| Antigravity, `queuedMessages` Queue (agy's default) | holds it until the turn ends, then sends all queued prompts as one | **Queued · sent when this turn ends** |
+| Antigravity, `queuedMessages` `send-immediately` | read at the next step | **Sent · read at the next step** |
+
+lapis reads agy's setting from `~/.gemini/antigravity-cli/settings.json` when
+the conversation opens, when a turn starts and when it sends mid-turn.
+
+**Send now** takes a message soonest without discarding work where the CLI
+allows it: Command-Return in the bar, the **Send now** button beside Stop
+while you have typed something, or **Send now** beside a waiting prompt (for
+everything already waiting). Plain Return keeps the behaviour above, and
+with the agent idle Command-Return is an ordinary send.
+
+| CLI | Send now sends | Then |
+| --- | --- | --- |
+| Claude Code | the message and Return, then Control-X Control-S (a waiting prompt: Control-X Control-S alone) | a running command moves to the background and the model reads the message in about a second, in the same turn |
+| Codex | **Interrupt and send**: the message and Return, then Escape once Codex shows it waiting ("Messages to be submitted after next tool call"); a waiting prompt: Escape | the turn stops and the message goes at once as a new turn; if Codex never shows it waiting (4 seconds), lapis does not press Escape and it stays a steer |
+| Antigravity, Queue | the message with no Return, then Alt-M (Escape m) a moment later; a waiting prompt: Alt-M alone | read at the next step |
+| Antigravity, `send-immediately` | an ordinary send (Return already does it) | read at the next step |
+
+A prompt sent on now is marked **Sending now** (**Interrupting · sent as a
+new turn** for Codex). lapis never sends Control-C or Control-D to an agent.
+
+Escape in the thread with nothing typed or attached stops the turn while the
+agent works, as Stop does; otherwise it shows the terminal. While a prompt
+waits, Stop says what will happen to it: **Interrupt and send** for Claude
+Code and Codex (each interrupts, then sends what waits as a new turn), and
+**Stop · queued text returns to the box** for agy, which puts its queued
+prompts back in its own input box unsent. lapis then reads Codex's and agy's
+input box: text found there comes back into the bar and its waiting prompts
+go. Before every send to Codex or agy, text in their input box that lapis
+did not put there (a draft typed in the terminal, text returned by a stop)
+would be merged into what lapis pastes; lapis pulls it into the bar instead,
+ahead of what you typed, clears the box with Control-U, and sends nothing
+until you press Return again. A record that holds several sent prompts at
+once (agy's queue delivered as one input, Claude Code's queue taken whole)
+retires each of their bubbles. Reading the input box is a heuristic over the
+screen's text: the lowest row led by the box's mark, its indented
+continuation, with faint text and Codex's and agy's placeholders left out
+(agy's box counts only with the rule it draws under it). A long line the
+CLI wraps comes back as several lines.
+
 When the agent reads it mid-turn it moves into the thread where it was read,
-above the box, marked **Steered · read after 3 more steps** (or just
-**Steered** where the CLI does not say how long it waited), and the box
-starts again under it with the steps that follow. The steps before it fold
-into their own **Worked for** line, so a finished turn reads: prompt, Worked
-for, steering prompt, Worked for, reply, each prompt shown once. A prompt the
+after the steps before it, marked **Steered · read after 3 more steps** (or
+just **Steered** where the CLI does not say how long it waited), and a new
+**Working** header starts under it with the steps that follow. The steps
+before it keep their own **Worked for** header, so a finished turn reads:
+prompt, Worked for and its steps, steering prompt, Worked for and its steps,
+reply, each prompt shown once. A prompt the
 CLI holds until the turn ends becomes the next turn's prompt, with no mark.
 
-Above **Commands** in the sidebar, **This agent** switches the selected agent
-between its terminal and the thread, and **All agents** shows every Claude
-Code, Codex and Antigravity agent on this Mac as a thread (saved, so it
-survives a restart). A per-agent choice wins over **All agents** until lapis
-restarts or **All agents** is switched again. Both are also in Commands. The
-terminal keeps running underneath but takes no input while covered; Escape
-brings it back.
+Every Claude Code, Codex and Antigravity agent on this Mac, and every Claude
+Code agent over ssh, shows as a thread by default. To send one agent back to
+its terminal, turn off the small **Thread** switch in its text box, just right
+of the model and effort pickers; other agents keep their threads. While that
+agent shows its terminal, the same switch, off, sits in the terminal's
+bottom-right corner; turn it on to bring the thread back. Neither switch takes
+the keyboard: it stays with whichever view shows. Commands has the same as
+**Show terminal for this agent** and **Show thread for this agent**, and Escape
+in the thread shows the terminal too. The choice is saved with the agent, so it
+survives a restart. Settings' **Show every agent as a thread** (`visual.all` in
+[config](config.md#visual-view)) sets the default for agents without a choice
+of their own. The terminal keeps running underneath but takes no input while
+covered. A plain shell, or an agent whose CLI lapis cannot read, shows its
+terminal with no switch.
 
 What differs by CLI:
 
 - **Claude Code** saves a step when it is called and its result when it is
-  done, so the box shows a running step (with a dot) until its result lands.
+  done, so a running step shows its pulsing mark until its result lands.
   Its own queue is in the file: a prompt sent mid-turn shows queued at once
   and then as that record, and its "read after N more steps" counts the tool calls
   between its sending and its reading. A subagent's steps are in
@@ -186,7 +328,7 @@ What differs by CLI:
   (`run_in_background`, or one moved there when it ran long) ends with its own
   notification and exit code; BashOutput, TaskOutput, KillShell, TaskStop and
   reading its output file attach to it. A monitor's events count as its checks.
-- **Codex** saves each step when it is done, so the box gains a step as each
+- **Codex** saves each step when it is done, so the thread gains a step as each
   one finishes (within milliseconds of it, in rollouts on this Mac). A message
   sent mid-turn is read at Codex's next step; lapis shows it queued until
   Codex records it and counts the steps between. Its reasoning shows only when Codex saves a
@@ -210,8 +352,9 @@ What differs by CLI:
   written within ten minutes of a tool step in a running turn counts as
   steering it (later input starts a new turn). As for Codex, lapis shows it
   queued until agy records it. The toolbar's model and effort come from the
-  setting agy notes in a prompt, so a change from the menus shows from the
-  next prompt; the menus send `/model <id>` and `/effort <level>`. A turn
+  setting agy notes in a prompt; a choice from the menus shows at once (see
+  the toolbar below). The menus send `/model <id>`, the id `agy models`
+  lists for the family at the chosen level, and `/effort <level>`. A turn
   woken by a timer or a finished background task folds like one Claude Code's
   task notification woke. agy's checkpoint, which summarizes the steps before
   it, shows as a divider. invoke_subagent is a step per subagent it created,
@@ -226,36 +369,88 @@ What differs by CLI:
   picker or panel, or that lapis does not know, shows the terminal, and
   **Edit** on a prompt is not offered.
 
-The bar at the bottom types to the agent: Return (or Command-Return) sends and
-Shift-Return starts a new line; it is two lines tall at rest and grows to fit
+The bar at the bottom types to the agent: Return sends (Command-Return sends
+now while the agent works, as above) and Shift-Return starts a new line; it is two lines tall at rest and grows to fit
 what you type, and lapis's guess shows there in full. It edits as the terminal does on a Mac: Command-Left and
 -Right go to the line's start and end, Option-Left and -Right move by word,
 Command-Backspace and Option-Backspace delete to the line start and the word
 start, Control-A, E, K, U and W work as in the shell, and Shift extends the
 selection. While the agent works, the send button is a stop button (■) that
 interrupts the turn, as Escape does in the terminal; Return still sends, and
-the message waits in the agent's queue. lapis's guess at your next prompt shows in the empty bar; Tab puts it
-in the bar to edit, and Tab again sends it. Tab with nothing typed or offered
-moves to the next agent that needs you, as in the terminal. While the agent is
-waiting on a request, the bar says so and sends nothing; answer it in the
-terminal (Escape). Typing while reading goes to the bar.
+the message waits as its CLI keeps it. The line under the bar says what
+Return, Command-Return and Escape do for the agent's CLI at that moment. lapis's guess at your next prompt shows in the empty bar; Tab puts it
+in the bar to edit, and Tab again sends it while it is unchanged. Once you
+edit it at all, even back to the same words, only Return sends it. Tab on an
+empty bar (the guess sent, or none offered) moves to the next agent that needs
+you, in the order Tab uses in the terminal, for every CLI: the bar there has
+the keyboard and shows that agent's guess, so Tab, Tab, Tab goes on from agent
+to agent. When no other agent waits, Tab stays and the line under the bar says
+"Nothing else is waiting". A held Tab's repeats do nothing, and Tab does
+nothing while an input method is composing. While the agent is
+waiting on a request, the bar says so, offers no guess and sends nothing;
+answer it in the terminal (Escape), or Tab on to the next agent. Typing while
+reading goes to the bar.
 
 A prompt you send shows in the thread at once, in the same frame as Return,
 and the bar clears: at the thread's end with the turn shown starting
 (**Working**) when the agent was idle, or marked **Queued** under the box when
 it was working. When the CLI records the prompt, its own row takes the
-bubble's place. lapis sends the text and a Return together, then checks the
-agent's input box 1.5 seconds later: if the box still holds the text, it sends
-one more Return (never more, and only then, so a Return cannot land in a
-dialog); if that does not take it either, the bubble says **Not sent yet ·
-press Return in the terminal**. The note goes once the box no longer holds the
-text. Prompts sent from the bar are never written to disk by lapis.
+bubble's place. lapis sends the text and a Return together; a message with an
+`@` mention (an attachment) goes as the text, with a space after a mention that
+ends it, and then its own Return a third of a second later, because Claude Code
+loses a Return that arrives right behind a pasted file path and its file
+completion takes a Return while open. lapis then checks the agent's input box
+1.5 seconds after sending: if the box still holds the text (or Claude Code's
+**[Pasted text #1 +N lines]** for it), it sends one more Return (never more, and
+only then, so a Return cannot land in a dialog). If that does not take it
+either, lapis clears the box with Control-U and puts the message back in the
+bar with its attachments, saying **Not sent: Claude Code did not take it · it
+is back in the bar** (or the agent's CLI), so the
+next send cannot join it; when the box cannot be cleared, the bubble says
+**Not sent yet · press Return in the terminal**. That note goes once the box no
+longer holds the text. Prompts sent from the bar are never written to disk by
+lapis.
 
 The bar's toolbar is the same for every CLI: **+** attaches files or a folder,
-then the model and the effort (Low, Medium, High, Extra High, Max) the agent
-last reported, each a menu that changes it by typing that CLI's own command
-(`/model`, `/effort` for Claude Code and Antigravity), and a ring with the context window's use
-written beside it ("21% · 206k / 1M"). Nothing in the view uses hover popups.
+then the model and the effort, each a menu that changes it by typing that
+CLI's own command (`/model`, `/effort` for Claude Code and Antigravity), and a
+ring with the context window's use written beside it ("21% · 206k / 1M").
+Nothing in the view uses hover popups.
+
+The model menu lists whatever the CLI lists now (the same lists as the
+new-agent form, see [agents](agents.md)), every entry, scrolling when it is
+taller than the room above the bar, so a model a CLI ships shows with no
+change to lapis. Opening it asks the CLIs again when their last answer is
+over a minute old, and lapis asks every ten minutes anyway; an ask that fails
+keeps the list it had. Antigravity lists one id per model and level
+(`gemini-4-hydrogen-xhigh`, "Gemini 4 Hydrogen (XHigh)"): the menu shows each
+model once and the effort menu only that model's levels, so Hydrogen offers
+Extra High and Carbon does not. Claude Code's and Codex's listings give each
+model's levels. A model the CLI lists with no levels offers none; one it does
+not list at all (or no list yet) shows as the CLI reported it, with
+Antigravity's Low to High or Claude Code's Low to Max as a fallback.
+
+A choice shows in the toolbar at once, with "…" until the CLI answers: the
+line it prints ("Model set to …", "Set effort level to …"), agy's saved
+default, or the next record. If the CLI refuses it (agy's "has no "xhigh"
+effort"), the toolbar goes back to what it showed and gives the CLI's reason
+beside it. Once the agent's records report a model or effort, they show
+again. A choice made before the CLI saved anything stays with that agent and
+carries into its file when the file appears.
+
+A new session names its model and effort from the start, before the CLI has
+answered anything: the model and level lapis started it with (`--model` and
+`--effort` for Claude Code, `-m` and `-c model_reasoning_effort=` for Codex,
+agy's `--model` id, whose level is its effort; the same words inside an ssh
+command for an agent on another machine). Started without a model, it shows
+what the CLI's own start screen names (Claude Code's welcome box, Codex's
+`model:` header), else agy's saved default, else the entry the CLI's list
+marks as its default (the one the new-agent form preselects). An agent on
+another machine is never given this Mac's default; with nothing known the
+toolbar says **Model**. Once the conversation file reports a model it wins; a
+report of the same model by its API id (`claude-opus-5-5` for `opus`, or
+without a `[1m]` suffix) keeps the name it started with, so the label and the
+menu's tick do not change.
 Files attach by **+**, by dropping them on the thread, or by pasting (Finder
 files, or a screenshot saved as a PNG); each shows as a chip and is sent as an
 `@path` mention, so the CLI reads images as images and any other file or folder
@@ -288,8 +483,22 @@ message in the bar. A request the agent raises does not do this; it waits in
 the terminal as before.
 
 Code in replies is colored by its language with Tokyo Night's palette (its Day
-variant on light themes), as are the commands steps ran. Tables get a quiet
-grid and a bold header; quotes read quieter than the reply. Math in replies
+variant on light themes), as are the commands steps ran. Quotes keep the
+reply's color, marked by a thin bar at their left edge (a quote inside a list
+item too). A table is sized from its text: a column whose cells fit in
+24 characters keeps that width and never wraps (labels, ids, numbers, status
+words); the other columns start at 20 characters (or their longest word, up to
+32) and share what is left by how much text each holds, none wider than 64
+characters. A table wider than the reading column grows past it, centred on
+it, up to the thread's full width; wider still, it scrolls sideways in its own
+frame (a sideways swipe or its scroll bar) while up-and-down
+gestures keep scrolling the thread. Cells are set at 0.9 of the reply's size
+with 1.35 line spacing and tight padding; the header is semibold on a faint
+tint over a firmer rule, hairlines separate the rows, a first column of short
+labels is a little heavier, and a column of numbers, percents or amounts
+aligns right (colons in the delimiter row win). Code, bold, links and `<br>`
+work in cells as in prose, and paths break at their slashes. Copy on the reply
+copies the table's Markdown. Math in replies
 (`$...$` and `\(...\)` in a sentence, `$$...$$` and `\[...\]` on their own) is
 set as text: Greek letters and symbols, real superscripts and subscripts,
 fractions as `(a + b)/(c + d)`, roots, and italic variables, with display
@@ -334,7 +543,8 @@ Text in the thread selects with the mouse and copies with Command-C as plain
 text that pastes cleanly anywhere: paragraphs, bullets and numbers are kept,
 and no colors or hidden characters come along. A selection that covers a whole
 equation copies its LaTeX source; part of one copies what is shown. Links underline under the
-pointer. Command-click a file path anywhere in the thread (absolute, `~`, or
+pointer. A `lapis://agent/<id or prefix>` or `conversation://<id or prefix>`
+link in a thread shows the agent it names. Command-click a file path anywhere in the thread (absolute, `~`, or
 relative to the agent's folder, with any `:line` after it) to open it in your
 editor at that line, or a folder in the Finder; Settings' **Open files in**
 picks VS Code, Cursor, Zed, TextEdit or the default app, from those installed
@@ -343,14 +553,15 @@ block or output) and, on a prompt, **Edit**: a new agent that continues from
 just before it, with the prompt waiting unsent in its input. The original
 conversation is never changed.
 
-Light mode reads the thread as dark text on an off-white page. The sun beside
-**Visual view** in the sidebar (a moon in light mode), or **Switch to light
-mode** in Commands, flips it; Settings' Appearance section also has **Match
-macOS**, which follows the Mac's appearance as it changes, and a preview. It
+Light mode reads the thread as dark text on an off-white page. **Switch to
+light mode** in Commands (**Switch to dark mode** in light mode) flips it, as
+does Settings' Appearance section, which also has **Match macOS**, which follows the Mac's appearance as it changes, and a preview. It
 switches the thread (its replies, code,
-the live work box, the bar and the menus) and the window around it (sidebar,
+its steps, the bar and the menus) and the window around it (sidebar,
 strip frames, dialogs) to your last light theme of each, and back to your last
-dark ones; terminals keep their own colors. A see-through picture drawn for
+dark ones; terminals keep their own colors. While the thread shows, the sidebar
+and the frames around the stage wear the thread's theme itself, so a light
+thread has a light sidebar beside it. A see-through picture drawn for
 the other kind of page (white strokes made for a dark thread) sits on a small
 card of that kind so its lines stay visible. Charts agents draw follow the
 mode too. No key is bound to it.
@@ -358,42 +569,61 @@ mode too. No key is bound to it.
 Settings has a **Reading view** section: a theme (Match terminal, Tokyo Night,
 Codex, Claude, Graphite, Black, Claude light, Codex light), a reading font
 (System, Serif, Avenir Next, Helvetica Neue), a code font and a text size, which
-follows the terminal font unless set. Agents on other machines and other CLIs
-are not supported yet.
+follows the terminal font unless set. Codex and Antigravity agents on other
+machines, and other CLIs, are not supported yet.
 
-## Factory view
+### Agents on other machines
 
-**Factory**, under This agent and All agents at the bottom of the sidebar (or
-Command-Shift-F, or Toggle Factory view in Commands), swaps categories for one
-orchestrator conversation beside a pipeline board. **Classic view** in the
-factory bar, the same button or the same key switches back. The choice is saved
-in lapis.json (`visual.factory`).
+A Claude Code agent started over ssh shows its thread as one on this Mac does.
+Its conversation file stays on that machine; while its thread shows, lapis
+runs a small helper there that streams the file into a private copy here,
+`runtime/remote/<machine>/<conversation>.jsonl` beside the workspace registry
+(`~/.lapis/runtime` for the downloaded app; folders 0700, files 0600), and the
+thread reads that copy. The helper is sent each time on ssh's standard input
+to that machine's `python3` (3.6 or later; nothing is installed there and it
+writes nothing there), with `BatchMode`, so it never asks for a password. It
+follows the conversation the agent's hooks last reported, so a `/clear` or
+`/resume` there moves the thread to the new conversation. Appends usually
+arrive within milliseconds.
 
-The orchestrator is the agent you pinned (the picker in the factory bar, or Pin
-agent as Factory orchestrator in Commands); without a pin it is the most
-recently active Antigravity agent on this Mac, and once chosen it stays while
-it is open. Its thread fills the stage, and it is the one conversation to type
-into. Requests other agents wait on show in a strip above its composer; a chip
-opens that agent's terminal.
-
-The board puts every other agent in one of four stages: **Needs You** (a
-request waits), **In Progress** (at work), **Landed** (a turn finished recently,
-with its receipt) and **Idle · Do We Need It?**, marked **Safe to close** or
-**Keep parked**. The stages come from a separate judge model that writes
-`factory_state.json` beside the workspace registry; what lapis sees now comes
-first, so an agent with a pending request is in Needs You and a working one is
-In Progress whatever the file says. Only an explicit safe-to-close mark makes a
-card closable in one click; nothing closes on its own, and closing any other
-running agent asks first, as Command-W does. The stage rules belong to
-[architecture](architecture.md#factory-view).
-
-Inspect or Open terminal on a card, a `lapis://agent/<id or prefix>` or
-`conversation://<id or prefix>` link in the orchestrator's thread, or choosing
-an agent in the sidebar shows that agent on the stage with **← Back to
-Factory** above it, its stage and receipt; one click returns. The board's ›
-collapses it to a column of counts. The phone and other local tools read the
-same board through the workspace request `factory` and pin with
-`setHomeAgent`.
+- **Loading.** Until the first bytes arrive the empty thread reads **Loading
+  the conversation from buildbox…**; a conversation not saved there yet reads
+  **No conversation saved on buildbox yet**. A file over 4 MB shows its last
+  megabytes first (cut at a line start), which keep following the agent,
+  while the whole file copies in order; the thread then moves to the whole
+  copy, at its end.
+- **Kept.** The copy stays after you look away: showing the thread again
+  shows it at once and then copies only what is new (the helper checks the
+  file is the same one: its inode, first 4 KiB and size; a replaced or
+  truncated file is copied again). Copies are trimmed to `visual.remoteCacheMB`
+  ([config](config.md#visual-view)), least recently shown first. Threads not
+  shown are not followed: a helper runs only while its thread shows, and
+  stops about 15 seconds after.
+- **When it cannot.** With nothing copied yet, a failure shows the terminal
+  and a note says why: **python3 is not installed on buildbox**, **ssh to
+  buildbox needs a password or a key it cannot use without asking**, or **Lost
+  the connection to buildbox (retrying)**; **Show thread for this agent** in
+  Commands says the same. With a copy, the thread stays and reads **Reconnecting to buildbox
+  · the thread may be behind**. lapis retries after 2, 5, 10, 20, 30 and
+  60 seconds while the thread is wanted, resuming at the copy's size.
+- **Paths are that machine's.** The folder the thread names is the agent's
+  folder there (`~/proj`), never resolved on this Mac. Command-click opens only
+  web links, never a file here that happens to share the name; a picture or
+  file named by its path in a reply shows as text (pictures inside the
+  conversation itself still show). Background tasks show without their output
+  or liveness from their files, and a subagent opens to its line and report
+  but not its own steps (its file is not copied). **Edit** on a prompt is not
+  offered. The slash-command list is Claude Code's own, without the commands
+  and skills on that machine (type them; they work). The model and effort
+  menus work, typing into the terminal as always.
+- **Attachments are copied there first.** A file you attach or paste is
+  copied into `~/.cache/lapis/attachments/` on that machine (private to you,
+  under a random name that keeps its extension, at most 20 MB each), and the
+  message names that copy, never the file on this Mac. The chip shows
+  **copying 40%** until it is there; the message stays in the bar until every
+  copy is there, and a failed copy says why and stays until you remove it. This
+  folder is the only thing lapis writes on another machine; clearing it is
+  safe once the agent has read the files.
 
 ## Resuming
 

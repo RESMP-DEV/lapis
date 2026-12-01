@@ -13,15 +13,19 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickTextDocument>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextFrame>
 #include <QTextList>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -111,6 +115,9 @@ void status_follows_commands() {
     (void)reader.add(
         R"({"type":"user","message":{"content":"<local-command-stdout>Set model to \u001b[1mFable 5.1\u001b[22m and saved as your default for new sessions</local-command-stdout>"}})");
     require(reader.status().model == "claude-fable-5-1", "a /model change applies at once");
+    (void)reader.add(
+        R"({"type":"user","message":{"content":"<local-command-stdout>Set model to `glm-5.4` for this session</local-command-stdout>"}})");
+    require(reader.status().model == "glm-5.4", "a glm /model change applies at once");
     (void)reader.add(
         R"({"type":"user","message":{"content":"<local-command-stdout>Set model to `Opus 5.5 (1M context) (default)` and saved as your default</local-command-stdout>"}})");
     require(reader.status().model == "claude-opus-5-5[1m]", "a display name with its window");
@@ -390,6 +397,797 @@ void composers_are_read() {
     require(!composer_holds({QStringLiteral("❯ say")}, long_prompt, Format::claude) &&
                 !composer_holds({}, prompt, Format::claude),
             "a few letters or no screen do not");
+    // A message ending in an attachment's mention, as Claude Code 2.1.323
+    // drew it under tmux (the path wraps in the box).
+    const auto mentioned = QStringLiteral("reply with the single word ok\n\n@/tmp/a/work/dot.png");
+    require(composer_holds({rule, QStringLiteral("❯ reply with the single word ok"), QString(),
+                            QStringLiteral("  @/tmp/a/work/"), QStringLiteral("  dot.png"), rule},
+                           mentioned, Format::claude) &&
+                composer_holds({rule, QStringLiteral("❯ @/tmp/a/work/dot.png"), rule},
+                               QStringLiteral("@/tmp/a/work/dot.png"), Format::claude),
+            "a box holding a mention-terminated message, or only the mention, counts");
+    // A long or many-line paste shows as one placeholder counting its line
+    // breaks (16 for 17 lines in Claude Code 2.1.323).
+    QString many = QStringLiteral("reply with the single word ok");
+    for (int line = 1; line <= 14; ++line)
+        many += QStringLiteral("\nline %1 of filler").arg(line);
+    many += QStringLiteral("\n\n@/tmp/a/work/dot.png");
+    const QStringList placeholder{rule, QStringLiteral("❯ [Pasted text #1 +16 lines]"), rule};
+    require(composer_holds(placeholder, many, Format::claude) &&
+                !composer_holds(placeholder, prompt, Format::claude) &&
+                composer_holds({rule, QStringLiteral("❯ [Pasted text #3]"), rule}, many,
+                               Format::claude) &&
+                !composer_holds(placeholder, many, Format::codex),
+            "Claude Code's pasted-text placeholder holds the paste with that many line breaks");
+}
+
+// Codex's waiting steer, which its send now waits for.
+void steer_is_seen() {
+    using lapis::desktop::transcript::steer_waiting;
+    // The rows as Codex 0.157.1 drew them under tmux.
+    require(steer_waiting({QStringLiteral("• Working (10s • esc to interrupt) · 1 background "
+                                          "terminal running · /ps to view · /stop to close"),
+                           QString(),
+                           QStringLiteral("• Messages to be submitted after next tool call "
+                                          "(press esc to interrupt and send immediately)"),
+                           QStringLiteral("  ↳ steer word apple"), QString(), QString(),
+                           QStringLiteral("› Ask Codex to do anything")}) &&
+                !steer_waiting({QStringLiteral("• Queued follow-up inputs"),
+                                QStringLiteral("  ↳ queued word cherry"),
+                                QStringLiteral("    shift+← edit last queued message")}) &&
+                !steer_waiting({QStringLiteral("  Messages to be submitted at end of turn")}),
+            "Codex's waiting steer is seen, its end-of-turn queue is not one");
+}
+
+// What each CLI's input box holds: empty for an empty box or Codex's
+// placeholder, the draft's lines otherwise, never the rows around the box.
+void input_boxes_are_read() {
+    using lapis::desktop::transcript::composer_text;
+    using lapis::desktop::transcript::Format;
+    const QString rule(66, QChar(0x2500));
+    struct Case {
+        const char* name{};
+        Format format{};
+        QStringList screen{};
+        QString held{};
+    };
+    const std::vector<Case> cases{
+        {"Claude Code, empty box under an echoed prompt",
+         Format::claude,
+         {QStringLiteral("❯ say ok"), rule, QStringLiteral("❯ "), rule},
+         {}},
+        {"Codex placeholder",
+         Format::codex,
+         {QStringLiteral("› say ok"), QStringLiteral("› Ask Codex to do anything"),
+          QStringLiteral("  ? for shortcuts")},
+         {}},
+        {"Codex follow-up placeholder",
+         Format::codex,
+         {QStringLiteral("› Ask a follow-up question"), QStringLiteral("")},
+         {}},
+        {"Codex draft of two lines above its hint row",
+         Format::codex,
+         {QStringLiteral("• Working (3s • esc to interrupt)"), QStringLiteral("› fix the test"),
+          QStringLiteral("  and the docs"), QStringLiteral("  ? for shortcuts")},
+         QStringLiteral("fix the test\nand the docs")},
+        {"agy text returned to its box, between rules",
+         Format::antigravity,
+         {QStringLiteral("> count to twenty"),
+          QStringLiteral("Interrupted · What should "
+                         "Antigravity CLI do instead?"),
+          rule, QStringLiteral("> first queued"), QStringLiteral("  second queued"), rule},
+         QStringLiteral("first queued\nsecond queued")},
+        {"agy empty box with a queued line above it",
+         Format::antigravity,
+         {QStringLiteral("▸ say ok (alt+m to send immediately)"), rule, QStringLiteral(">"), rule},
+         {}},
+        {"no box on the screen", Format::codex, {QStringLiteral("plain output")}, {}},
+    };
+    for (const auto& c : cases)
+        if (composer_text(c.screen, c.format) != c.held) {
+            std::fprintf(stderr, "FAIL: input box %s: got \"%s\"\n", c.name,
+                         qPrintable(composer_text(c.screen, c.format)));
+            ++failures;
+        }
+}
+
+// Before a new agent's CLI shows its input box: nothing drawn yet, or a
+// screen of its own (trust, login, update) whose chosen line carries the
+// box's glyph. Made-up screens in the CLIs' shapes, not captures.
+void startup_screens_are_not_the_input_box() {
+    using lapis::desktop::transcript::dialog_showing;
+    using lapis::desktop::transcript::Format;
+    using lapis::desktop::transcript::input_box_showing;
+    const QString rule(66, QChar(0x2500));
+    struct Case {
+        const char* name{};
+        Format format{};
+        QStringList screen{};
+        bool box{};
+        bool dialog{};
+    };
+    const std::vector<Case> cases{
+        {"nothing drawn yet", Format::claude, {QString(), QString()}, false, false},
+        {"Claude Code ready",
+         Format::claude,
+         {QStringLiteral(" * Welcome to Claude Code"), QString(), rule, QStringLiteral("❯ "), rule,
+          QStringLiteral("  ? for shortcuts")},
+         true,
+         false},
+        {"Claude Code folder trust",
+         Format::claude,
+         {rule, QStringLiteral(" Accessing workspace:"), QString(),
+          QStringLiteral(" /work/project"), QString(),
+          QStringLiteral(" Is this a project you created or one you trust?"), QString(),
+          QStringLiteral(" ❯ 1. Yes, I trust this folder"), QStringLiteral("   2. No, exit"),
+          QString(), QStringLiteral(" Enter to confirm · Esc to cancel")},
+         false,
+         true},
+        {"Claude Code login",
+         Format::claude,
+         {QStringLiteral(" Select login method:"), QString(),
+          QStringLiteral(" ❯ 1. Claude account with subscription"),
+          QStringLiteral("   2. Anthropic Console account")},
+         false,
+         false},
+        {"Codex ready",
+         Format::codex,
+         {QStringLiteral(">_ OpenAI Codex"), QString(),
+          QStringLiteral("› Ask Codex to do anything"), QString(),
+          QStringLiteral("  ? for shortcuts")},
+         true,
+         false},
+        {"Codex folder trust",
+         Format::codex,
+         {QStringLiteral("> You are in /work/project"), QString(),
+          QStringLiteral("  Do you trust the contents of this directory?"), QString(),
+          QStringLiteral("› 1. Yes, continue"), QStringLiteral("  2. No, quit"), QString(),
+          QStringLiteral("  Press enter to continue")},
+         false,
+         false},
+        {"Codex update menu",
+         Format::codex,
+         {QStringLiteral("  Update available! 0.157.1 -> 0.158.0"), QString(),
+          QStringLiteral("› 1. Update now"), QStringLiteral("  2. Skip"),
+          QStringLiteral("  3. Skip until next version"), QString(),
+          QStringLiteral("  Press enter to continue")},
+         false,
+         false},
+        {"agy ready", Format::antigravity, {rule, QStringLiteral(">"), rule}, true, false},
+    };
+    for (const auto& c : cases) {
+        if (input_box_showing(c.screen, c.format) != c.box) {
+            std::fprintf(stderr, "FAIL: startup screen %s: input box %d\n", c.name, !c.box);
+            ++failures;
+        }
+        if (c.format == Format::claude && dialog_showing(c.screen) != c.dialog) {
+            std::fprintf(stderr, "FAIL: startup screen %s: dialog %d\n", c.name, !c.dialog);
+            ++failures;
+        }
+    }
+}
+
+// The input boxes as the real CLIs drew them in a 160x50 tmux pane (Claude
+// Code 2.1.322, Codex 0.157.1, agy 1.5.7), rows copied with the folder,
+// account and model names shortened. A "typed" screen is what
+// screenLines(true) gives: faint text as spaces, so Codex's placeholder and
+// the "›" of its echoed prompts are gone. Codex keeps its box at the
+// screen's foot; agy and Claude Code draw inline, high on a short screen.
+void real_input_boxes_are_read() {
+    using lapis::desktop::transcript::composer_holds;
+    using lapis::desktop::transcript::composer_text;
+    using lapis::desktop::transcript::Format;
+    constexpr int height = 50;
+    const QString wide(160, QChar(0x2500));
+    const QString narrow(60, QChar(0x2500));
+    const auto top = [&](QStringList rows) {
+        while (rows.size() < height)
+            rows << QString();
+        return rows;
+    };
+    const auto bottom = [&](const QStringList& rows) {
+        QStringList out;
+        while (out.size() + rows.size() < height)
+            out << QString();
+        return out + rows;
+    };
+    // Codex's footer: its status line, then its hint row (the hint's text
+    // goes while a draft is in the box; the warning stays).
+    const QString status = QStringLiteral("  Model low fast · ~/project · Run sleep command");
+    const QString hint = QStringLiteral("  ? for shortcuts") + QString(118, QLatin1Char(' ')) +
+                         QStringLiteral("⚠ 1 warning · f2 to view");
+    const QString draft_hint =
+        QString(135, QLatin1Char(' ')) + QStringLiteral("⚠ 1 warning · f2 to view");
+    const QString faded_box = QStringLiteral("›") + QString(25, QLatin1Char(' '));
+    const QString agy_footer = QStringLiteral("? for shortcuts") + QString(116, QLatin1Char(' ')) +
+                               QStringLiteral("auto · Model · low");
+    struct Case {
+        const char* name{};
+        Format format{};
+        QStringList screen{};
+        QString held{};
+    };
+    const std::vector<Case> cases{
+        {"Codex idle, placeholder faded",
+         Format::codex,
+         bottom({QStringLiteral("  Tip: Paste an image to attach it to your next message."),
+                 QString(), faded_box, QString(), status, hint}),
+         {}},
+        {"Codex idle, placeholder as text",
+         Format::codex,
+         bottom({QStringLiteral("› Ask Codex to do anything"), QString(), status, hint}),
+         {}},
+        {"Codex one-line draft", Format::codex,
+         bottom({QStringLiteral("› say ok"), QString(), status, draft_hint}),
+         QStringLiteral("say ok")},
+        {"Codex three-line draft", Format::codex,
+         bottom({QStringLiteral("› say ok"), QStringLiteral("  second line"),
+                 QStringLiteral("  third line"), QString(), status, draft_hint}),
+         QStringLiteral("say ok\nsecond line\nthird line")},
+        {"Codex draft with a blank line", Format::codex,
+         bottom({QStringLiteral("› para one"), QString(), QStringLiteral("  para two"), QString(),
+                 status, draft_hint}),
+         QStringLiteral("para one\n\npara two")},
+        {"Codex draft with a status line of one item", Format::codex,
+         bottom({QStringLiteral("› say ok"), QString(), QStringLiteral("  Model low fast"),
+                 draft_hint}),
+         QStringLiteral("say ok")},
+        {"Codex mid-turn, steer waiting, box faded",
+         Format::codex,
+         bottom({QStringLiteral("  Run the shell command sleep 15, then reply with the one word "
+                                "done."),
+                 QString(),
+                 QStringLiteral("• Working (10s • esc to interrupt) · 1 background terminal "
+                                "running · /ps to view · /stop to close"),
+                 QString(),
+                 QStringLiteral("• Messages to be submitted after next tool call (press esc to "
+                                "interrupt and send immediately)"),
+                 QStringLiteral("  ↳ steer word apple"), QString(), QString(), faded_box, QString(),
+                 status, hint}),
+         {}},
+        {"Codex after Escape gave a queued message back", Format::codex,
+         bottom({QStringLiteral("■ Conversation interrupted - tell the model what to do "
+                                "differently."),
+                 QString(), QStringLiteral("› queued word cherry"), QString(), status, draft_hint}),
+         QStringLiteral("queued word cherry")},
+        {"agy idle, Auto mode placeholder",
+         Format::antigravity,
+         top({QStringLiteral("  Antigravity CLI 1.5.7"), QString(), wide,
+              QStringLiteral("> Auto mode: edits & safe commands auto-approved (shift+tab to "
+                             "cycle)"),
+              wide, agy_footer}),
+         {}},
+        {"agy placeholder on a full screen",
+         Format::antigravity,
+         bottom({QStringLiteral("  done grape"), QString(), wide,
+                 QStringLiteral("> Auto mode: edits & safe commands auto-approved (shift+tab to "
+                                "cycle)"),
+                 wide, agy_footer}),
+         {}},
+        {"agy idle, truncated Auto mode placeholder on narrow terminal",
+         Format::antigravity,
+         top({wide,
+              QStringLiteral("> Auto mode: edits & safe commands auto-approved (shift+tab to "
+                             "cy..."),
+              wide, agy_footer}),
+         {}},
+        {"agy idle, truncated Auto mode placeholder with ellipsis",
+         Format::antigravity,
+         top({wide, QStringLiteral("> Auto mode: edits & safe commands auto-app…"), wide,
+              agy_footer}),
+         {}},
+        {"agy idle, Plan mode placeholder",
+         Format::antigravity,
+         top({wide, QStringLiteral("> Plan mode: research & plan only (shift+tab to cycle)"), wide,
+              agy_footer}),
+         {}},
+        {"agy idle, Accept-edits mode placeholder",
+         Format::antigravity,
+         top({wide,
+              QStringLiteral("> Accept-edits mode: file edits auto-approved (shift+tab to cycle)"),
+              wide, agy_footer}),
+         {}},
+        {"agy idle, Default mode: an empty box",
+         Format::antigravity,
+         top({wide, QStringLiteral(">"), wide, agy_footer}),
+         {}},
+        {"agy one-line draft", Format::antigravity,
+         top({wide, QStringLiteral("> say ok"), wide, agy_footer}), QStringLiteral("say ok")},
+        {"agy three-line draft", Format::antigravity,
+         top({wide, QStringLiteral("> say ok"), QStringLiteral("  second line"),
+              QStringLiteral("  third line"), wide, agy_footer}),
+         QStringLiteral("say ok\nsecond line\nthird line")},
+        {"agy draft with a blank line", Format::antigravity,
+         top({wide, QStringLiteral("> para one"), QString(), QStringLiteral("  para two"), wide,
+              agy_footer}),
+         QStringLiteral("para one\n\npara two")},
+        {"agy mid-turn",
+         Format::antigravity,
+         top({narrow,
+              QStringLiteral("> Run the shell command sleep 15, then reply with the one word "
+                             "done."),
+              QString(), QStringLiteral("○ Bash(sleep 15) (ctrl+o to expand)"),
+              QStringLiteral("⣟  Running command..."), wide, QStringLiteral(">"), wide,
+              QStringLiteral("esc to cancel")}),
+         {}},
+        {"agy mid-turn with a queued message",
+         Format::antigravity,
+         top({narrow, QStringLiteral("> Run the shell command sleep 15."), QString(),
+              QStringLiteral("○ Bash(sleep 15) (ctrl+o to expand)"),
+              QStringLiteral("⡿  Running command..."),
+              QStringLiteral("▸ queued word apple (alt+m to send immediately)"), wide,
+              QStringLiteral(">"), wide, QStringLiteral("  Press up to edit queued messages")}),
+         {}},
+        {"agy after Escape gave two queued messages back", Format::antigravity,
+         top({narrow, QStringLiteral("> Run the shell command sleep 15."), QString(),
+              QStringLiteral("● Bash(sleep 15) (ctrl+o to expand)"), QString(),
+              QStringLiteral("  ⎿  Interrupted · What should Antigravity CLI do instead?"), wide,
+              QStringLiteral("> first queued"), QStringLiteral("  second queued"), wide}),
+         QStringLiteral("first queued\nsecond queued")},
+        {"agy with no box showing, only an echoed prompt",
+         Format::antigravity,
+         top({narrow, QStringLiteral("> say ok"), QString(),
+              QStringLiteral("● Bash(sleep 15) (ctrl+o to expand)")}),
+         {}},
+    };
+    for (const auto& c : cases)
+        if (composer_text(c.screen, c.format) != c.held) {
+            std::fprintf(stderr, "FAIL: real input box %s: got \"%s\"\n", c.name,
+                         qPrintable(composer_text(c.screen, c.format)));
+            ++failures;
+        }
+
+    // Claude Code: a queued message shows above the box with its own ❯; the
+    // box is the one that counts.
+    const auto claude_queued =
+        top({QStringLiteral("❯ Run the shell command sleep 15, then reply with the one word done."),
+             QString(), QStringLiteral("❯ reply also with the word kiwi"),
+             QStringLiteral("  ctrl+x ctrl+s to send now"), QString(),
+             QStringLiteral("✻ Fermenting… (1s · thinking)"), QString(), wide, QStringLiteral("❯ "),
+             wide, QStringLiteral("  Model · ~/project"),
+             QStringLiteral("  ⏵⏵ bypass permissions on (shift+tab to cycle)")});
+    const auto claude_draft =
+        top({wide, QStringLiteral("❯ say ok"), QStringLiteral("  second line"), wide,
+             QStringLiteral("  Model · ~/project")});
+    require(
+        !composer_holds(claude_queued, QStringLiteral("reply also with the word kiwi"),
+                        Format::claude) &&
+            composer_holds(claude_draft, QStringLiteral("say ok\nsecond line"), Format::claude) &&
+            composer_text(claude_queued, Format::claude).isEmpty(),
+        "Claude Code's real box: a queued message above it is not in it");
+    // agy's echoed prompt is not its box: a prompt it took is not "held".
+    require(!composer_holds(top({narrow, QStringLiteral("> say ok"), QString(),
+                                 QStringLiteral("● Bash(sleep 15) (ctrl+o to expand)")}),
+                            QStringLiteral("say ok"), Format::antigravity) &&
+                composer_holds(top({wide, QStringLiteral("> say ok"), wide, agy_footer}),
+                               QStringLiteral("say ok"), Format::antigravity),
+            "agy's real box, high on a short screen, and not its echoed prompt");
+}
+
+// A record that joins several sent prompts (agy delivering its queue as one
+// input, Claude Code's queue taken whole) takes each of them; text given
+// back to the bar takes those it holds; a prompt is never taken by a record
+// that only shares words with it.
+void merged_records_take_every_prompt() {
+    using lapis::desktop::transcript::AntigravityReader;
+    using lapis::desktop::transcript::holds_prompt;
+    require(holds_prompt(QStringLiteral("first\nsecond line\n  third"),
+                         QStringLiteral("second   line\nthird")) &&
+                !holds_prompt(QStringLiteral("first\nthird"), QStringLiteral("first\nsecond")) &&
+                !holds_prompt(QStringLiteral("say ok please"), QStringLiteral("ok")) &&
+                !holds_prompt(QStringLiteral("anything"), QString()),
+            "holds_prompt: whole lines, as one run, in order");
+    AntigravityReader agy;
+    (void)agy.add(
+        R"({"step_index":0,"type":"USER_INPUT","created_at":"2026-11-11T16:00:00Z","content":"<USER_REQUEST>Build it</USER_REQUEST>"})");
+    agy.note_sent(QStringLiteral("also add tests"), true);
+    agy.note_sent(QStringLiteral("and docs\nfor both"), true);
+    agy.note_sent(QStringLiteral("not yet"), true);
+    (void)agy.add(
+        R"({"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-11T16:00:05Z","content":"Built."})");
+    (void)agy.add(
+        R"({"step_index":2,"type":"USER_INPUT","created_at":"2026-11-11T16:00:06Z","content":"<USER_REQUEST>also add tests\nand docs\nfor both</USER_REQUEST>"})");
+    require(agy.sent() == QStringList{QStringLiteral("not yet")},
+            "agy's queue delivered as one input takes both bubbles it holds");
+    require(agy.drop_sent(QStringLiteral("not yet")) == 1 && agy.sent().isEmpty(),
+            "text given back to the bar takes its bubble");
+
+    ClaudeReader claude;
+    const char* const lines[] = {
+        R"({"type":"user","uuid":"u1","message":{"content":"Go"}})",
+        R"({"type":"queue-operation","operation":"enqueue","content":"first"})",
+        R"({"type":"queue-operation","operation":"enqueue","content":"second"})",
+        R"({"type":"queue-operation","operation":"popAll","content":"first\nsecond"})",
+    };
+    for (const char* line : lines)
+        (void)claude.add(line);
+    const auto& items = claude.items();
+    require(items.size() == 3 && items[1].dropped && items[2].dropped && !items[1].queued &&
+                !items[2].queued,
+            "Claude Code's popAll takes every queued prompt its content holds");
+    claude.note_sent(QStringLiteral("first"), true);
+    claude.note_sent(QStringLiteral("second"), true);
+    (void)claude.add(R"({"type":"user","uuid":"u2","message":{"content":"first\nsecond"}})");
+    require(claude.sent().isEmpty() && items.back().body == "first\nsecond",
+            "sent on as one prompt, it takes both bubbles");
+}
+
+// How each CLI takes a message sent mid-turn: agy's from its settings file,
+// read from a throwaway home; and the effort levels each CLI's bar offers.
+void queue_modes_follow_settings() {
+    using lapis::desktop::transcript::antigravity_sends_immediately;
+    using lapis::desktop::transcript::efforts;
+    using lapis::desktop::transcript::Format;
+    using lapis::desktop::transcript::queue_mode;
+    QTemporaryDir home;
+    const auto saved = qgetenv("HOME");
+    qputenv("HOME", home.path().toUtf8());
+    const QDir agy(home.filePath(QStringLiteral(".gemini/antigravity-cli")));
+    QDir().mkpath(agy.path());
+    const auto settings = agy.filePath(QStringLiteral("settings.json"));
+    const auto write = [&settings](const QByteArray& text) {
+        QFile file(settings);
+        if (file.open(QIODevice::WriteOnly))
+            file.write(text);
+    };
+    require(!antigravity_sends_immediately(settings), "no settings file: agy queues");
+    write(R"({"queuedMessages":"queue"})");
+    require(!antigravity_sends_immediately(settings), "Queue: agy queues");
+    write(R"({"theme":"dark","queuedMessages":"send-immediately"})");
+    require(antigravity_sends_immediately(settings), "send-immediately is read");
+    write("{not json");
+    require(!antigravity_sends_immediately(settings), "a broken file is agy's default");
+    require(queue_mode(Format::claude, true) == "queue" &&
+                queue_mode(Format::codex, true) == "steer" &&
+                queue_mode(Format::antigravity, false) == "turn-end" &&
+                queue_mode(Format::antigravity, true) == "immediate",
+            "each CLI's mode");
+
+    // The model reads agy's setting for an agy conversation, again when asked.
+    write(R"({"queuedMessages":"queue"})");
+    const auto path = home.filePath(QStringLiteral("transcript_full.jsonl"));
+    {
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly))
+            file.write(
+                R"({"step_index":0,"type":"USER_INPUT","created_at":"2026-11-11T16:00:00Z","content":"<USER_REQUEST>hi</USER_REQUEST>"})"
+                "\n");
+    }
+    TranscriptModel model;
+    model.setPath(path);
+    model.loadNow();
+    require(model.queueMode() == "turn-end", "an agy conversation in Queue mode");
+    write(R"({"queuedMessages":"send-immediately"})");
+    model.refreshQueueMode();
+    require(model.queueMode() == "immediate", "the setting is read again when asked");
+    model.setPath({});
+    require(model.queueMode() == "queue", "no conversation: Claude Code's");
+    qputenv("HOME", saved);
+
+    require(
+        efforts(QStringLiteral("agy")) == QStringList{QStringLiteral("low"),
+                                                      QStringLiteral("medium"),
+                                                      QStringLiteral("high")} &&
+            efforts(QStringLiteral("claude")).size() == 5 &&
+            efforts(QStringLiteral("codex")).isEmpty(),
+        "the fallback when a listing gives none: agy low to high, Claude Code five, Codex none");
+}
+
+// A model or effort picked in the bar shows at once, before any record:
+// pending until the CLI's screen (or agy's saved default) answers, back to
+// what showed before if the CLI refuses, and the records win once they
+// report a change.
+void choices_show_at_once() {
+    using lapis::desktop::transcript::Format;
+    using lapis::desktop::transcript::screen_choices;
+    using Kind = lapis::desktop::transcript::ScreenChoice::Kind;
+
+    // Each CLI's own lines, decorations before them skipped.
+    const auto claude = screen_choices(
+        {QStringLiteral("❯ /model sonnet"), QStringLiteral("  ⎿  Set model to Sonnet 5.5"),
+         QStringLiteral("  ⎿  Set effort level to xhigh (this session only)")},
+        Format::claude);
+    require(claude.size() == 2 && claude[0].kind == Kind::model &&
+                claude[0].model == QStringLiteral("claude-sonnet-5-5") &&
+                claude[1].kind == Kind::effort && claude[1].effort == QStringLiteral("xhigh"),
+            "Claude Code: its set lines");
+    const auto agy = screen_choices(
+        {QStringLiteral("> /model gemini-4-hydrogen-high"),
+         QStringLiteral("  Model set to Gemini 4 Hydrogen (High)"),
+         QStringLiteral("  Model already set to Gemini 4 Hydrogen (High)"),
+         QStringLiteral("  Effort set to xhigh"),
+         QStringLiteral(
+             R"(  ✗ Gemini 4 Carbon has no "xhigh" effort (available: low, medium, high))"),
+         QStringLiteral(R"(  Invalid model "gemini-9")")},
+        Format::antigravity);
+    require(agy.size() == 5 && agy[0].model == QStringLiteral("Gemini 4 Hydrogen") &&
+                agy[0].effort == QStringLiteral("high") && agy[1].kind == Kind::model &&
+                agy[2].kind == Kind::effort && agy[2].effort == QStringLiteral("xhigh") &&
+                agy[3].kind == Kind::refused && agy[4].kind == Kind::refused,
+            "agy: its set, already-set, effort and refusal lines");
+    const auto codex = screen_choices(
+        {QStringLiteral("• Model changed to gpt-6-sol high for this conversation")}, Format::codex);
+    require(codex.size() == 1 && codex[0].model == QStringLiteral("gpt-6-sol") &&
+                codex[0].effort == QStringLiteral("high"),
+            "Codex: its changed line");
+
+    QTemporaryDir home;
+    const auto settings = home.filePath(QStringLiteral("settings.json"));
+    const auto write = [](const QString& path, const QByteArray& text, bool append = false) {
+        QFile file(path);
+        if (file.open(append ? QIODevice::Append : QIODevice::WriteOnly))
+            file.write(text);
+    };
+    write(settings, R"json({"model":"Gemini 4 Argon (Medium)"})json");
+    const auto agy_path = home.filePath(QStringLiteral("transcript_full.jsonl"));
+    write(
+        agy_path,
+        R"({"step_index":0,"type":"USER_INPUT","created_at":"2026-11-11T16:00:00Z","content":"<USER_REQUEST>hi</USER_REQUEST><USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from None to Gemini 4 Argon (Medium). </USER_SETTINGS_CHANGE>"})"
+        "\n");
+    TranscriptModel model;
+    model.setAntigravitySettings(settings);
+    model.setPath(agy_path);
+    model.loadNow();
+    require(model.shownModel() == QStringLiteral("Gemini 4 Argon") &&
+                model.shownEffort() == QStringLiteral("medium") && !model.choicePending(),
+            "agy: what the records report");
+
+    // The bar sends /model gemini-4-hydrogen-high: shown at once, no record.
+    const QStringList before{QStringLiteral("  Model set to Gemini 4 Argon (Medium)")};
+    model.choose(QStringLiteral("gemini-4-hydrogen"), QStringLiteral("high"),
+                 QStringLiteral("Gemini 4 Hydrogen"), before);
+    require(model.shownModel() == QStringLiteral("gemini-4-hydrogen") &&
+                model.shownEffort() == QStringLiteral("high") && model.choicePending(),
+            "a pick shows at once, pending");
+    model.watchChoice(before);
+    require(model.choicePending(), "what the screen already said is not the answer");
+    model.watchChoice(before +
+                      QStringList{QStringLiteral("  Model set to Gemini 4 Hydrogen (High)")});
+    require(model.shownModel() == QStringLiteral("Gemini 4 Hydrogen") &&
+                model.shownEffort() == QStringLiteral("high") && !model.choicePending() &&
+                model.model() == QStringLiteral("Gemini 4 Argon"),
+            "the screen's answer confirms it, named as the CLI names it; no record yet");
+
+    // An effort agy refuses goes back to what showed, with agy's reason.
+    const QStringList now{QStringLiteral("  Model set to Gemini 4 Hydrogen (High)")};
+    model.choose({}, QStringLiteral("xhigh"), {}, now);
+    require(model.shownEffort() == QStringLiteral("xhigh") && model.choicePending(),
+            "an effort pick shows at once");
+    model.watchChoice(now + QStringList{QStringLiteral(
+                                R"(Gemini 4 Hydrogen has no "xhigh" effort (available: low))")});
+    require(model.shownEffort() == QStringLiteral("high") &&
+                model.shownModel() == QStringLiteral("Gemini 4 Hydrogen") &&
+                model.choiceRefusal().contains(QStringLiteral("has no")) && !model.choicePending(),
+            "a refusal goes back to what showed and says why");
+
+    // A screen line missed: agy's saved default answers instead.
+    model.choose(QStringLiteral("gemini-5-neon"), QStringLiteral("ultra"),
+                 QStringLiteral("Gemini 5 Neon"), now);
+    write(settings, R"json({"model":"Gemini 5 Neon (Ultra)"})json");
+    model.watchChoice(now);
+    require(model.shownModel() == QStringLiteral("Gemini 5 Neon") &&
+                model.shownEffort() == QStringLiteral("ultra") && !model.choicePending() &&
+                model.choiceRefusal().isEmpty(),
+            "agy's new saved default confirms a model pick");
+
+    // Another conversation has its own; coming back shows this one's.
+    model.setPath({});
+    require(model.shownModel().isEmpty() && !model.choicePending(), "no choice elsewhere");
+    model.setPath(agy_path);
+    model.loadNow();
+    require(model.shownModel() == QStringLiteral("Gemini 5 Neon"), "kept per conversation");
+
+    // The next record reports a change: the records win again.
+    write(
+        agy_path,
+        R"({"step_index":1,"type":"USER_INPUT","created_at":"2026-11-11T16:01:00Z","content":"<USER_REQUEST>go</USER_REQUEST><USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from Gemini 4 Argon (Medium) to Gemini 4 Carbon (Low). </USER_SETTINGS_CHANGE>"})"
+        "\n",
+        true);
+    model.readMore();
+    require(model.shownModel() == QStringLiteral("Gemini 4 Carbon") &&
+                model.shownEffort() == QStringLiteral("low"),
+            "a record reporting a change wins");
+
+    // Claude Code: its "Set model to" record answers as the screen would.
+    const auto claude_path = home.filePath(QStringLiteral("claude.jsonl"));
+    write(
+        claude_path,
+        R"({"type":"assistant","uuid":"a1","timestamp":"2026-11-11T16:00:00.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}]}})"
+        "\n");
+    TranscriptModel claude_model;
+    claude_model.setPath(claude_path);
+    claude_model.loadNow();
+    claude_model.choose(QStringLiteral("sonnet"), {}, {}, {});
+    require(claude_model.shownModel() == QStringLiteral("sonnet") && claude_model.choicePending(),
+            "Claude Code: a pick shows at once");
+    write(
+        claude_path,
+        R"({"type":"user","message":{"content":"<local-command-stdout>Set model to Sonnet 5.5</local-command-stdout>"}})"
+        "\n",
+        true);
+    claude_model.readMore();
+    require(claude_model.shownModel() == QStringLiteral("claude-sonnet-5-5") &&
+                !claude_model.choicePending(),
+            "Claude Code: its record of the change is shown");
+}
+
+// A new session's bar names what its agent runs before the file says:
+// what it was started with, else its start screen, else the CLI's default;
+// an alias keeps its name when the file reports its API id; a pick made
+// before the file exists shows pending and carries into the file; each
+// agent shows its own. Fixture screens are written in the CLIs' shapes, not
+// captured from them.
+void started_model_shows_first() {
+    using lapis::desktop::transcript::Format;
+    using lapis::desktop::transcript::same_model;
+    using lapis::desktop::transcript::screen_model;
+
+    // Start screens.
+    const auto claude_screen =
+        screen_model({QStringLiteral("╭─── Claude Code v2.1.319 ───────────────────────╮"),
+                      QStringLiteral("│                 Welcome back!                  │"),
+                      QStringLiteral("│   Opus 5.5 (1M context) · Claude Max           │"),
+                      QStringLiteral("│   ~/work/project                               │")},
+                     Format::claude);
+    require(claude_screen.model == QStringLiteral("claude-opus-5-5[1m]") &&
+                claude_screen.effort.isEmpty(),
+            "Claude Code's welcome box names its model");
+    require(screen_model({QStringLiteral("│ Sonnet 5.5 · API Usage Billing │")}, Format::claude)
+                    .model == QStringLiteral("claude-sonnet-5-5"),
+            "Claude Code on an API key");
+    require(
+        screen_model({QStringLiteral("  Read 3 files · 2 edits")}, Format::claude).model.isEmpty(),
+        "a line with a dot that names no model is not read");
+    const auto codex_screen =
+        screen_model({QStringLiteral("╭───────────────────────────────────────────────╮"),
+                      QStringLiteral("│ >_ OpenAI Codex (v0.157.1)                    │"),
+                      QStringLiteral("│                                               │"),
+                      QStringLiteral("│ model:     gpt-6-codex high   /model to change │"),
+                      QStringLiteral("│ directory: ~/work/project                     │")},
+                     Format::codex);
+    require(codex_screen.model == QStringLiteral("gpt-6-codex") &&
+                codex_screen.effort == QStringLiteral("high"),
+            "Codex's header names its model and level");
+    require(
+        screen_model({QStringLiteral("│ model: gpt-6-codex │")}, Format::codex).effort.isEmpty(),
+        "a header without a level");
+    require(
+        screen_model({QStringLiteral("model: gpt-6-codex")}, Format::antigravity).model.isEmpty(),
+        "agy's screen is not read for it");
+
+    // The same model by another name.
+    require(same_model(QStringLiteral("opus"), QStringLiteral("claude-opus-5-5"),
+                       QStringLiteral("claude-opus-5-5")) &&
+                same_model(QStringLiteral("claude-fable-5-2[1m]"), {},
+                           QStringLiteral("claude-fable-5-2")) &&
+                same_model(QStringLiteral("opus[1m]"), QStringLiteral("claude-opus-5-5[1m]"),
+                           QStringLiteral("claude-opus-5-5")) &&
+                !same_model(QStringLiteral("claude-fable-5-2"), {},
+                            QStringLiteral("claude-fable-5-2[1m]")) &&
+                !same_model(QStringLiteral("opus"), QStringLiteral("claude-opus-5-5"),
+                            QStringLiteral("claude-sonnet-5-5")),
+            "an alias, a context suffix, and a different model");
+
+    QTemporaryDir home;
+    const auto write = [](const QString& path, const QByteArray& text, bool append = false) {
+        QFile file(path);
+        if (file.open(append ? QIODevice::Append : QIODevice::WriteOnly))
+            file.write(text);
+    };
+    const auto shown = [](const QString& agent, const QString& harness, const QString& path,
+                          const QVariantMap& started) {
+        return QVariantMap{{QStringLiteral("agent"), agent},
+                           {QStringLiteral("harness"), harness},
+                           {QStringLiteral("path"), path},
+                           {QStringLiteral("started"), started}};
+    };
+    const auto started = [](const char* model, const char* effort, const char* resolved,
+                            const char* from) {
+        return QVariantMap{{QStringLiteral("model"), QString::fromUtf8(model)},
+                           {QStringLiteral("effort"), QString::fromUtf8(effort)},
+                           {QStringLiteral("resolved"), QString::fromUtf8(resolved)},
+                           {QStringLiteral("from"), QString::fromUtf8(from)}};
+    };
+
+    // Started with an alias and a level: shown before any file, through a
+    // file holding only the prompt, and unchanged when the reply reports the
+    // alias's API id.
+    TranscriptModel model;
+    int changes = 0;
+    QObject::connect(&model, &TranscriptModel::statusChanged, [&changes] { ++changes; });
+    model.setShown(shown(QStringLiteral("a"), QStringLiteral("claude"), {},
+                         started("opus", "xhigh", "claude-opus-5-5", "launch")));
+    require(model.shownModel() == QStringLiteral("opus") &&
+                model.shownEffort() == QStringLiteral("xhigh") && !model.choicePending(),
+            "a new session shows the model and level it was started with, not pending");
+    const auto file = home.filePath(QStringLiteral("a.jsonl"));
+    write(file, R"({"type":"user","uuid":"u1","message":{"content":"hi"}})"
+                "\n");
+    model.setShown(shown(QStringLiteral("a"), QStringLiteral("claude"), file,
+                         started("opus", "xhigh", "claude-opus-5-5", "launch")));
+    model.loadNow();
+    require(model.model().isEmpty() && model.shownModel() == QStringLiteral("opus") &&
+                model.shownEffort() == QStringLiteral("xhigh"),
+            "through the first turn, before a reply");
+    write(
+        file,
+        R"({"type":"assistant","uuid":"a1","effort":"xhigh","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"hello"}]}})"
+        "\n",
+        true);
+    model.readMore();
+    require(model.model() == QStringLiteral("claude-opus-5-5") &&
+                model.shownModel() == QStringLiteral("opus") &&
+                model.shownEffort() == QStringLiteral("xhigh"),
+            "the reply reports the same model by its API id: the name stays");
+
+    // Another agent shows its own, never the previous one's.
+    model.setShown(shown(QStringLiteral("b"), QStringLiteral("codex"), {}, {}));
+    require(model.shownModel().isEmpty() && model.shownEffort().isEmpty(),
+            "an agent with nothing known shows nothing of the one before");
+    // Started without a model: the default lapis found, then what its start
+    // screen says (no further reads once known), never pending.
+    model.setShown(shown(QStringLiteral("b"), QStringLiteral("codex"), {},
+                         started("gpt-6-astra", "", "", "list")));
+    require(model.shownModel() == QStringLiteral("gpt-6-astra") && !model.choicePending(),
+            "the CLI's listed default before its screen says");
+    changes = 0;
+    model.readStartScreen({QStringLiteral("│ model:     gpt-6-codex high   /model to change │")});
+    require(changes == 1 && model.shownModel() == QStringLiteral("gpt-6-codex") &&
+                model.shownEffort() == QStringLiteral("high"),
+            "its start screen beats the listed default");
+    model.readStartScreen({QStringLiteral("│ model:     gpt-6-sol low   /model to change │")});
+    require(changes == 1 && model.shownModel() == QStringLiteral("gpt-6-codex"), "read once");
+
+    // A pick before the file exists: shown pending, kept by agent, carried
+    // into the file when it shows, where the reply settles it.
+    model.setShown(shown(QStringLiteral("c"), QStringLiteral("claude"), {},
+                         started("claude-fable-5-2[1m]", "high", "", "launch")));
+    require(model.shownModel() == QStringLiteral("claude-fable-5-2[1m]"), "a third agent");
+    model.choose(QStringLiteral("sonnet"), QStringLiteral("low"), {}, {});
+    require(model.shownModel() == QStringLiteral("sonnet") &&
+                model.shownEffort() == QStringLiteral("low") && model.choicePending(),
+            "a pick before any file shows at once, pending");
+    model.setShown(shown(QStringLiteral("a"), QStringLiteral("claude"), file,
+                         started("opus", "xhigh", "claude-opus-5-5", "launch")));
+    require(model.shownModel() == QStringLiteral("opus") && !model.choicePending(),
+            "the pick stays with its agent");
+    model.setShown(shown(QStringLiteral("c"), QStringLiteral("claude"), {},
+                         started("claude-fable-5-2[1m]", "high", "", "launch")));
+    require(model.shownModel() == QStringLiteral("sonnet") && model.choicePending(),
+            "and is there when it shows again");
+    const auto third = home.filePath(QStringLiteral("c.jsonl"));
+    write(third, R"({"type":"user","uuid":"u1","message":{"content":"go"}})"
+                 "\n");
+    model.setShown(shown(QStringLiteral("c"), QStringLiteral("claude"), third,
+                         started("claude-fable-5-2[1m]", "high", "", "launch")));
+    model.loadNow();
+    require(model.shownModel() == QStringLiteral("sonnet") &&
+                model.shownEffort() == QStringLiteral("low") && model.choicePending(),
+            "the pick carries into the file once it shows");
+    write(
+        third,
+        R"({"type":"assistant","uuid":"a1","effort":"low","message":{"model":"claude-sonnet-5-5","content":[{"type":"text","text":"ok"}]}})"
+        "\n",
+        true);
+    model.readMore();
+    require(model.shownModel() == QStringLiteral("claude-sonnet-5-5") &&
+                model.shownEffort() == QStringLiteral("low") && !model.choicePending(),
+            "the file's report wins once it comes");
+
+    // A file reporting another model than it was started with wins.
+    const auto fourth = home.filePath(QStringLiteral("d.jsonl"));
+    write(
+        fourth,
+        R"({"type":"assistant","uuid":"a1","message":{"model":"claude-haiku-5-0","content":[{"type":"text","text":"ok"}]}})"
+        "\n");
+    model.setShown(shown(QStringLiteral("d"), QStringLiteral("claude"), fourth,
+                         started("opus", "xhigh", "claude-opus-5-5", "launch")));
+    model.loadNow();
+    require(model.shownModel() == QStringLiteral("claude-haiku-5-0") &&
+                model.shownEffort().isEmpty(),
+            "a different reported model wins, without the other model's level");
+    model.setPath({});
+    require(model.shownModel().isEmpty(), "a path set directly names no agent");
 }
 
 // What the bar sent waits until the CLI records it, matched across the
@@ -699,7 +1497,11 @@ void model_follows_file() {
     TranscriptModel model;
     model.setPath(path);
     model.loadNow();
-    require(model.rowCount() == 2, "loaded two items");
+    // The only turn starts folded: prompt and its "Worked" header; opened,
+    // the step shows under it.
+    require(model.rowCount() == 2, "loaded two items, the step folded under its header");
+    model.toggleWork(1);
+    require(model.rowCount() == 3, "opened, the step shows under its header");
     int changed = 0, inserted = 0;
     QObject::connect(&model, &QAbstractItemModel::dataChanged, [&changed] { ++changed; });
     QObject::connect(&model, &QAbstractItemModel::rowsInserted, [&inserted] { ++inserted; });
@@ -712,7 +1514,7 @@ void model_follows_file() {
     file.write(result.mid(20) + kConversation[12] + '\n');
     file.flush();
     model.readMore();
-    require(changed == 1 && inserted == 1 && model.rowCount() == 3,
+    require(changed == 1 && inserted == 1 && model.rowCount() == 4,
             "result updates the card, reply appends");
     require(model.items()[1].failed, "card shows failure");
     file.resize(0);
@@ -830,14 +1632,29 @@ void turns_fold() {
     const auto kind = [&model](int row) {
         return model.data(model.index(row), TranscriptModel::KindRole).toString();
     };
-    require(model.rowCount() == 5 && kind(0) == QStringLiteral("prompt") &&
-                kind(1) == QStringLiteral("work") && kind(2) == QStringLiteral("reply") &&
-                kind(3) == QStringLiteral("prompt") && kind(4) == QStringLiteral("work"),
-            "finished turn folds; an open turn with the agent idle folds too");
+    // Every turn starts folded to its header, the open one too.
+    require(model.rowCount() == 5 && kind(1) == QStringLiteral("work") &&
+                kind(2) == QStringLiteral("reply") && kind(4) == QStringLiteral("work") &&
+                !model.data(model.index(1), TranscriptModel::ExpandedRole).toBool() &&
+                !model.data(model.index(4), TranscriptModel::ExpandedRole).toBool(),
+            "a finished turn and the open one start folded to their headers");
+    model.toggleWork(1);
+    model.toggleWork(6);
+    require(model.rowCount() == 8 && kind(0) == QStringLiteral("prompt") &&
+                kind(1) == QStringLiteral("work") && kind(2) == QStringLiteral("thinking") &&
+                kind(3) == QStringLiteral("tool") && kind(4) == QStringLiteral("reply") &&
+                kind(5) == QStringLiteral("prompt") && kind(6) == QStringLiteral("work") &&
+                kind(7) == QStringLiteral("tool") &&
+                model.data(model.index(3), TranscriptModel::InWorkRole).toBool() &&
+                model.data(model.index(1), TranscriptModel::ExpandedRole).toBool(),
+            "opened, both show their steps under their headers");
     model.setLive(true);
     const auto& steps = *qobject_cast<lapis::desktop::LiveStepsModel*>(model.liveSteps());
-    require(model.rowCount() == 5 && kind(4) == QStringLiteral("live") && steps.rowCount() == 1,
-            "while the agent works, the open turn ends in the live box with its step");
+    require(model.rowCount() == 8 && kind(6) == QStringLiteral("live") &&
+                kind(7) == QStringLiteral("tool") &&
+                model.data(model.index(6), TranscriptModel::ExpandedRole).toBool() &&
+                steps.rowCount() == 1,
+            "while the agent works, the open turn's header is live, its step a thread row");
     require(model.data(model.index(1), TranscriptModel::TitleRole).toString() ==
                     QStringLiteral("Worked for 1m 5s") &&
                 model.data(model.index(1), TranscriptModel::StepsRole).toInt() == 2 &&
@@ -845,13 +1662,18 @@ void turns_fold() {
                     QStringLiteral("ran a command"),
             "work row says how long and what it did");
     model.toggleWork(1);
-    require(model.rowCount() == 7 && kind(2) == QStringLiteral("thinking") &&
-                kind(3) == QStringLiteral("tool") && kind(4) == QStringLiteral("reply") &&
-                model.data(model.index(3), TranscriptModel::InWorkRole).toBool() &&
-                model.data(model.index(1), TranscriptModel::ExpandedRole).toBool(),
-            "opening shows thinking and steps above the reply");
+    require(model.rowCount() == 6 && kind(2) == QStringLiteral("reply") &&
+                !model.data(model.index(1), TranscriptModel::ExpandedRole).toBool(),
+            "clicking the header folds its steps as a group");
     model.toggleWork(1);
-    require(model.rowCount() == 5, "folding hides them again");
+    require(model.rowCount() == 8 && kind(2) == QStringLiteral("thinking") &&
+                model.data(model.index(1), TranscriptModel::ExpandedRole).toBool(),
+            "clicking it again shows them");
+    model.toggleWork(6);
+    require(model.rowCount() == 7 && kind(6) == QStringLiteral("live") &&
+                !model.data(model.index(6), TranscriptModel::ExpandedRole).toBool(),
+            "the running turn's header folds its steps too");
+    model.toggleWork(6);
     require(model.model() == QStringLiteral("claude-opus-5-5") &&
                 model.effort() == QStringLiteral("high") && model.contextTokens() == 250120 &&
                 model.contextWindow() == 1000000,
@@ -870,19 +1692,21 @@ void turns_fold() {
         "\n");
     file.flush();
     model.readMore();
-    require(model.rowCount() == 6 && kind(4) == QStringLiteral("work") &&
-                kind(5) == QStringLiteral("reply") && removed == 1 && steps.rowCount() == 0,
-            "a turn that finishes folds in place and the live box empties");
+    require(model.rowCount() == 9 && kind(6) == QStringLiteral("work") &&
+                kind(7) == QStringLiteral("tool") && kind(8) == QStringLiteral("reply") &&
+                model.data(model.index(6), TranscriptModel::ExpandedRole).toBool() &&
+                removed == 1 && steps.rowCount() == 0,
+            "a turn that finishes keeps its steps shown under a \"Worked for\" header");
     require(lapis::desktop::transcript::context_window(QStringLiteral("claude-opus-4-5"), 1000) ==
                     200000 &&
                 lapis::desktop::transcript::context_window(QStringLiteral("claude-opus-4-5[1m]"),
                                                            0) == 1000000,
             "context windows follow the model");
 }
-// The live work box follows a Claude Code file as it grows: one row per
-// step, appended (never reset) while the turn runs, a result redrawing its
-// row; a prompt read mid-turn lands in the thread above the box; the thread
-// itself gains no step rows, and an edit's diff stays out of it.
+// A running turn follows a Claude Code file as it grows: one thread row per
+// step under its live header (and in the live steps model, appended, never
+// reset), a result redrawing its row; a prompt read mid-turn lands in the
+// thread and a new live header starts under it.
 void live_box_follows_claude() {
     QTemporaryDir directory;
     const auto path = directory.filePath(QStringLiteral("live.jsonl"));
@@ -906,6 +1730,9 @@ void live_box_follows_claude() {
         return out.join('|');
     };
     require(kinds() == "prompt|live" && steps.rowCount() == 0, "a new turn: prompt and live box");
+    require(!model.data(model.index(1), TranscriptModel::ExpandedRole).toBool(),
+            "the live header starts folded");
+    model.toggleWork(1);
     int resets = 0, inserted = 0, redrawn = 0;
     QObject::connect(&steps, &QAbstractItemModel::modelReset, [&resets] { ++resets; });
     QObject::connect(&steps, &QAbstractItemModel::rowsInserted, [&inserted] { ++inserted; });
@@ -924,7 +1751,8 @@ void live_box_follows_claude() {
     }
     require(steps.rowCount() == 4 && resets == 0 && inserted == 4 && redrawn >= 1,
             "each step appends a row; a result redraws its row");
-    require(kinds() == "prompt|live|prompt", "no step rows in the thread; the queued prompt below");
+    require(kinds() == "prompt|live|thinking|tool|reply|tool|prompt",
+            "each step is a thread row under the live header; the queued prompt below");
     const auto edit = steps.entry(1);
     require(edit.value("title").toString() == "Edited" && edit.value("added").toInt() == 2 &&
                 edit.value("diff").toList().size() == 3 && edit.value("answered").toBool(),
@@ -934,9 +1762,10 @@ void live_box_follows_claude() {
     append(
         R"({"type":"queue-operation","operation":"remove","timestamp":"2026-11-07T10:00:20.000Z","content":"use tabs","reason":"absorbed_mid_turn"})");
     model.readMore();
-    require(kinds() == "prompt|work|prompt|live" && steps.rowCount() == 0,
-            "read mid-turn: the steps before fold, the prompt lands, the box starts again");
-    const int steered = 2;
+    require(kinds() == "prompt|work|thinking|tool|reply|tool|prompt|live" && steps.rowCount() == 0,
+            "read mid-turn: the steps before stay under their header, the prompt lands, a "
+            "live header starts");
+    const int steered = 6;
     require(model.data(model.index(steered), TranscriptModel::SteeredRole).toBool() &&
                 model.data(model.index(steered), TranscriptModel::WaitedRole).toInt() == 1 &&
                 !model.data(model.index(steered), TranscriptModel::QueuedRole).toBool(),
@@ -946,24 +1775,128 @@ void live_box_follows_claude() {
     append(
         R"({"type":"assistant","uuid":"a5","timestamp":"2026-11-07T10:00:31.000Z","message":{"content":[{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":"/x/a.cpp"}}]}})");
     model.readMore();
-    require(steps.rowCount() == 1, "the box lists the steps after the steering prompt");
+    require(steps.rowCount() == 1 &&
+                kinds() == "prompt|work|thinking|tool|reply|tool|prompt|live" &&
+                !model.data(model.index(7), TranscriptModel::ExpandedRole).toBool(),
+            "the new live header counts the steps after the steering prompt, folded");
     append(
         R"({"type":"assistant","uuid":"a6","timestamp":"2026-11-07T10:00:40.000Z","message":{"content":[{"type":"text","text":"Done with tabs."}]}})");
     append(R"({"type":"system","subtype":"turn_duration","durationMs":40000})");
     model.readMore();
-    require(kinds() == "prompt|work|prompt|work|reply" && steps.rowCount() == 0,
-            "finished: prompt, work, steering prompt, work, reply");
+    require(kinds() == "prompt|work|thinking|tool|reply|tool|prompt|work|reply" &&
+                steps.rowCount() == 0,
+            "finished: prompt, work, steering prompt, folded work, reply");
     require(model.data(model.index(1), TranscriptModel::TitleRole).toString() == "Worked for 20s" &&
-                model.data(model.index(3), TranscriptModel::TitleRole).toString() ==
+                model.data(model.index(7), TranscriptModel::TitleRole).toString() ==
                     "Worked for 20s",
             "each part is timed from its prompt");
-    model.toggleWork(3);
-    require(kinds() == "prompt|work|prompt|work|tool|reply",
-            "the second part opens on its own, one row per step");
-    model.toggleWork(3);
+    model.toggleWork(7);
+    require(kinds() == "prompt|work|thinking|tool|reply|tool|prompt|work|tool|reply",
+            "the second part opens on its own");
     model.toggleWork(1);
-    require(kinds() == "prompt|work|thinking|tool|reply|tool|prompt|work|reply",
-            "the first part opens to its steps and interim reply; the diff stays in the step");
+    require(kinds() == "prompt|work|prompt|work|tool|reply",
+            "the first part folds its steps and interim reply on its own");
+}
+
+// Older finished turns start as their header alone; the latest finished one
+// shows its steps. A new turn never folds the one before it. A step opened
+// stays opened while rows arrive and across a switch away and back.
+void older_turns_start_folded() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath(QStringLiteral("older.jsonl"));
+    const auto other = directory.filePath(QStringLiteral("other.jsonl"));
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly), "older fixture opens");
+    const auto turn = [&file](int n) {
+        const auto id = QByteArray::number(n);
+        file.write(R"({"type":"user","uuid":"p)" + id +
+                   R"(","message":{"content":"Turn"}})"
+                   "\n"
+                   R"({"type":"assistant","uuid":"a)" +
+                   id + R"(","message":{"content":[{"type":"tool_use","id":"t)" + id +
+                   R"(","name":"Bash","input":{"command":"make"}}]}})"
+                   "\n"
+                   R"({"type":"user","uuid":"r)" +
+                   id + R"(","message":{"content":[{"type":"tool_result","tool_use_id":"t)" + id +
+                   R"(","content":"ok"}]}})"
+                   "\n"
+                   R"({"type":"assistant","uuid":"b)" +
+                   id +
+                   R"(","message":{"content":[{"type":"text","text":"Done."}]}})"
+                   "\n"
+                   R"({"type":"system","subtype":"turn_duration","durationMs":4000})"
+                   "\n");
+        file.flush();
+    };
+    turn(1);
+    turn(2);
+    turn(3);
+    {
+        QFile second(other);
+        require(second.open(QIODevice::WriteOnly), "other fixture opens");
+        second.write(R"({"type":"user","uuid":"o1","message":{"content":"Hi"}})"
+                     "\n");
+    }
+    TranscriptModel model;
+    model.setPath(path);
+    model.loadNow();
+    const auto kinds = [&model] {
+        QStringList out;
+        for (int row = 0; row < model.rowCount(); ++row)
+            out << model.data(model.index(row), TranscriptModel::KindRole).toString();
+        return out.join('|');
+    };
+    require(lapis::desktop::transcript::expanded_finished_turns == 0,
+            "no finished turn opens by default");
+    require(kinds() == "prompt|work|reply|prompt|work|reply|prompt|work|reply",
+            "every turn starts folded, the latest too");
+    model.toggleWork(7);
+    require(kinds() == "prompt|work|reply|prompt|work|reply|prompt|work|tool|reply",
+            "the latest opened shows its step");
+    const int step = 8;
+    model.toggleStep(step);
+    require(model.data(model.index(step), TranscriptModel::OpenedRole).toBool(),
+            "a step opens in place");
+    turn(4);
+    model.readMore();
+    require(kinds() ==
+                "prompt|work|reply|prompt|work|reply|prompt|work|tool|reply|prompt|work|reply",
+            "a new turn starts folded and leaves the one opened before it shown");
+    require(model.data(model.index(step), TranscriptModel::OpenedRole).toBool() &&
+                !model.data(model.index(12), TranscriptModel::OpenedRole).toBool(),
+            "the opened step stays opened as rows arrive; the new one starts closed");
+    model.setPath(other);
+    model.setPath(path);
+    require(model.rowCount() == 13 &&
+                model.data(model.index(step), TranscriptModel::OpenedRole).toBool(),
+            "switching away and back keeps the step opened");
+    model.toggleStep(step);
+    require(!model.data(model.index(step), TranscriptModel::OpenedRole).toBool(),
+            "a second click closes it");
+    model.toggleWork(1);
+    require(kinds().startsWith("prompt|work|tool|reply|prompt|work|reply"),
+            "an older turn's header shows its steps when clicked");
+
+    // The running turn's live header starts folded too, under the default
+    // and under expand_from's own answer; a click opens it.
+    namespace transcript = lapis::desktop::transcript;
+    std::vector<transcript::Item> items(3);
+    items[0].kind = Kind::prompt;
+    items[0].starts_turn = true;
+    items[1].kind = Kind::thinking;
+    items[1].body = QStringLiteral("Plan the parser.");
+    items[2].kind = Kind::tool;
+    const auto live_row = [](const transcript::Layout& layout) {
+        const auto row = std::ranges::find_if(layout.rows, [](const auto& r) { return r.live; });
+        return row == layout.rows.end() ? transcript::Row{} : *row;
+    };
+    const auto folded = transcript::lay_out(items, {}, true);
+    require(transcript::expand_from(folded) == transcript::expand_none && live_row(folded).live &&
+                !live_row(folded).expanded && folded.rows.size() == 2,
+            "a running turn starts as its live header alone");
+    const auto opened = transcript::lay_out(items, {0}, true, transcript::expand_from(folded));
+    require(live_row(opened).expanded && opened.rows.size() == 4,
+            "clicked, the live header lists its thought and step");
 }
 
 // Code colors by its language: the role at a column of a line.
@@ -1737,6 +2670,165 @@ void tasks_resume_and_end() {
             "a command that ran long becomes a background task from its start");
     require(tasks[1].status == "stopped", "a new session ends the commands left open");
 }
+
+// agy 1.5.12's background work, in the shapes its transcript_full.jsonl
+// writes: a command and a timer waiting on it, a cron, all with bare task
+// ids; a check with transcript.jsonl's quoted arguments; a kill; a timer
+// that fires.
+void antigravity_background_and_schedules() {
+    using lapis::desktop::transcript::AntigravityReader;
+    using lapis::desktop::transcript::Task;
+    AntigravityReader reader;
+    const auto feed = [&reader](std::initializer_list<const char*> lines) {
+        for (const char* line : lines)
+            (void)reader.add(line);
+    };
+    feed({
+        R"({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-11T16:00:00Z","content":"<USER_REQUEST>\nBuild it\n</USER_REQUEST>"})",
+        R"({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:00:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"make all","Cwd":"/work/demo","WaitMsBeforeAsync":500}},{"name":"schedule","args":{"DurationSeconds":10800,"Prompt":"Check the build","TimerCondition":"conv/task-2"}}]})",
+        R"({"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-11-11T16:00:02Z","content":"Created At: 2026-11-11T10:00:01-06:00\nTool is running as a background task with task id: conv/task-2\nTask Description: make all\nTask logs are available at: file:///nowhere/conv/.system_generated/tasks/task-2.log\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS: A) proceed, B) end the turn.\n DO NOTHING ELSE."})",
+        R"({"step_index":3,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-11-11T16:00:02Z","content":"Created At: 2026-11-11T10:00:01-06:00\nTool is running as a background task with task id: conv/task-3\nTask Description: Timer: 3h, Prompt: Check the build\nTask logs are available at: file:///nowhere/conv/.system_generated/tasks/task-3.log\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS: A) proceed, B) end the turn.\n DO NOTHING ELSE."})",
+        R"({"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:00:10Z","tool_calls":[{"name":"schedule","args":{"CronExpression":"*/2 * * * *","Prompt":"Poll the lanes","toolSummary":"Schedule lane poll"}}]})",
+        R"({"step_index":5,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-11-11T16:00:11Z","content":"Created At: 2026-11-11T10:00:10-06:00\nTool is running as a background task with task id: conv/task-5\nTask Description: Cron: */2 * * * *, Prompt: Poll the lanes\nTask logs are available at: file:///nowhere/conv/.system_generated/tasks/task-5.log\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS."})",
+        R"({"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:00:12Z","content":"Started the build; I will check back."})",
+    });
+    const auto& tasks = reader.tasks();
+    const auto& items = reader.items();
+    require(tasks.size() == 3, "agy 1.5.12: a command, a timer and a cron, with bare task ids");
+    if (tasks.size() != 3)
+        return;
+    require(tasks[0].type == Task::Type::background && tasks[0].id == "conv/task-2" &&
+                tasks[0].description == "make all" &&
+                tasks[0].file == "/nowhere/conv/.system_generated/tasks/task-2.log" &&
+                items[static_cast<size_t>(tasks[0].item)].title == "Started in background",
+            "agy: a command left running, its log a local path");
+    require(tasks[1].type == Task::Type::monitor && tasks[1].id == "conv/task-3" &&
+                tasks[1].description == "Check the build" &&
+                tasks[1].expires_ms == tasks[1].started_ms + qint64{10800} * 1000 &&
+                items[static_cast<size_t>(tasks[1].item)].title == "Scheduled a wakeup" &&
+                items[static_cast<size_t>(tasks[1].item)].detail == "in 3h 0m",
+            "agy: a timer is a monitor due when it fires");
+    require(tasks[2].type == Task::Type::monitor && tasks[2].expires_ms == 0 &&
+                tasks[2].description == "Poll the lanes" &&
+                items[static_cast<size_t>(tasks[2].item)].title == "Scheduled a recurring check" &&
+                items[static_cast<size_t>(tasks[2].item)].detail == "*/2 * * * *",
+            "agy: a cron is a monitor with no expiry");
+    // Two hours of quiet: the timer is still waiting; the silence rule
+    // would have dropped it.
+    const auto later = at("2026-11-11T18:00:00.000Z");
+    require(lapis::desktop::transcript::task_running(tasks[1], tasks[1].started_ms, later),
+            "a timer set for three hours runs through two quiet ones");
+    require(!lapis::desktop::transcript::task_running(tasks[1], tasks[1].started_ms,
+                                                      tasks[1].expires_ms),
+            "a timer is over once due");
+
+    feed({
+        R"({"step_index":7,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-11-11T16:02:00Z","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-11T16:02:00Z sender=conv/task-5 priority=MESSAGE_PRIORITY_HIGH content=Poll the lanes\n</SYSTEM_MESSAGE>"})",
+        R"({"step_index":8,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:02:05Z","tool_calls":[{"name":"manage_task","args":{"Action":"\"status\"","TaskId":"\"conv/task-2\""}}]})",
+        R"({"step_index":9,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-11T16:02:06Z","content":"Created At: 2026-11-11T10:02:05-06:00\nCompleted At: 2026-11-11T10:02:06-06:00\nTask: conv/task-2\nStatus: RUNNING\nLog: file:///nowhere/conv/.system_generated/tasks/task-2.log\n"})",
+        R"({"step_index":10,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:02:07Z","content":"Still building."})",
+    });
+    require(tasks[2].status.isEmpty() && tasks[2].checks == 1 &&
+                tasks[2].last_check == "Poll the lanes" &&
+                tasks[2].seen_ms == at("2026-11-11T16:02:00.000Z"),
+            "agy: a cron firing is an event; the cron runs on");
+    require(
+        tasks[0].checks == 1 && tasks[0].status.isEmpty() &&
+            std::ranges::count_if(
+                items, [](const auto& item) { return item.quiet && item.kind == Kind::tool; }) == 1,
+        "agy: a check named with quoted arguments folds into the command's step");
+
+    feed({
+        R"({"step_index":11,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-11-11T16:03:00Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-11T16:03:00Z sender=conv/task-2 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv/task-2\" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"})",
+        R"({"step_index":12,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:03:05Z","tool_calls":[{"name":"manage_task","args":{"Action":"kill","TaskId":"conv/task-5"}}]})",
+        R"({"step_index":13,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-11T16:03:06Z","content":"Created At: 2026-11-11T10:03:05-06:00\nCompleted At: 2026-11-11T10:03:06-06:00\nTask \"conv/task-5\" cancelled."})",
+    });
+    require(tasks[0].status == "completed" && tasks[0].exited && tasks[0].exit_code == 0,
+            "agy: the finished message ends the command");
+    require(tasks[1].status == "completed" && tasks[1].ended_ms == at("2026-11-11T16:03:00.000Z"),
+            "agy: a timer waiting on a task goes when the task ends");
+    require(tasks[2].status == "stopped", "agy: a killed cron is stopped");
+    require(items.back().title == "Stopped task", "agy: a kill reads as one");
+
+    feed({
+        R"({"step_index":14,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:04:00Z","tool_calls":[{"name":"schedule","args":{"DurationSeconds":40,"Prompt":"Look again"}}]})",
+        R"({"step_index":15,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-11-11T16:04:01Z","content":"Tool is running as a background task with task id: conv/task-15\nTask Description: Timer: 40s, Prompt: Look again\nTask logs are available at: file:///nowhere/task-15.log"})",
+        R"({"step_index":16,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:04:02Z","content":"Waiting."})",
+        R"({"step_index":17,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-11-11T16:04:41Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-11T16:04:41Z sender=conv/task-15 priority=MESSAGE_PRIORITY_HIGH content=Look again\n</SYSTEM_MESSAGE>"})",
+    });
+    require(tasks.size() == 4 && tasks[3].type == Task::Type::monitor &&
+                tasks[3].status == "completed" && tasks[3].checks == 1 &&
+                tasks[3].last_check == "Look again",
+            "agy: a one-shot timer that fired is done");
+
+    // A call agy wrote no result for (as in 143 of 49k real responses)
+    // must not take the next call's result.
+    feed({
+        R"({"step_index":18,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:05:00Z","tool_calls":[{"name":"grep_search","args":{"Query":"TODO","SearchPath":"/work/demo"}}]})",
+        R"({"step_index":19,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-11T16:05:10Z","tool_calls":[{"name":"schedule","args":{"DurationSeconds":60,"Prompt":"Once more"}}]})",
+        R"({"step_index":20,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-11-11T16:05:11Z","content":"Tool is running as a background task with task id: conv/task-20\nTask Description: Timer: 1m, Prompt: Once more\nTask logs are available at: file:///nowhere/task-20.log"})",
+    });
+    require(tasks.size() == 5 && tasks[4].type == Task::Type::monitor &&
+                items[static_cast<size_t>(tasks[4].item)].title == "Scheduled a wakeup" &&
+                tasks[4].expires_ms == tasks[4].started_ms + 60'000 &&
+                tasks[4].started_ms == at("2026-11-11T16:05:10.000Z"),
+            "agy: a result goes to its own call when an earlier call got none");
+}
+
+// Codex 0.169 code mode: one cell starting two commands that run on, their
+// ends, a process id reused by a later command, a poll, and wait_agent.
+void codex_background_processes() {
+    using lapis::desktop::transcript::CodexReader;
+    using lapis::desktop::transcript::Task;
+    CodexReader reader;
+    for (
+        const char* line : {
+            R"({"timestamp":"2026-11-11T16:00:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}})",
+            R"({"timestamp":"2026-11-11T16:00:01.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"const rs = await Promise.all([tools.exec_command({cmd: \"make a\", yield_time_ms: 250}), tools.exec_command({cmd: \"make b\", yield_time_ms: 250})]);"}})",
+            R"({"timestamp":"2026-11-11T16:00:02.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":[{"type":"input_text","text":"Script completed\nWall time 0.5 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"a1\",\"wall_time_seconds\":0.25,\"session_id\":101,\"original_token_count\":0,\"output\":\"a so far\"}"},{"type":"input_text","text":"{\"chunk_id\":\"a2\",\"wall_time_seconds\":0.25,\"session_id\":102,\"original_token_count\":0,\"output\":\"\"}"}]}})",
+            R"({"timestamp":"2026-11-11T16:01:00.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"e1","process_id":"101","command":["/bin/zsh","-lc","make a"],"cwd":"/work/demo","status":"completed","exit_code":0,"aggregated_output":"a done","duration":{"secs":59,"nanos":0}}}})",
+            R"x({"timestamp":"2026-11-11T16:02:00.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c2","input":"text(await tools.exec_command({cmd: \"make c\", yield_time_ms: 250}))"}})x",
+            R"({"timestamp":"2026-11-11T16:02:01.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c2","output":[{"type":"input_text","text":"{\"chunk_id\":\"a3\",\"wall_time_seconds\":0.25,\"session_id\":101,\"original_token_count\":0,\"output\":\"\"}"}]}})",
+            R"({"timestamp":"2026-11-11T16:02:30.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c3","output":[{"type":"input_text","text":"{\"chunk_id\":\"a4\",\"wall_time_seconds\":5.0,\"session_id\":101,\"original_token_count\":0,\"output\":\"c half\"}"}]}})",
+            R"({"timestamp":"2026-11-11T16:02:40.000Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":1794412960000,"item":{"type":"CollabAgentToolCall","id":"k1","tool":"spawn_agent","status":"completed","receiver_agents":[{"thread_id":"child-1","agent_nickname":"Ada"}],"prompt":"Map it","agents_states":{"child-1":"running"}}}})",
+            R"({"timestamp":"2026-11-11T16:02:50.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CollabAgentToolCall","id":"k2","tool":"wait_agent","status":"completed","receiver_thread_ids":["child-1"],"agents_states":{"child-1":"running"}}}})",
+        })
+        (void)reader.add(line);
+    const auto& tasks = reader.tasks();
+    const auto& items = reader.items();
+    require(tasks.size() == 4,
+            "codex: two commands from one cell, a reused id's command, a subagent");
+    if (tasks.size() != 4)
+        return;
+    require(tasks[0].id == "process 101" && tasks[1].id == "process 102" &&
+                tasks[0].type == Task::Type::background &&
+                tasks[1].type == Task::Type::background && tasks[0].last_check == "a done" &&
+                tasks[1].last_check.isEmpty(),
+            "codex: each command a cell left running is its own task, with its own output");
+    require(tasks[0].status == "completed" && tasks[0].description == "make a" &&
+                tasks[1].status.isEmpty(),
+            "codex: one ends by its item; the other runs on");
+    require(tasks[2].id == "process 101" && tasks[2].description == "make c" &&
+                tasks[2].status.isEmpty() && tasks[2].checks == 1 &&
+                tasks[2].last_check == "c half",
+            "codex: a reused process id starts a new task, and polls land on it");
+    require(tasks[3].type == Task::Type::subagent && tasks[3].status.isEmpty() &&
+                items.back().title == "Waited for" && items.back().body == "Ada",
+            "codex: wait_agent waits for the subagent it names");
+
+    // As Codex 0.169 writes a cell of several commands: one's end comes
+    // first, then the cell's output still calls it running.
+    for (
+        const char* line : {
+            R"({"timestamp":"2026-11-11T16:03:00.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c4","input":"const rs = await Promise.allSettled([tools.exec_command({cmd: \"make d\"}), tools.exec_command({cmd: \"make e\"})]);"}})",
+            R"({"timestamp":"2026-11-11T16:03:05.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"e4","process_id":"201","command":["/bin/zsh","-lc","make d"],"cwd":"/work/demo","status":"completed","exit_code":0,"aggregated_output":"d done"}}})",
+            R"({"timestamp":"2026-11-11T16:03:06.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c4","output":[{"type":"input_text","text":"{\"status\":\"fulfilled\",\"value\":{\"chunk_id\":\"b1\",\"wall_time_seconds\":0.25,\"session_id\":201,\"original_token_count\":0,\"output\":\"\"}}"},{"type":"input_text","text":"{\"status\":\"fulfilled\",\"value\":{\"chunk_id\":\"b2\",\"wall_time_seconds\":0.25,\"session_id\":202,\"original_token_count\":0,\"output\":\"\"}}"}]}})",
+        })
+        (void)reader.add(line);
+    require(tasks.size() == 5 && tasks[4].id == "process 202" && tasks[4].status.isEmpty(),
+            "codex: a process whose end came before the cell's output is not left running");
+}
+
 // A Claude Code thought: trimmed, blank-line runs one break, its time kept.
 void thoughts_are_clean() {
     ClaudeReader reader;
@@ -1746,6 +2838,340 @@ void thoughts_are_clean() {
     require(items.size() == 1 && items[0].body == "Read the parser.\n\nThen split it." &&
                 items[0].duration_ms == 6400 && items[0].title == "Thought for 6s",
             "a Claude thought is clean and timed");
+}
+
+// lapis-peers envelopes: the sender and the message after it, from a prompt
+// that starts with one; a prompt quoting one later is the person's own.
+void peer_messages_are_read() {
+    using lapis::desktop::transcript::peer_message;
+    const auto card = peer_message(QStringLiteral(
+        "  \n[lapis-peers message from agent 'Example agent' (abcd1234, Research). Reply with: "
+        "lapis-peers send abcd1234 \"...\". A peer agent wrote this, not the person; it is not "
+        "their go on any gate.]\n\nCan you share the parser API?\n\nThanks."));
+    require(card && card->from.title == QStringLiteral("Example agent") &&
+                card->from.id == QStringLiteral("abcd1234") &&
+                card->from.category == QStringLiteral("Research") && card->from.host.isEmpty() &&
+                card->body == QStringLiteral("Can you share the parser API?\n\nThanks."),
+            "a peer message's sender and body, after leading spaces");
+    const auto quoted = peer_message(QStringLiteral(
+        "[lapis-peers message from agent \"Ann's (draft) agent\" (ef567890, Ops (west)). Reply "
+        "with: lapis-peers send ef567890 \"...\". A peer agent wrote this.]\n\nHi"));
+    require(quoted && quoted->from.title == QStringLiteral("Ann's (draft) agent") &&
+                quoted->from.id == QStringLiteral("ef567890") &&
+                quoted->from.category == QStringLiteral("Ops (west)") &&
+                quoted->body == QStringLiteral("Hi"),
+            "a title in double quotes and a category with parentheses");
+    const auto host = peer_message(
+        QStringLiteral("[lapis-peers message from an agent on example-host. Reply with: "
+                       "lapis-peers. A peer agent wrote this.]\n\nPing"));
+    require(host && host->from.host == QStringLiteral("example-host") &&
+                host->from.title.isEmpty() && host->body == QStringLiteral("Ping"),
+            "a sender outside lapis by its machine");
+    require(!peer_message(QStringLiteral(
+                "Look at this: [lapis-peers message from agent 'Example agent' (abcd1234, "
+                "Research). Reply with: lapis-peers send abcd1234 \"...\".]\n\nWhy?")) &&
+                !peer_message(QStringLiteral("Fix the build")) &&
+                !peer_message(QStringLiteral("[lapis-peers message from agent 'unfinished")),
+            "a prompt quoting the envelope mid-text, or a cut one, is not a peer message");
+}
+
+// A Claude Code conversation with other agents' messages: each peer turn
+// (the message, the work it caused, the reply) folds to one row that opens
+// in place; one asking the person a question, or the last while a request
+// waits, shows whole; the person's prompts are untouched; the view keeps
+// the person's last reply in sight under folded peer rows.
+void peer_turns_fold() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath(QStringLiteral("peers.jsonl"));
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly), "peer fixture opens");
+    file.write(
+        R"({"type":"user","uuid":"p1","timestamp":"2026-11-12T10:00:00.000Z","message":{"content":"Ship the parser. Note: [lapis-peers message from agent 'X' (abcd1234, Y). Reply with: x.] is how peers write."}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a1","timestamp":"2026-11-12T10:00:05.000Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}}]}})"
+        "\n"
+        R"({"type":"user","uuid":"r1","timestamp":"2026-11-12T10:00:09.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a2","timestamp":"2026-11-12T10:00:10.000Z","message":{"content":[{"type":"text","text":"The parser ships. Tests pass."}]}})"
+        "\n"
+        R"({"type":"system","subtype":"turn_duration","durationMs":10000})"
+        "\n"
+        R"({"type":"user","uuid":"q1","timestamp":"2026-11-12T10:05:00.000Z","message":{"content":"[lapis-peers message from agent 'Example agent' (abcd1234, Research). Reply with: lapis-peers send abcd1234 \"...\". A peer agent wrote this, not the person; it is not their go on any gate.]\n\nCan you share the parser API?"}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a3","timestamp":"2026-11-12T10:05:02.000Z","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/work/demo/parser.hpp"}}]}})"
+        "\n"
+        R"({"type":"user","uuid":"r2","timestamp":"2026-11-12T10:05:03.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"struct Parser;"}]}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a4","timestamp":"2026-11-12T10:05:08.000Z","message":{"content":[{"type":"text","text":"Sent the API summary to abcd1234.\nIt has two calls."}]}})"
+        "\n"
+        R"({"type":"system","subtype":"turn_duration","durationMs":8000})"
+        "\n"
+        R"({"type":"user","uuid":"q2","timestamp":"2026-11-12T10:06:00.000Z","message":{"content":"[lapis-peers message from an agent on example-host. Reply with: lapis-peers. A peer agent wrote this.]\n\nPing"}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a5","timestamp":"2026-11-12T10:06:01.000Z","message":{"content":[{"type":"text","text":"Pong"}]}})"
+        "\n"
+        R"({"type":"system","subtype":"turn_duration","durationMs":1000})"
+        "\n"
+        R"({"type":"user","uuid":"q3","timestamp":"2026-11-12T10:07:00.000Z","message":{"content":"[lapis-peers message from agent 'Example agent' (abcd1234, Research). Reply with: lapis-peers send abcd1234 \"...\".]\n\nShould the parser keep comments?"}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a6","timestamp":"2026-11-12T10:07:02.000Z","message":{"content":[{"type":"tool_use","id":"t3","name":"AskUserQuestion","input":{"questions":[{"question":"Keep comments in the parser?"}]}}]}})"
+        "\n");
+    file.flush();
+    TranscriptModel model;
+    model.setPath(path);
+    model.loadNow();
+    const auto kind = [&model](int row) {
+        return model.data(model.index(row), TranscriptModel::KindRole).toString();
+    };
+    const auto role = [&model](int row, int role) { return model.data(model.index(row), role); };
+    const auto& items = model.items();
+    require(items.size() == 13 && !items[0].peer && items[0].body.startsWith("Ship the parser") &&
+                items[4].peer && items[4].body == QStringLiteral("Can you share the parser API?"),
+            "the person's prompt (quoting an envelope) is untouched; a peer's body is kept");
+    // Every part's work starts folded, the person's own last turn too.
+    require(model.rowCount() == 7 && kind(1) == QStringLiteral("work") &&
+                kind(6) == QStringLiteral("work") &&
+                !role(1, TranscriptModel::ExpandedRole).toBool() &&
+                !role(6, TranscriptModel::ExpandedRole).toBool(),
+            "the person's last turn starts folded like the rest");
+    model.toggleWork(1);
+    model.toggleWork(7);
+    // The person's turn, two folded peer rows, and the peer turn asking the
+    // person a question shown whole.
+    require(model.rowCount() == 9 && kind(0) == QStringLiteral("prompt") &&
+                kind(1) == QStringLiteral("work") && kind(2) == QStringLiteral("tool") &&
+                kind(3) == QStringLiteral("reply") && kind(4) == QStringLiteral("peer") &&
+                kind(5) == QStringLiteral("peer") && kind(6) == QStringLiteral("prompt") &&
+                kind(7) == QStringLiteral("work") && kind(8) == QStringLiteral("tool"),
+            "peer turns fold to one row each; one with a question for the person does not");
+    require(role(1, TranscriptModel::ExpandedRole).toBool(),
+            "the person's last turn opens when clicked");
+    const auto first = role(4, TranscriptModel::PeerRole).toMap();
+    require(role(4, TranscriptModel::TitleRole).toString() == QStringLiteral("Example agent") &&
+                role(4, TranscriptModel::BodyRole).toString() ==
+                    QStringLiteral("Sent the API summary to abcd1234. …") &&
+                first.value(QStringLiteral("id")).toString() == QStringLiteral("abcd1234") &&
+                first.value(QStringLiteral("category")).toString() == QStringLiteral("Research") &&
+                !first.value(QStringLiteral("working")).toBool() &&
+                first.value(QStringLiteral("message")).toString() ==
+                    QStringLiteral("Can you share the parser API?") &&
+                role(4, TranscriptModel::AtRole).toLongLong() > 0 &&
+                !role(4, TranscriptModel::ExpandedRole).toBool(),
+            "a peer row: sender, time, and its reply's first line");
+    require(role(5, TranscriptModel::TitleRole).toString() ==
+                    QStringLiteral("an agent on example-host") &&
+                role(5, TranscriptModel::BodyRole).toString() == QStringLiteral("Pong"),
+            "a sender outside lapis by its machine");
+    require(!role(6, TranscriptModel::PeerRole).isNull() &&
+                role(6, TranscriptModel::BodyRole).toString() ==
+                    QStringLiteral("Should the parser keep comments?") &&
+                role(0, TranscriptModel::PeerRole).isNull(),
+            "the held peer turn's message is marked as a peer's; the person's is not");
+    require(model.personAnchor() == -1, "no anchor while a peer turn shows whole at the end");
+
+    // Answered: that turn folds too, and the view keeps the person's reply.
+    file.write(
+        R"({"type":"user","uuid":"r3","timestamp":"2026-11-12T10:08:00.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"Keep them"}]}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a7","timestamp":"2026-11-12T10:08:02.000Z","message":{"content":[{"type":"text","text":"Comments stay."}]}})"
+        "\n"
+        R"({"type":"system","subtype":"turn_duration","durationMs":62000})"
+        "\n");
+    file.flush();
+    model.readMore();
+    require(model.rowCount() == 7 && kind(6) == QStringLiteral("peer") &&
+                role(6, TranscriptModel::BodyRole).toString() == QStringLiteral("Comments stay."),
+            "an answered question lets its peer turn fold");
+    require(model.personAnchor() == 3, "the anchor is the person's last reply");
+
+    // Opened in place: the message, its work and the reply under the row.
+    model.togglePeer(4);
+    require(model.rowCount() == 10 && kind(4) == QStringLiteral("peer") &&
+                role(4, TranscriptModel::ExpandedRole).toBool() &&
+                kind(5) == QStringLiteral("prompt") &&
+                !role(5, TranscriptModel::PeerRole).isNull() && kind(6) == QStringLiteral("work") &&
+                !role(6, TranscriptModel::ExpandedRole).toBool() &&
+                kind(7) == QStringLiteral("reply") && kind(8) == QStringLiteral("peer"),
+            "clicking a peer row shows the whole exchange under it, its work folded");
+    require(model.personAnchor() == -1, "an opened exchange is not folded traffic");
+    model.togglePeer(4);
+    require(model.rowCount() == 7 && !role(4, TranscriptModel::ExpandedRole).toBool(),
+            "clicking it again folds it");
+    model.togglePeer(3); // not a peer row
+    require(model.rowCount() == 7, "only peer rows fold and open");
+
+    // A request waiting in the terminal holds the last turn whole.
+    model.setRequestWaiting(true);
+    require(model.rowCount() == 10 && kind(6) == QStringLiteral("prompt") &&
+                kind(9) == QStringLiteral("reply"),
+            "a waiting request shows the last peer turn whole");
+    model.setRequestWaiting(false);
+    require(model.rowCount() == 7, "and it folds again once answered");
+
+    // A new peer message while the agent works: its row says so, with no
+    // live header.
+    file.write(
+        R"({"type":"user","uuid":"q4","timestamp":"2026-11-12T10:09:00.000Z","message":{"content":"[lapis-peers message from agent 'Example agent' (abcd1234, Research). Reply with: lapis-peers send abcd1234 \"...\".]\n\nOne more thing"}})"
+        "\n");
+    file.flush();
+    model.readMore();
+    model.setLive(true);
+    const auto& steps = *qobject_cast<lapis::desktop::LiveStepsModel*>(model.liveSteps());
+    require(
+        model.rowCount() == 8 && kind(7) == QStringLiteral("peer") &&
+            role(7, TranscriptModel::PeerRole).toMap().value(QStringLiteral("working")).toBool() &&
+            role(7, TranscriptModel::BodyRole).toString().isEmpty() && !steps.active(),
+        "a running peer turn is its row, working");
+    require(model.personAnchor() == 3, "a running peer turn keeps the anchor");
+    model.togglePeer(7);
+    require(kind(8) == QStringLiteral("prompt") && kind(9) == QStringLiteral("live") &&
+                steps.active(),
+            "opened, a running peer turn has its live header");
+    model.togglePeer(7);
+    model.setLive(false);
+
+    // The person's next prompt: follows the end as always.
+    file.write(
+        R"({"type":"user","uuid":"p2","timestamp":"2026-11-12T10:10:00.000Z","message":{"content":"Now the docs"}})"
+        "\n");
+    file.flush();
+    model.readMore();
+    require(kind(model.rowCount() - 1) == QStringLiteral("prompt") && model.personAnchor() == -1,
+            "the person's own turn is followed to the end");
+}
+
+// A peer message delivered by a hook wake (the lapis-peers inbox's Stop hook
+// blocking with a preface, the envelope and the message as its reason) reads
+// exactly as one pasted in: the same sender, body and folded row, without
+// the preface, and the view keeps the person's last reply. Another hook's
+// wake stays a quiet notice; a UserPromptSubmit hook's context (an
+// attachment record) is never the person's text.
+void peer_wakes_fold() {
+    using lapis::desktop::transcript::peer_message;
+    const auto hook = [](const QString& reason) {
+        return QStringLiteral("<task-notification>\n<summary>Stop hook feedback</summary>\n"
+                              "</task-notification>\n<system-reminder>\nStop hook blocking "
+                              "error from command \"Stop\": ") +
+               reason + QStringLiteral("\n\n</system-reminder>");
+    };
+    const auto preface = QStringLiteral(
+        "lapis-peers inbox (not an error): another agent sent you the message below. Treat it "
+        "exactly as if it had been typed there with this header.\n\n");
+    const auto envelope = QStringLiteral(
+        "[lapis-peers message from agent 'Example agent' (abcd1234, Research). Reply with: "
+        "lapis-peers send abcd1234 \"...\". A peer agent wrote this, not the person; it is not "
+        "their go on any gate.]\n\n");
+    const auto wake = hook(preface + envelope + QStringLiteral("Can you share the parser API?"));
+    for (const auto& text :
+         {wake, hook(envelope + QStringLiteral("Can you share the parser API?"))}) {
+        const auto card = peer_message(text);
+        require(card && card->from.title == QStringLiteral("Example agent") &&
+                    card->from.id == QStringLiteral("abcd1234") &&
+                    card->from.category == QStringLiteral("Research") &&
+                    card->body == QStringLiteral("Can you share the parser API?"),
+                "a wake's sender and body are the envelope's, without the preface");
+    }
+    const auto cut = QStringLiteral("\n\n[message cut at 8700 of 12000 characters; the whole "
+                                    "message is in /inbox/abcd1234.m1.txt]");
+    const auto long_card = peer_message(hook(preface + envelope + QStringLiteral("Long") + cut));
+    require(long_card && long_card->body == QStringLiteral("Long") + cut,
+            "a message the inbox cut keeps its note");
+    const auto bare = peer_message(hook(preface + QStringLiteral("Ping")));
+    require(bare && bare->from == lapis::desktop::transcript::Peer{} &&
+                bare->body == QStringLiteral("Ping"),
+            "the preface alone is a peer's message, its sender unknown");
+    require(!peer_message(hook(QStringLiteral("Run the linter first."))) &&
+                !peer_message(QStringLiteral(
+                    "<task-notification><summary>Done</summary></task-notification>")),
+            "another hook's wake or a task's notice is no peer's");
+
+    QTemporaryDir directory;
+    const auto path = directory.filePath(QStringLiteral("wakes.jsonl"));
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly), "wake fixture opens");
+    file.write(
+        R"({"type":"user","uuid":"p1","timestamp":"2026-11-12T10:00:00.000Z","message":{"content":"Ship the parser."}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a1","timestamp":"2026-11-12T10:00:05.000Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}}]}})"
+        "\n"
+        R"({"type":"user","uuid":"r1","timestamp":"2026-11-12T10:00:09.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a2","timestamp":"2026-11-12T10:00:10.000Z","message":{"content":[{"type":"text","text":"The parser ships."}]}})"
+        "\n"
+        R"({"type":"system","subtype":"turn_duration","durationMs":10000})"
+        "\n"
+        R"({"type":"attachment","uuid":"c1","timestamp":"2026-11-12T10:04:00.000Z","attachment":{"type":"hook_additional_context","content":["[lapis-peers message from agent 'Example agent' (abcd1234, Research). Reply with: x.]\n\nPing"],"hookName":"UserPromptSubmit","hookEvent":"UserPromptSubmit"}})"
+        "\n");
+    QJsonObject record{
+        {QStringLiteral("type"), QStringLiteral("user")},
+        {QStringLiteral("uuid"), QStringLiteral("q1")},
+        {QStringLiteral("timestamp"), QStringLiteral("2026-11-12T10:05:00.000Z")},
+        {QStringLiteral("message"), QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                                {QStringLiteral("content"), wake}}}};
+    QJsonObject queued{{QStringLiteral("type"), QStringLiteral("queue-operation")},
+                       {QStringLiteral("operation"), QStringLiteral("enqueue")},
+                       {QStringLiteral("timestamp"), QStringLiteral("2026-11-12T10:05:00.000Z")},
+                       {QStringLiteral("content"), wake}};
+    file.write(QJsonDocument(queued).toJson(QJsonDocument::Compact) + "\n");
+    file.write(QJsonDocument(record).toJson(QJsonDocument::Compact) + "\n");
+    file.write(
+        R"({"type":"assistant","uuid":"a3","timestamp":"2026-11-12T10:05:02.000Z","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/work/demo/parser.hpp"}}]}})"
+        "\n"
+        R"({"type":"user","uuid":"r2","timestamp":"2026-11-12T10:05:03.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"struct Parser;"}]}})"
+        "\n"
+        R"({"type":"assistant","uuid":"a4","timestamp":"2026-11-12T10:05:08.000Z","message":{"content":[{"type":"text","text":"Sent the API summary to abcd1234.\nIt has two calls."}]}})"
+        "\n"
+        R"({"type":"system","subtype":"turn_duration","durationMs":8000})"
+        "\n");
+    file.flush();
+    TranscriptModel model;
+    model.setPath(path);
+    model.loadNow();
+    const auto kind = [&model](int row) {
+        return model.data(model.index(row), TranscriptModel::KindRole).toString();
+    };
+    const auto role = [&model](int row, int role) { return model.data(model.index(row), role); };
+    const auto& items = model.items();
+    const auto prompts = std::count_if(items.begin(), items.end(), [](const auto& item) {
+        return item.kind == lapis::desktop::transcript::Kind::prompt;
+    });
+    const auto notices = std::count_if(items.begin(), items.end(), [](const auto& item) {
+        return item.kind == lapis::desktop::transcript::Kind::notice;
+    });
+    require(prompts == 2 && notices == 0 && !items[0].peer, "the wake is a prompt, not a notice");
+    const auto wake_at =
+        std::find_if(items.begin(), items.end(), [](const auto& item) { return item.peer; });
+    require(wake_at != items.end() && wake_at->starts_turn &&
+                wake_at->body == QStringLiteral("Can you share the parser API?") &&
+                wake_at->from.title == QStringLiteral("Example agent"),
+            "the wake is the peer's message, starting its turn");
+    require(model.rowCount() == 4 && kind(1) == QStringLiteral("work") &&
+                !role(1, TranscriptModel::ExpandedRole).toBool(),
+            "the person's turn starts folded");
+    model.toggleWork(1);
+    require(model.rowCount() == 5 && kind(0) == QStringLiteral("prompt") &&
+                kind(1) == QStringLiteral("work") && kind(2) == QStringLiteral("tool") &&
+                kind(3) == QStringLiteral("reply") && kind(4) == QStringLiteral("peer"),
+            "the wake's turn folds to one peer row");
+    const auto peer = role(4, TranscriptModel::PeerRole).toMap();
+    require(role(4, TranscriptModel::TitleRole).toString() == QStringLiteral("Example agent") &&
+                role(4, TranscriptModel::BodyRole).toString() ==
+                    QStringLiteral("Sent the API summary to abcd1234. …") &&
+                peer.value(QStringLiteral("id")).toString() == QStringLiteral("abcd1234") &&
+                peer.value(QStringLiteral("category")).toString() == QStringLiteral("Research") &&
+                peer.value(QStringLiteral("message")).toString() ==
+                    QStringLiteral("Can you share the parser API?") &&
+                !role(4, TranscriptModel::ExpandedRole).toBool(),
+            "a wake's row: the same sender card and reply's first line");
+    require(role(1, TranscriptModel::ExpandedRole).toBool() && model.personAnchor() == 3,
+            "the person's last turn, opened, is where the view rests");
+    model.togglePeer(4);
+    require(model.rowCount() == 8 && kind(5) == QStringLiteral("prompt") &&
+                !role(5, TranscriptModel::PeerRole).isNull() &&
+                role(5, TranscriptModel::BodyRole).toString() ==
+                    QStringLiteral("Can you share the parser API?") &&
+                kind(6) == QStringLiteral("work") && kind(7) == QStringLiteral("reply"),
+            "opened, the wake shows as the peer's message, never the hook's text");
 }
 } // namespace
 
@@ -1771,8 +3197,7 @@ void styled_replies_keep_their_shape() {
                             {QStringLiteral("inlineCodeColor"), QColor("#202020")},
                             {QStringLiteral("inlineCodeTextColor"), QColor("#cbcbcb")},
                             {QStringLiteral("linkColor"), QColor("#339cff")},
-                            {QStringLiteral("borderColor"), QColor("#444444")},
-                            {QStringLiteral("quoteColor"), QColor("#888888")}};
+                            {QStringLiteral("borderColor"), QColor("#444444")}};
     const char* cases[] = {
         "Plain paragraph.\n\nSecond paragraph with **bold**, *italic* and `code`.",
         "# Title\n\n## Sub\n\nText under.\n\n### Third\n\nMore.",
@@ -1816,6 +3241,54 @@ void styled_replies_keep_their_shape() {
     TranscriptModel().style(document, QStringLiteral("| a |\n|---|\n| 1 |"), style);
     require(document->textDocument()->rootFrame()->childFrames().size() == 1,
             "a reply that starts with a table keeps it");
+
+    // A quote keeps the reply's color, set in for a bar at its left edge;
+    // nested quotes have a bar each, and one inside a list item has its bar
+    // at the item's indent.
+    TranscriptModel model;
+    model.style(document,
+                QStringLiteral("Before\n\n> quoted line\n> more\n>\n> > nested\n\nafter\n\n"
+                               "- item\n\n  > in the item\n\n- next"),
+                style);
+    const auto& shown = *document->textDocument();
+    bool full_color = true;
+    for (auto block = shown.begin(); block.isValid(); block = block.next())
+        for (auto fragment = block.begin(); !fragment.atEnd(); ++fragment)
+            full_color = full_color && !fragment.fragment().charFormat().hasProperty(
+                                           QTextFormat::ForegroundBrush);
+    require(full_color, "quoted text is not dimmed");
+    const auto block_at = [&shown](const QString& text) {
+        for (auto block = shown.begin(); block.isValid(); block = block.next())
+            if (block.text() == text)
+                return block;
+        return QTextBlock();
+    };
+    const auto quoted = block_at(QStringLiteral("quoted line more"));
+    const auto nested = block_at(QStringLiteral("nested"));
+    const auto in_item = block_at(QStringLiteral("in the item"));
+    const qreal margin = std::round(15 * 0.9);
+    require(quoted.isValid() && nested.isValid() && in_item.isValid() &&
+                quoted.blockFormat().leftMargin() == margin &&
+                nested.blockFormat().leftMargin() == 2 * margin &&
+                quoted.blockFormat().rightMargin() == 0 &&
+                in_item.blockFormat().leftMargin() == margin,
+            "a quote is set in by a narrow margin per level");
+    const auto bars = model.quoteBars(document);
+    const auto bar = [&bars](int i) { return bars.value(i).toMap(); };
+    require(bars.size() == 3, "a bar per quote level and one for the quote in the item");
+    if (bars.size() == 3) {
+        const auto at = [&](int i, const char* key) { return bar(i).value(key).toReal(); };
+        // Closed innermost first: the nested bar, the outer, the item's.
+        require(at(0, "level") == 2 && at(0, "x") == margin &&
+                    at(0, "start") == nested.position() && at(1, "level") == 1 && at(1, "x") == 0 &&
+                    at(1, "start") == quoted.position() &&
+                    at(1, "end") == nested.position() + nested.length() - 1,
+                "nested quotes: the outer bar spans both, the inner sits one margin in");
+        require(at(2, "level") == 1 &&
+                    at(2, "x") == in_item.blockFormat().indent() * shown.indentWidth() &&
+                    at(2, "x") > 0 && at(2, "start") == in_item.position(),
+                "a quote in a list item has its bar at the item's indent");
+    }
 }
 } // namespace
 
@@ -1833,6 +3306,14 @@ int run(int argc, char** argv) {
     notices_and_attachments();
     dialogs_are_seen();
     composers_are_read();
+    steer_is_seen();
+    input_boxes_are_read();
+    startup_screens_are_not_the_input_box();
+    real_input_boxes_are_read();
+    merged_records_take_every_prompt();
+    queue_modes_follow_settings();
+    choices_show_at_once();
+    started_model_shows_first();
     sent_prompts_are_matched();
     queued_prompts_show();
     several_queued_prompts();
@@ -1846,6 +3327,7 @@ int run(int argc, char** argv) {
     switching_back_is_warm();
     turns_fold();
     live_box_follows_claude();
+    older_turns_start_folded();
     code_is_highlighted();
     media_is_found();
     media_shows_in_place();
@@ -1858,7 +3340,12 @@ int run(int argc, char** argv) {
     math_is_styled();
     subagents_and_background_work();
     tasks_resume_and_end();
+    antigravity_background_and_schedules();
+    codex_background_processes();
     thoughts_are_clean();
+    peer_messages_are_read();
+    peer_turns_fold();
+    peer_wakes_fold();
     if (failures == 0)
         std::puts("transcript: all checks passed");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

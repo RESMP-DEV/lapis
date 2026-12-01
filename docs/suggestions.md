@@ -15,7 +15,8 @@ Add this to `~/.lapis/lapis.json`:
 {"nextPrompt": {"auto": true}}
 ```
 
-The other settings are `model` (`claude-opus-5-5`), `effort` and `maxPerHour`
+The other settings are `model` (`claude-opus-5-5`), `effort` (`low`, `medium`,
+`high`, `xhigh` or `max`; empty leaves Claude Code's own) and `maxPerHour`
 (60). Each prediction
 attempt takes the route your agents take: the `env` in `~/.claude/settings.json`
 (a plan gateway, say) applies, while API keys, custom endpoints and
@@ -24,20 +25,99 @@ the call uses the account in this Mac's keychain. An attempt
 may retry a malformed answer once, so `maxPerHour` bounds attempts rather than
 individual provider requests.
 
-`providers` replaces that CLI call with an ordered list of
-OpenAI-compatible endpoints, tried first to last:
+### Several models
+
+`providers` replaces that single call with an ordered list of entries, tried
+first to last, and `random` adds a pool to draw from first. Each entry is
+either a coding-plan CLI or an OpenAI-compatible endpoint:
 
 ```json
-{"nextPrompt": {"providers": [
-  {"name": "primary", "url": "http://gpu-host:8317/v1",
-   "model": "deepseek-v4.1", "apiKeyEnv": "PRIMARY_KEY", "timeoutSeconds": 20,
-   "allowInsecureHttp": true},
-  {"name": "fallback", "url": "https://openrouter.ai/api/v1",
-   "model": "deepseek/deepseek-v4.1-flash-1017", "apiKeyEnv": "OPENROUTER_API_KEY"}
-]}}
+{"nextPrompt": {
+  "random": [
+    {"name": "fable", "cli": "claude", "model": "claude-fable-5-2", "effort": "high"},
+    {"name": "astra", "cli": "codex", "model": "gpt-6-astra", "effort": "high",
+     "label": "GPT-6 Astra · high"},
+    {"name": "carbon", "cli": "agy", "model": "gemini-4-carbon-high", "effort": "high"}
+  ],
+  "providers": [
+    {"name": "primary", "url": "http://gpu-host:8317/v1",
+     "model": "deepseek-v4.1", "apiKeyEnv": "PRIMARY_KEY", "timeoutSeconds": 20,
+     "allowInsecureHttp": true},
+    {"name": "fallback", "url": "https://openrouter.ai/api/v1",
+     "model": "deepseek/deepseek-v4.1-flash-1017", "apiKeyEnv": "OPENROUTER_API_KEY"}
+  ]}}
 ```
 
-`url` and `model` are required; `name` defaults to the model. `apiKeyEnv` names
+A CLI entry names `cli` (`claude`, `codex` or `agy`) and `model`, and
+optionally `effort` (`low` to `max`); it has no `url` or key, and an entry that
+mixes the two shapes, names another CLI or another effort is dropped. It runs
+the CLI on this Mac on the plan that CLI is signed in to, with every metered
+key, endpoint and cloud-account variable removed, once, in an empty folder of
+its own:
+
+- Claude Code: the call above, `claude -p --model M --tools ""
+  --setting-sources "" --strict-mcp-config --no-session-persistence
+  --system-prompt … --output-format json --session-id <new id> --effort E`,
+  with a fresh session id for every call and Claude Code's own retries of a
+  refused request bounded to 2 (`CLAUDE_CODE_MAX_RETRIES`), so a service that
+  keeps refusing cannot spend the entry's whole time in backoff.
+- Codex: `codex exec --model M -c model_reasoning_effort=E --sandbox read-only
+  --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --cd
+  <folder> --color never --json --output-last-message <file> -`, so neither
+  `config.toml` (its MCP servers, hooks and profiles) nor rules load and no
+  session is saved. Codex has no per-call system prompt, so the instructions
+  lead the message on stdin.
+- Antigravity: `agy --model M --output-format json --mode plan --sandbox
+  --disable-slash-commands --print-timeout Ns --print <message>`. The model is
+  chosen for that call only; `/model`, which changes your default, is never
+  used. An Antigravity model id carries its thinking level
+  (`gemini-4-carbon-high`), so `--effort` is passed only when the id does not
+  end in it. Antigravity has no per-call system prompt either, and saves
+  every call as a conversation, with no option not to. When its output names
+  that conversation, lapis removes the conversation's folder once the answer
+  is read: only a folder directly under Antigravity's own conversation store
+  whose name is that id. When it does not, guesses accumulate in
+  Antigravity's history.
+
+A Claude Code entry may also name `sessionHook`, a command your account setup
+needs before a headless call, for example to register the session with a
+routing proxy. `nextPrompt.sessionHook` sets it once for every Claude Code
+entry that names none and for the single Claude Code call; an entry's own
+replaces it, and `"sessionHook": []` turns it off for that entry:
+
+```json
+{"nextPrompt": {
+  "sessionHook": ["~/path/to/register-command", "hook"],
+  "random": [{"name": "fable", "cli": "claude", "model": "claude-fable-5-2"}]}}
+```
+
+It is a list of 1 to 8 arguments, each under 512 characters, run directly
+(no shell) with `~` expanded in the first. Before each call lapis runs it with
+Claude Code's `SessionStart` hook input on stdin, for the call's session id
+and the guessed agent's folder (the call's own empty folder when the agent is
+on another machine or its folder is unknown):
+
+```json
+{"hook_event_name": "SessionStart", "session_id": "<id>", "cwd": "<folder>", "source": "startup"}
+```
+
+It runs in that folder with the same environment as the call; its output is
+ignored. A non-zero exit, a command that cannot start or 10 seconds without
+finishing fails the entry (`kind: hook`) without making the call, and the guess
+moves on. A hook that is not a valid list is dropped and the entry kept
+without one.
+
+Each guess draws up to two entries from `random` at random (every order
+equally likely, entries cooling down left out), then tries `providers` in
+order. Without `random`, the ordered list alone; without either, the single
+Claude Code call.
+
+`label` is the author shown beside the guess (in the visual view's bar, and
+after the Tab key in the terminal when the row has room). It defaults to the
+model and effort: `Fable 5.2 · high`, `GPT-6 Astra · high`, `Gemini 4 Carbon ·
+high`. A guess whose author is not known shows none.
+
+An endpoint entry needs `url` and `model`; `name` defaults to the model. `apiKeyEnv` names
 a variable read from the process environment, then `~/.env_vars`; the key is
 never stored in `lapis.json`. Without it the request carries no
 `Authorization` header, for a local endpoint. The key is sent only to the
@@ -46,16 +126,42 @@ endpoint it is configured for: a redirect does not carry it. A keyed
 `allowInsecureHttp: true`, since cleartext would expose the key and the
 prompt text to the network path; loopback endpoints and `https://` are
 unaffected.
-`timeoutSeconds` defaults to 30 (1 to 60), `maxTokens` to 4096 (128 to 8192)
-and `temperature` to 0 (0 to 2). An unreachable host, a missing key or an
-HTTP error moves to the next provider at once; an unreadable answer is asked
-once more on the same provider, and two unreadable answers move on. If all
-fail, the guess records the chain of failures. The whole chain shares the
-guess's time budget: it stops asking providers 150 seconds in, before the app
-gives up on the guess, so a provider that never answers cannot keep the next
-one from being tried. The answering `provider` and its `model` are in
-`next_prompt.jsonl`. `[]` or no `providers` keeps the CLI route, and the
-top-level `model` and `effort` then apply as before.
+An endpoint's `maxTokens` defaults to 4096 (128 to 8192) and `temperature`
+to 0 (0 to 2).
+
+`timeoutSeconds` is an entry's own time, a repair attempt included: 30 by
+default for an endpoint (1 to 60), 75 for a CLI (1 to 120). A timeout, an
+error or non-zero exit, a usage or rate limit, a failed sign-in or an
+unreachable host moves to the next entry at once, and a limited call is never
+repeated at once; an unreadable or empty answer is asked once more on the same
+entry, and two move on. If all fail, the guess records each entry's failure.
+
+A guess's model time is its entries' timeouts added up (the two slowest pool
+entries, since either may be drawn, and every ordered entry), at most 150
+seconds; the app stops the helper 30 seconds after that, at most 180 as
+before. The ordered entries after the one being asked keep their own time, so
+a slow first pick shortens the second pick, never the last resort: with five
+CLI entries at 75 seconds and an endpoint at 30, the first draw has 75, the
+second 45 and the endpoint 30. The single Claude Code call keeps 150 seconds.
+
+An entry that failed sits out the next guesses: after a CLI's usage or rate
+limit (a limit, quota, 429 or exhausted resource), 15 minutes; after two
+failures in a row of any other kind, including an overloaded or unavailable
+service (overloaded, 529 or 503: `kind: overloaded`), a failed session hook
+or two limits at an endpoint, 2 minutes. An answer from it clears that, as does
+restarting lapis. A CLI that is not on this Mac sits out too. When every entry
+sits out, the guess is skipped (`reason: cooling`) without counting against
+`maxPerHour`.
+
+Each `predicted` record in `next_prompt.jsonl` keeps who answered (`provider`,
+`model`, `effort` and the shown `author`), the call's `cost` (Claude Code's
+reported cost or the endpoint's usage cost; Codex and Antigravity report
+none), `ms`, the pool's `drawn` order and its `seed`, the entries that failed
+first (`fallbacks`: `provider` and `kind` only) and the ones left out
+(`excluded`: `provider` and `why`, `cooling` or `missing`). A failed guess
+keeps the same lists. `scripts/next_prompt_eval.py log` splits use by who
+answered and by the first draw, which compares the pool's models without
+favouring the ones that answer when others fail.
 
 Settings of finished experiments are ignored, and an older `lapis.json` may keep
 them: `experiment` and `experimentModels` (a second model), `localEndpoint` and
@@ -141,6 +247,52 @@ Nothing is installed or left there. Without `python3` there, or for an agent
 started before this, its turns are not reported and no guess is made; restart
 it to add the hooks.
 
+## Keeping folders apart
+
+A guess for one agent carries your recent prompts to other agents and a line
+for every other agent (title, category, status). Two lists keep work in some
+folders out of that:
+
+```json
+{"nextPrompt": {"separate": ["~/work/client"], "off": ["~/work/private"]}}
+```
+
+- **`separate`**: an agent working inside a listed folder is walled off. Its
+  prompts and its line reach only guesses for agents inside the same listed
+  folder, and a guess for it sees only those. Agents outside every listed
+  folder see each other as before.
+- **`off`**: an agent inside a listed folder gets no guesses, so nothing of
+  it is sent to the model, and its prompts and line reach no other guess.
+
+Each entry is an absolute path or starts with `~`; anything else is ignored,
+and at most 64 are read. Both default to empty, which changes nothing. A
+folder holds what is inside it by whole path components, so `~/work/client`
+does not hold `~/work/clientele`; where listed folders nest, the deepest
+holds the agent, and `off` wins over `separate`. Matching is exact in case.
+
+Where a conversation works is read from its transcript, on the machine it
+runs on, with `~` and symlinks resolved there: every `cwd` Claude Code
+records, the `cwd` of Codex's `session_meta` and of each `turn_context`, and
+OMP's `session` entry. A conversation that recorded no folder, or folders on
+both sides of a wall, cannot be placed: with either list set, its prompts and
+line reach no other guess, and a guess for it sees no other agent; with an
+`off` list it gets no guess at all. The folder lapis started an agent in
+stands in for its own guess when its transcript records none, and must agree
+with what the transcript records. Another machine's agent lines are compared
+with the lists as written, since `~` there is that machine's home: a folder
+written with `~` is only compared with entries written with `~`, an absolute
+one only with absolute entries, and any other pair cannot be placed. Your
+prompts on that machine are walled where the helper runs, so `~` in a list
+means that machine's home there.
+
+The prompt index (`next_prompt_pairs.json`) records each transcript's folders;
+an index written before this is read again a few seconds per guess, and until
+an entry is, its prompts are left out while a list is set.
+`next_prompt_eval.py replay` samples with the same lists from `lapis.json`, so
+an `off` conversation is never sampled and walled prompts stay out of samples;
+manifests saved before this keep what they held. A guess not made for an `off`
+folder is logged as `skipped` with reason `off_folder`.
+
 An OMP agent on this Mac reports its turns through an extension lapis writes
 next to its OMP overlay in the runtime folder (`omp-lapis-turns.ts`, loaded by
 `omp-lapis.yml`). It prints the same terminal sequences with a nonce lapis puts
@@ -178,6 +330,12 @@ build has no extension loaded; reload it once.
 
 Tab keeps its usual meaning in shells and in CLIs lapis does not guess for.
 
+In the [visual view](workspace.md#visual-view)'s bar, where Tab has no other
+meaning, the same round runs as Tab, Tab, Tab: the guess into the bar, sent
+while unchanged, then on an empty bar the next agent that needs you, for every
+CLI, with its own guess ready for the next Tab. There the guess counts as seen
+once the bar shows it, and with nobody else waiting the bar says so.
+
 A guess outlives a restart of the window (an install, say): it comes back,
 seen or not and under the same offer, once lapis has read the agent's
 conversation and found no prompt sent since. A guess still being made when the
@@ -199,8 +357,8 @@ quadratic edit distance. Every such bounded or fallback score is marked with
 `similarity_bounded`; `as_offered` still requires the complete prompt to be
 unchanged. A prediction
 that failed (with a stable reason category) or was skipped at the hourly cap
-is kept too. A model failure also keeps its `kind` (`limit`, `auth`,
-`timeout`, `network`, `malformed` or `other`) and the first line of its
+is kept too. A model failure also keeps its `kind` (`limit`, `overloaded`,
+`auth`, `timeout`, `network`, `malformed`, `hook`, `budget` or `other`) and the first line of its
 message, with long tokens, email addresses and home folders masked. Three
 failed guesses in a row show in the corner of the agent's terminal, with what
 they hit, until a guess succeeds. A use is recorded only after the service admits its input.
