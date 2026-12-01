@@ -18,6 +18,10 @@ doctor:
 bootstrap:
     python3 scripts/lapis.py bootstrap
 
+# Get a working local Qt 6.11.2 with Vulkan (macOS, once per machine).
+qt:
+    python3 scripts/package_macos.py qt
+
 # Compiler warnings, clang-format, clang-tidy, Cppcheck, and CTest.
 check:
     python3 scripts/lapis.py check

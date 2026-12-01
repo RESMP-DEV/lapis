@@ -8,9 +8,16 @@ After the [dependency setup](../CONTRIBUTING.md#desktop-preview):
 uv run --no-project python scripts/lapis.py doctor      # what is ready
 uv run --no-project python scripts/lapis.py diagnose --json
 uv run --no-project python scripts/lapis.py bootstrap   # the pinned terminal engine, once
+uv run --no-project python scripts/package_macos.py qt  # the canonical local Qt, with Vulkan (macOS, once)
 uv run --no-project python scripts/lapis.py build       # build and the full desktop checks
 uv run --no-project python scripts/lapis.py run         # open the workspace
 ```
+
+On macOS, `package_macos.py qt` is the canonical local Qt setup: it builds
+6.11.2 from pinned source with Vulkan under `build/release/qt`. The official
+prebuilt Qt has no Vulkan, and Homebrew's unversioned formula cannot satisfy the
+exact version plus Vulkan requirement. See
+[Build the Mac app](../CONTRIBUTING.md#build-the-mac-app) for that context.
 
 A build from the repository is a developer build; the
 [downloadable app](install.md) carries its own Qt, MoltenVK and dependency

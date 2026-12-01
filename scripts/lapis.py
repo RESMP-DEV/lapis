@@ -203,6 +203,96 @@ def qt_qmake():
     return shutil.which("qmake")
 
 
+QT_CANONICAL_BUILD = "python3 scripts/package_macos.py qt"
+QT_SUMMARY_FILES = (
+    "config_qtbase.summary",
+    "lib/cmake/Qt6/config_qtbase.summary",
+    "config.summary",
+    "lib/cmake/Qt6/config.summary",
+)
+QT_GUI_BINARIES = (
+    "lib/QtGui.framework/Versions/A/QtGui",
+    "lib/QtGui.framework/QtGui",
+    "lib/Qt6Gui.framework/Versions/A/Qt6Gui",
+    "lib/Qt6Gui.framework/Qt6Gui",
+    "lib/libQt6Gui.dylib",
+    "lib/libQtGui.dylib",
+    "lib/libQt6Gui.so",
+    "lib64/libQt6Gui.so",
+)
+QT_VULKAN_SYMBOLS = (
+    b"QVulkanInstance",
+    b"QVulkanWindow",
+    b"QVulkanFunctions",
+)
+QT_TRUE_TOKENS = frozenset({"yes", "on", "true", "enabled", "1"})
+QT_FALSE_TOKENS = frozenset({"no", "off", "false", "disabled", "0"})
+
+
+def qt_prefix(qmake):
+    """Return the SDK prefix behind a qmake, following a PATH symlink."""
+    if not qmake:
+        return None
+    try:
+        return Path(qmake).resolve().parent.parent
+    except OSError:
+        return None
+
+
+def _summary_vulkan_value(line):
+    """Extract the boolean value from a Qt configure-summary line."""
+    _, separator, remainder = line.partition(":")
+    if not separator:
+        _, separator, remainder = line.partition("=")
+    tokens = (remainder if separator else line).strip().rstrip(".").split()
+    if not tokens:
+        return None
+    for token in (tokens[0], tokens[-1]):
+        normalized = token.strip(".").lower()
+        if normalized in QT_TRUE_TOKENS or normalized in QT_FALSE_TOKENS:
+            return normalized
+    return None
+
+
+def _vulkan_from_summary(prefix):
+    for relative in QT_SUMMARY_FILES:
+        try:
+            lines = (prefix / relative).read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if "vulkan" not in line.lower():
+                continue
+            value = _summary_vulkan_value(line)
+            if value in QT_TRUE_TOKENS:
+                return True
+            if value in QT_FALSE_TOKENS:
+                return False
+    return None
+
+
+def _vulkan_from_binary(prefix):
+    """Find QtGui's Vulkan classes, which exist only with FEATURE_vulkan."""
+    for relative in QT_GUI_BINARIES:
+        try:
+            data = (prefix / relative).read_bytes()
+        except OSError:
+            continue
+        return any(symbol in data for symbol in QT_VULKAN_SYMBOLS)
+    return None
+
+
+def qt_vulkan_support(qmake):
+    """Report whether a resolved Qt SDK compiled Vulkan in, or None if unknown."""
+    prefix = qt_prefix(qmake)
+    if prefix is None:
+        return None
+    summary = _vulkan_from_summary(prefix)
+    if summary is not None:
+        return summary
+    return _vulkan_from_binary(prefix)
+
+
 def run_python_script(name, arguments, *, needs_ghostty=True):
     """Run a sibling repository script with the resolved environment."""
     script = Path(__file__).resolve().parent / name
@@ -352,10 +442,24 @@ def command_doctor():
             or (
                 "not found; install Qt 6.11.2 under build/deps/qt/6.11.2/gcc_64"
                 if sys.platform == "linux"
-                else "not found; brew bundle --file Brewfile"
+                else "not found; run "
+                f"{QT_CANONICAL_BUILD} (the official prebuilt Qt has no Vulkan)"
             ),
         )
     )
+    if qmake:
+        vulkan = qt_vulkan_support(qmake)
+        if vulkan is False:
+            rows.append(
+                (
+                    "Qt Vulkan",
+                    "fix",
+                    "not compiled in; run "
+                    f"{QT_CANONICAL_BUILD} (the official prebuilt Qt has no Vulkan)",
+                )
+            )
+        elif vulkan is True:
+            rows.append(("Qt Vulkan", "ok", "compiled in"))
     try:
         runtime_stat = os.lstat(RUNTIME_DIR)
         validate_runtime_directory(runtime_stat)

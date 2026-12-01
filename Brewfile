@@ -5,8 +5,9 @@ brew "cppcheck"
 brew "cmake"
 brew "ninja"
 brew "ccache"
-# Homebrew's unversioned qtdeclarative tracks the latest Qt release. The
-# installed version must satisfy the exact Qt 6.11.2 CMake requirement.
+# Homebrew's unversioned qtdeclarative tracks the latest Qt release and cannot
+# satisfy the exact Qt 6.11.2 plus Vulkan requirement. Build the canonical local
+# Qt with `python3 scripts/package_macos.py qt` instead.
 brew "qtdeclarative"
 brew "vulkan-headers"
 brew "vulkan-loader"

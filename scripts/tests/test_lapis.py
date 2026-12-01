@@ -396,6 +396,60 @@ class LauncherTests(unittest.TestCase):
             self.assertTrue(self.runtime.is_symlink())
             self.assertIn("not a directory", output.getvalue())
 
+    def test_doctor_macos_missing_qt_names_canonical_build(self):
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
+            patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis.sys, "platform", "darwin"),
+            patch.object(lapis, "qt_qmake", return_value=None),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(lapis.command_doctor(), 1)
+
+        text = output.getvalue()
+        self.assertIn("python3 scripts/package_macos.py qt", text)
+        self.assertIn("official prebuilt Qt has no Vulkan", text)
+        self.assertNotIn("brew bundle", text)
+
+    def test_doctor_linux_missing_qt_keeps_sdk_hint(self):
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
+            patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis.sys, "platform", "linux"),
+            patch.object(lapis, "qt_qmake", return_value=None),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(lapis.command_doctor(), 1)
+
+        self.assertIn("build/deps/qt/6.11.2/gcc_64", output.getvalue())
+        self.assertNotIn("package_macos.py", output.getvalue())
+
+    def test_doctor_reports_fix_for_qt_without_vulkan(self):
+        prefix = self.temporary_root / "qt"
+        qmake = prefix / "bin/qmake"
+        qmake.parent.mkdir(parents=True)
+        qmake.touch(mode=0o700)
+        (prefix / "config_qtbase.summary").write_text(
+            "Configure summary:\nVulkan ............................ no\n"
+        )
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
+            patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis, "qt_qmake", return_value=str(qmake)),
+            patch.object(
+                lapis.subprocess, "run", return_value=SimpleNamespace(stdout="6.11.2")
+            ),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(lapis.command_doctor(), 1)
+
+        self.assertIn("Qt Vulkan", output.getvalue())
+        self.assertIn("fix", output.getvalue())
+        self.assertIn("python3 scripts/package_macos.py qt", output.getvalue())
+
 
 class GhosttyPrefixTests(unittest.TestCase):
     def setUp(self):
@@ -860,6 +914,45 @@ class LinuxQtTests(unittest.TestCase):
                 patch.object(lapis.shutil, "which", side_effect=available.get),
             ):
                 self.assertEqual(lapis.qt_qmake(), expected)
+
+
+class QtVulkanTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.prefix = Path(temporary.name) / "qt"
+        self.qmake = self.prefix / "bin/qmake"
+        self.qmake.parent.mkdir(parents=True)
+        self.qmake.touch(mode=0o700)
+
+    def gui(self, payload):
+        binary = self.prefix / "lib/QtGui.framework/Versions/A/QtGui"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_bytes(payload)
+
+    def test_summary_vulkan_no_is_authoritative(self):
+        (self.prefix / "config_qtbase.summary").write_text(
+            "Configure summary:\nVulkan ............................ no\n"
+        )
+        self.gui(b"QVulkanInstance")
+
+        self.assertIs(lapis.qt_vulkan_support(str(self.qmake)), False)
+
+    def test_gui_symbols_fallback_when_no_summary(self):
+        self.assertIs(lapis.qt_vulkan_support(str(self.qmake)), None)
+
+        self.gui(b"plain QtGui")
+        self.assertIs(lapis.qt_vulkan_support(str(self.qmake)), False)
+
+        self.gui(b"QVulkanInstance")
+        self.assertIs(lapis.qt_vulkan_support(str(self.qmake)), True)
+
+    def test_summary_vulkan_yes_is_detected(self):
+        (self.prefix / "config_qtbase.summary").write_text(
+            "Configure summary:\nVulkan: yes\n"
+        )
+
+        self.assertIs(lapis.qt_vulkan_support(str(self.qmake)), True)
 
 
 if __name__ == "__main__":
