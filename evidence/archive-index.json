@@ -1,0 +1,83 @@
+{
+  "schema": "lapis.archive-index/1",
+  "policy": "append-only; supersede by adding an entry, never edit a prior entry",
+  "query": "jq over this file, rg over it, and the git revisions named in source. This is the query path for superseded material; the active plan stays in docs/architecture.md.",
+  "entries": [
+    {
+      "id": "architecture-work-log-2026-08-21_2026-10-15",
+      "kind": "superseded-plan-narrative",
+      "title": "Accumulated architecture work log, August 21 to October 15, 2026",
+      "date_range": {"start": "2026-08-21", "end": "2026-10-15"},
+      "source": {
+        "revision": "44cbcdd053066504fb95cf565f9062000cda7f83b",
+        "path": "docs/architecture.md",
+        "lines": 5987,
+        "bytes": 436771
+      },
+      "receipts": ["evidence/architecture-trim-20261017.json"],
+      "superseded_by": {"path": "docs/architecture.md", "anchor": "#history-policy"},
+      "topics": ["architecture", "work log", "milestone 1", "milestone 2", "codex route", "attention"],
+      "non_claims": ["Not a current plan; read the section named by superseded_by."]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-20261007",
+      "kind": "unmerged-branch-snapshot",
+      "title": "Quality-correctness documentation follow-ups, October 2026",
+      "source": {
+        "branch": "archive/fix-quality-correctness-20261007",
+        "revision": "901f009d",
+        "pushed": false,
+        "unmerged_commits": 6
+      },
+      "receipts": [],
+      "superseded_by": null,
+      "topics": ["quality", "correctness", "architecture history"],
+      "non_claims": ["Local-only branch; unique dated documentation that was never pushed."]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-dirty-20261015",
+      "kind": "unmerged-branch-snapshot",
+      "title": "Dirty working state of fix/quality-correctness on 2026-10-15",
+      "source": {
+        "branch": "archive/fix-quality-correctness-dirty-20261015",
+        "revision": "8549b1ae",
+        "pushed": false,
+        "unmerged_commits": 9
+      },
+      "receipts": [],
+      "superseded_by": null,
+      "topics": ["quality", "correctness", "stash snapshot"],
+      "non_claims": ["A three-parent stash snapshot; index commit is byte-identical to its base."]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-untracked-20261015",
+      "kind": "unmerged-branch-snapshot",
+      "title": "Untracked-files snapshot of fix/quality-correctness on 2026-10-15",
+      "source": {
+        "branch": "archive/fix-quality-correctness-untracked-20261015",
+        "revision": "2acce70b",
+        "pushed": false,
+        "unmerged_commits": 1
+      },
+      "receipts": [],
+      "superseded_by": null,
+      "topics": ["quality", "correctness", "stash snapshot"],
+      "non_claims": ["Every file in this snapshot is present in main; kept only as a dated observation."]
+    },
+    {
+      "id": "branch-archive-runtime-tool-registry-20260927",
+      "kind": "unmerged-branch-snapshot",
+      "title": "Tools view prototype, September 2026",
+      "source": {
+        "branch": "archive/runtime-tool-registry-20260927",
+        "revision": "402312a8",
+        "pushed": false,
+        "unmerged_commits": 1
+      },
+      "receipts": [],
+      "superseded_by": null,
+      "topics": ["tools", "prototype", "superseded implementation"],
+      "non_claims": ["Superseded prototype; main's Tools view is a different implementation."]
+    }
+  ]
+}

@@ -480,3 +480,13 @@ remain unchanged under [evidence](../evidence/). Future dated entries are
 allowed only when they record a decision or gate that cannot be expressed in
 the sections above, and they should be folded into those sections once their
 consequences are settled.
+
+Superseded narratives and parked branches are indexed in
+[evidence/archive-index.json](../evidence/archive-index.json), an append-only
+ledger that maps each retired item to its Git revision, receipts, and the
+section that supersedes it. It is the query path for history that is no longer
+load-bearing; query it with `jq` or `rg`, then read the named revision. A branch
+named there must exist on origin or be marked local-only. When a dated entry is
+folded into a section above, append an index entry recording the original date
+range and destination anchor so the audit trail stays append-only while the plan
+body is edited.
