@@ -379,26 +379,13 @@ opens that agent's terminal.
 The board puts every other agent in one of four stages: **Needs You** (a
 request waits), **In Progress** (at work), **Landed** (a turn finished recently,
 with its receipt) and **Idle · Do We Need It?**, marked **Safe to close** or
-**Keep parked**. The stages come from `factory_state.json` beside the
-workspace registry, written by a separate judge model:
-
-```json
-{"version": 1, "updatedAtMs": 1794466800000, "judgeModel": "claude-haiku-5-5",
- "agents": {"<agent id>": {"stage": "idle_cull", "keepNeeded": false,
-   "headline": "Merged #81 on main", "reason": "Merged 2h ago, safe to close",
-   "receipt": "225b30d · 9/9 checks", "judgedAtMs": 1794466800000}}}
-```
-
-lapis watches the file. What lapis sees now comes first: an agent with a
-pending request or waiting on you is in Needs You and a running turn is In
-Progress, whatever the file says. A verdict places an agent whose turn is not
-running until its status changes after the verdict; an In Progress verdict on a
-turn that has ended is ignored. An agent the file does not name (or every
-agent, before any judge runs) is staged from what lapis sees: a request, work, a
-turn finished in the last six hours, else idle. Only an explicit
-`"keepNeeded": false` marks an agent safe to close. Close never happens on its
-own: on a **Safe to close** card it closes in one click, and on any other
-running agent it asks first, as Command-W does.
+**Keep parked**. The stages come from a separate judge model that writes
+`factory_state.json` beside the workspace registry; what lapis sees now comes
+first, so an agent with a pending request is in Needs You and a working one is
+In Progress whatever the file says. Only an explicit safe-to-close mark makes a
+card closable in one click; nothing closes on its own, and closing any other
+running agent asks first, as Command-W does. The stage rules belong to
+[architecture](architecture.md#factory-view).
 
 Inspect or Open terminal on a card, a `lapis://agent/<id or prefix>` or
 `conversation://<id or prefix>` link in the orchestrator's thread, or choosing

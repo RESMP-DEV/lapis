@@ -86,10 +86,9 @@ the live input probe are in the contribution guide.
 
 ## The terminal engine experiment
 
-`python3 scripts/probe_terminal.py` verifies pinned source and toolchain
-archives, builds both candidate engines and keeps each result. The comparison
-still exits nonzero for Contour's preserved failure; `--engine ghostty` runs the
-passing candidate. See the [receipt](../evidence/terminal-engine-probe.json).
+`scripts/probe_terminal.py` and its
+[receipt](../evidence/terminal-engine-probe.json) record the historical
+comparison between the candidate terminal engines.
 
 ## Checking Claude Code release notes
 

@@ -169,9 +169,9 @@ port. Two routes serve them:
 
 - `GET /api/deck` returns, read-only, the registry's categories and agents
   (id, title, category, folder and CLI; no launch commands), the lapis window's
-  `agent_state.json` and, when present, the `ultratab_cards.json` the retired
-  Ultra Tab composed beside the registry, whether that window still runs, and
-  a version. With
+  `agent_state.json`, the legacy `ultratab_cards.json` file the retired Ultra
+  Tab composed and the gateway still reads when present, whether the lapis
+  window still runs, and a version. With
   `?after=<version>` it answers once one of those files changes, or after at
   most eight seconds. A missing file is `null`; a linked, oversized or
   unreadable one is `null` with a line in `problems`.
