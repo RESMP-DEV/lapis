@@ -77,8 +77,8 @@ by this category workspace; its service, Codex and Claude Code work carries over
 acceptance are recorded in [the evidence](../evidence/agent-workspace.json);
 [architecture](architecture.md#architecture-decisions) owns the active boundaries.
 The six visual view rows name the tests that cover each part. Their screen
-checks are offscreen Qt on this Mac with no native window qualification, and no
-tracked daily-use receipt records those runs; the 2026-11-14
+checks are offscreen Qt on this Mac with no native window qualification. The
+2026-11-14
 [thread-loading integration receipt](../evidence/thread-loading-integration-20261114.json)
 covers the same non-documentation source tree as PR-base main
 `4ff9c96331f2c8c04564874201907af71218753f`: desktop-enabled
