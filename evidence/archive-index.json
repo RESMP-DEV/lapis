@@ -7,17 +7,34 @@
       "id": "architecture-work-log-2026-08-21_2026-10-15",
       "kind": "superseded-plan-narrative",
       "title": "Accumulated architecture work log, August 21 to October 15, 2026",
-      "date_range": {"start": "2026-08-21", "end": "2026-10-15"},
+      "date_range": {
+        "start": "2026-08-21",
+        "end": "2026-10-15"
+      },
       "source": {
         "revision": "44cbcdd053066504fb95cf565f9062000cda7f83b",
         "path": "docs/architecture.md",
         "lines": 5987,
         "bytes": 436771
       },
-      "receipts": ["evidence/architecture-trim-20261017.json"],
-      "superseded_by": {"path": "docs/architecture.md", "anchor": "#history-policy"},
-      "topics": ["architecture", "work log", "milestone 1", "milestone 2", "codex route", "attention"],
-      "non_claims": ["Not a current plan; read the section named by superseded_by."]
+      "receipts": [
+        "evidence/architecture-trim-20261017.json"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy"
+      },
+      "topics": [
+        "architecture",
+        "work log",
+        "milestone 1",
+        "milestone 2",
+        "codex route",
+        "attention"
+      ],
+      "non_claims": [
+        "Not a current plan; read the section named by superseded_by."
+      ]
     },
     {
       "id": "branch-archive-fix-quality-correctness-20261007",
@@ -31,8 +48,14 @@
       },
       "receipts": [],
       "superseded_by": null,
-      "topics": ["quality", "correctness", "architecture history"],
-      "non_claims": ["Local-only branch; unique dated documentation that was never pushed."]
+      "topics": [
+        "quality",
+        "correctness",
+        "architecture history"
+      ],
+      "non_claims": [
+        "Local-only branch; unique dated documentation that was never pushed."
+      ]
     },
     {
       "id": "branch-archive-fix-quality-correctness-dirty-20261015",
@@ -46,8 +69,14 @@
       },
       "receipts": [],
       "superseded_by": null,
-      "topics": ["quality", "correctness", "stash snapshot"],
-      "non_claims": ["A three-parent stash snapshot; index commit is byte-identical to its base."]
+      "topics": [
+        "quality",
+        "correctness",
+        "stash snapshot"
+      ],
+      "non_claims": [
+        "A three-parent stash snapshot; index commit is byte-identical to its base."
+      ]
     },
     {
       "id": "branch-archive-fix-quality-correctness-untracked-20261015",
@@ -61,8 +90,14 @@
       },
       "receipts": [],
       "superseded_by": null,
-      "topics": ["quality", "correctness", "stash snapshot"],
-      "non_claims": ["Every file in this snapshot is present in main; kept only as a dated observation."]
+      "topics": [
+        "quality",
+        "correctness",
+        "stash snapshot"
+      ],
+      "non_claims": [
+        "Every file in this snapshot is present in main; kept only as a dated observation."
+      ]
     },
     {
       "id": "branch-archive-runtime-tool-registry-20260927",
@@ -76,8 +111,163 @@
       },
       "receipts": [],
       "superseded_by": null,
-      "topics": ["tools", "prototype", "superseded implementation"],
-      "non_claims": ["Superseded prototype; main's Tools view is a different implementation."]
+      "topics": [
+        "tools",
+        "prototype",
+        "superseded implementation"
+      ],
+      "non_claims": [
+        "Superseded prototype; main's Tools view is a different implementation."
+      ]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-20261007-deleted-20261130",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-fix-quality-correctness-20261007",
+      "title": "Quality-correctness documentation follow-ups, October 2026 (local branch deleted 2026-11-30; prose retained in the indexed work-log revision)",
+      "date_range": {
+        "start": "2026-10-02",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/fix-quality-correctness-20261007",
+        "revision": "901f009df2e9f9f9c235936c8f05ffa15f48a472",
+        "pushed": false,
+        "unmerged_commits": 6,
+        "deleted_on": "2026-11-30"
+      },
+      "receipts": [
+        "evidence/codex-upstream-integration-review.json",
+        "evidence/branch-consolidation-20261009.json",
+        "evidence/branch-consolidation-20261015.json"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy",
+        "revision": "44cbcdd053066504fb95cf565f9062000cda7f83b"
+      },
+      "topics": [
+        "quality",
+        "correctness",
+        "architecture history",
+        "codex upstream review"
+      ],
+      "non_claims": [
+        "Six docs-only commits adding 233 lines to docs/architecture.md (Oct 2 review, Oct 5 addendum, Oct 6 compilation, Oct 7 work-order triage); 187 of 201 non-trivial lines are verbatim in the work-log revision named by superseded_by.revision, and the rest are rewrapped table rows whose topics are present there.",
+        "The prose is not in the current docs/architecture.md; it was retired by the October 17 trim and is readable only at that revision in main's history."
+      ]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-dirty-20261015-deleted-20261130",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-fix-quality-correctness-dirty-20261015",
+      "title": "Dirty working state of fix/quality-correctness on 2026-10-15 (local branch deleted 2026-11-30)",
+      "date_range": {
+        "start": "2026-10-02",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/fix-quality-correctness-dirty-20261015",
+        "revision": "8549b1ae9b945d734ed0dc99e118c172d4f10ac5",
+        "pushed": false,
+        "unmerged_commits": 9,
+        "deleted_on": "2026-11-30"
+      },
+      "receipts": [
+        "evidence/branch-consolidation-20261015.json",
+        "evidence/native-menu-bar-research.json",
+        "evidence/update-pacing-latency-budget-20261007.json",
+        "evidence/modularity-audit-20261007.json",
+        "evidence/web-surface-research.json",
+        "evidence/quality-followup.json"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy",
+        "revision": "44cbcdd053066504fb95cf565f9062000cda7f83b"
+      },
+      "topics": [
+        "quality",
+        "correctness",
+        "stash snapshot",
+        "architecture history"
+      ],
+      "non_claims": [
+        "Three-parent stash commit: base 901f009d, index 68d5d5b2 (tree byte-identical to base), untracked 2acce70b. Working tree: 48 modified files, +3213/-753; untracked parent: 32 files, all present in main.",
+        "Of 2469 non-trivial added lines, 1203 are in main at the same path, 565 more only in the work-log revision, and 701 in neither: 567 are uncommitted docs/architecture.md draft prose (29 sections, Sept 25 to Oct 7) whose eight least-preserved sections are covered by the receipts above, and about 134 are small source, test and script residues.",
+        "The draft prose and source residues are not preserved verbatim anywhere after deletion."
+      ]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-untracked-20261015-deleted-20261130",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-fix-quality-correctness-untracked-20261015",
+      "title": "Untracked-files snapshot of fix/quality-correctness on 2026-10-15 (local branch deleted 2026-11-30)",
+      "date_range": {
+        "start": "2026-10-15",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/fix-quality-correctness-untracked-20261015",
+        "revision": "2acce70bfad1a694886cd2cd7a56a593f8ae076d",
+        "pushed": false,
+        "unmerged_commits": 1,
+        "deleted_on": "2026-11-30"
+      },
+      "receipts": [
+        "evidence/branch-consolidation-20261015.json",
+        "evidence/quality-repairs.json",
+        "evidence/quality-repairs-checks.json"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy",
+        "revision": "57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      },
+      "topics": [
+        "quality",
+        "correctness",
+        "stash snapshot"
+      ],
+      "non_claims": [
+        "Orphan root commit holding only the 32 untracked files; every one exists in main at its own path (10 byte-identical, 22 evolved). The commit is also the third parent of 8549b1ae."
+      ]
+    },
+    {
+      "id": "branch-archive-runtime-tool-registry-20260927-deleted-20261130",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-runtime-tool-registry-20260927",
+      "title": "Tools view prototype, September 2026 (local branch deleted 2026-11-30; superseded by the read-only Tool status implementation)",
+      "date_range": {
+        "start": "2026-10-14",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/runtime-tool-registry-20260927",
+        "revision": "402312a85bf09467722fa620f483b7f349d9206c",
+        "pushed": false,
+        "unmerged_commits": 1,
+        "deleted_on": "2026-11-30"
+      },
+      "receipts": [
+        "evidence/runtime-tool-status.json",
+        "evidence/runtime-tool-registry-prototype.json@402312a85bf09467722fa620f483b7f349d9206c"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#component-ownership",
+        "revision": "57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      },
+      "topics": [
+        "tools",
+        "prototype",
+        "superseded implementation"
+      ],
+      "non_claims": [
+        "Sixteen files, +1937/-77: Tools.qml, tool_registry.cpp/.hpp, tool_registry_test.cpp, tools_ui_test.cpp, keymap and workspace edits. 162 of 1346 non-trivial added lines are in main at the same path; the registry core (462 lines) and its test (364 lines) never landed.",
+        "The prototype's own receipt exists only at the deleted revision; main's read-only ToolStatus and harness_catalog are authoritative.",
+        "Deletion loses the prototype source; it is not preserved as a patch."
+      ]
     }
   ]
 }
