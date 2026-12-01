@@ -42,6 +42,27 @@ LAVAPIPE_ICDS = (
     Path("/usr/share/vulkan/icd.d/lvp_icd.json"),
     Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"),
 )
+VULKAN_HEADER_CANDIDATES = (
+    Path("/opt/homebrew/opt/vulkan-headers/include/vulkan/vulkan.h"),
+    Path("/opt/homebrew/include/vulkan/vulkan.h"),
+    Path("/usr/local/include/vulkan/vulkan.h"),
+    Path("/usr/include/vulkan/vulkan.h"),
+)
+VULKAN_LOADER_CANDIDATES = (
+    Path("/opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib"),
+    Path("/opt/homebrew/lib/libvulkan.1.dylib"),
+    Path("/usr/local/lib/libvulkan.1.dylib"),
+    Path("/usr/lib/x86_64-linux-gnu/libvulkan.so.1"),
+    Path("/usr/lib/aarch64-linux-gnu/libvulkan.so.1"),
+    Path("/usr/lib/libvulkan.so.1"),
+    Path("/usr/local/lib/libvulkan.so.1"),
+)
+MOLTENVK_CANDIDATES = (
+    Path("/opt/homebrew/opt/molten-vk/include/MoltenVK/mvk_vulkan.h"),
+    Path("/opt/homebrew/include/MoltenVK/mvk_vulkan.h"),
+    Path("/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib"),
+    Path("/opt/homebrew/lib/libMoltenVK.dylib"),
+)
 
 
 def desktop_binary_path():
@@ -113,8 +134,10 @@ def ghostty_prefix():
         candidate = Path(configured).resolve()
         if not valid_ghostty_prefix(candidate):
             raise SetupError(
-                f"LAPIS_GHOSTTY_PREFIX has missing artifacts or an invalid receipt: {candidate}\n"
-                "Rebuild it with: python3 scripts/lapis.py bootstrap"
+                f"Invalid LAPIS_GHOSTTY_PREFIX: {candidate} "
+                "(missing artifacts or an invalid receipt)\n"
+                "Unset LAPIS_GHOSTTY_PREFIX or repoint it at a successful "
+                "pinned build"
             )
         return candidate
     shared_runs = shared_checkout_root() / "build/terminal-probe/reproduce/ghostty/runs"
@@ -294,8 +317,8 @@ def qt_vulkan_remedy():
     """Name the remedy for a Qt without Vulkan, per platform and SDK selection."""
     if sys.platform == "linux":
         return (
-            "not compiled in; install a Qt 6.11.2 SDK with Vulkan under "
-            "build/deps/qt/6.11.2/gcc_64"
+            "not compiled in; no repo command builds this SDK; install a Qt "
+            "6.11.2 SDK with Vulkan under build/deps/qt/6.11.2/gcc_64"
         )
     return (
         "not compiled in; run "
@@ -313,6 +336,18 @@ def qt_vulkan_support(qmake):
     if summary is not None:
         return summary
     return _vulkan_from_binary(prefix)
+
+
+def _first_existing(paths):
+    """Return the first candidate path that is a file, or None."""
+    return next((path for path in paths if path.is_file()), None)
+
+
+def _vulkan_install_hint(package):
+    """Name the package that provides a missing Vulkan component."""
+    if sys.platform == "linux":
+        return "run: sudo apt install libvulkan-dev"
+    return f"run: brew install {package}"
 
 
 def run_python_script(name, arguments, *, needs_ghostty=True):
@@ -366,7 +401,9 @@ def validate_runtime_directory(runtime_stat, path=None):
             f"not current UID {os.geteuid()}: {path}"
         )
     if stat.S_IMODE(runtime_stat.st_mode) != 0o700:
-        raise SetupError(f"Runtime directory must have mode 0700: {path}")
+        raise SetupError(
+            f"Runtime directory must have mode 0700: {path}; run: chmod 700 {path}"
+        )
 
 
 def has_positional_program(arguments):
@@ -433,8 +470,7 @@ def command_doctor():
         prefix = ghostty_prefix()
         rows.append(("Ghostty VT", "ok", str(prefix)))
     except SetupError as error:
-        lines = str(error).splitlines()
-        detail = lines[1] if len(lines) > 1 else str(error)
+        detail = " ".join(str(error).splitlines())
         rows.append(("Ghostty VT", "missing", detail))
     rows.append(
         (
@@ -462,7 +498,8 @@ def command_doctor():
             "ok" if qt == "6.11.2" else "check",
             qt
             or (
-                "not found; install Qt 6.11.2 under build/deps/qt/6.11.2/gcc_64"
+                "not found; no repo command installs this SDK; place Qt 6.11.2 "
+                "with Vulkan under build/deps/qt/6.11.2/gcc_64"
                 if sys.platform == "linux"
                 else "not found; run "
                 f"{QT_CANONICAL_BUILD} (the official prebuilt Qt has no Vulkan)"
@@ -489,6 +526,34 @@ def command_doctor():
                     "could not determine; confirm this Qt was built with Vulkan",
                 )
             )
+    headers = _first_existing(VULKAN_HEADER_CANDIDATES)
+    rows.append(
+        (
+            "Vulkan headers",
+            "ok" if headers else "fix",
+            str(headers) if headers else _vulkan_install_hint("vulkan-headers"),
+        )
+    )
+    loader = _first_existing(VULKAN_LOADER_CANDIDATES)
+    rows.append(
+        (
+            "Vulkan loader",
+            "ok" if loader else "fix",
+            str(loader) if loader else _vulkan_install_hint("vulkan-loader"),
+        )
+    )
+    if sys.platform == "darwin":
+        moltenvk = _first_existing(MOLTENVK_CANDIDATES)
+        rows.append(
+            (
+                "MoltenVK",
+                "ok" if moltenvk else "fix",
+                str(moltenvk) if moltenvk else "run: brew install molten-vk",
+            )
+        )
+    else:
+        # MoltenVK is the macOS Vulkan ICD; Linux uses its own loader and drivers.
+        rows.append(("MoltenVK", "ok", "not required on this platform"))
     try:
         runtime_stat = os.lstat(RUNTIME_DIR)
         validate_runtime_directory(runtime_stat)
@@ -574,10 +639,18 @@ def command_linux_gui(arguments):
     xvfb, openbox = shutil.which("xvfb-run"), shutil.which("openbox")
     xprop = shutil.which("xprop")
     if not xvfb or not openbox or not xprop:
-        raise SetupError("linux-gui requires xvfb-run and openbox plus xprop")
+        raise SetupError(
+            "linux-gui requires xvfb-run and openbox plus xprop; "
+            "install with: sudo apt install xvfb openbox x11-utils"
+        )
     icd = next((path for path in LAVAPIPE_ICDS if path.is_file()), None)
     if icd is None:
-        raise SetupError("linux-gui requires the Mesa lavapipe Vulkan driver")
+        expected = ", ".join(str(path) for path in LAVAPIPE_ICDS)
+        raise SetupError(
+            "linux-gui requires the Mesa lavapipe Vulkan driver; "
+            "install with: sudo apt install mesa-vulkan-drivers; "
+            f"expected ICD at: {expected or 'no ICD paths are configured'}"
+        )
     command = list(arguments) or [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -650,7 +723,9 @@ COMMANDS = {
     "tsan": lambda a: run_python_script("check_cpp.py", ["tsan", *a]),
     "profile": lambda a: run_python_script("check_cpp.py", ["profile", *a]),
     "format": lambda a: run_python_script("check_cpp.py", ["format", *a]),
-    "verify-tools": lambda a: run_python_script("verify_cpp_tools.py", a),
+    "verify-tools": lambda a: run_python_script(
+        "verify_cpp_tools.py", a, needs_ghostty=False
+    ),
     "build": lambda a: run_python_script("check_cpp.py", ["desktop", *a]),
     "cli-check": lambda a: run_python_script("check_cli_launch.py", ["--desktop", *a]),
     "ui-check": lambda a: run_python_script("check_ui_preview.py", a),
