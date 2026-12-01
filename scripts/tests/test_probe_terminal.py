@@ -533,7 +533,7 @@ class CompilerDiscoveryTests(unittest.TestCase):
             with (
                 self.subTest(label),
                 self.assertRaisesRegex(
-                    RuntimeError, r"missing executable clang\+\+.*brew install llvm"
+                    RuntimeError, r"missing executable clang\+\+.*install"
                 ),
             ):
                 self.discover_homebrew(prefix)
@@ -543,7 +543,7 @@ class CompilerDiscoveryTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         prefix = Path(temporary.name) / "opt" / "llvm"
-        with self.assertRaisesRegex(RuntimeError, r"clang\+\+.*brew install llvm"):
+        with self.assertRaisesRegex(RuntimeError, r"clang\+\+.*LAPIS_LLVM_BIN"):
             self.discover_homebrew(prefix)
 
     def test_explicit_compilers_bypass_discovery(self):

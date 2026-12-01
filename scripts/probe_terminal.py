@@ -316,15 +316,25 @@ def sanitizer_scope(engine, mode):
 
 
 LLVM_TOOLS = ("clang++", "clang", "clang-tidy", "clang-format", "clangd")
-LLVM_INSTALL_HINT = "brew install llvm"
+
+
+def llvm_install_hint():
+    """Name the install command for this platform."""
+    if platform.system() == "Darwin":
+        return "brew install llvm"
+    return "install LLVM with the system package manager (for example apt install llvm clang)"
 
 
 def validate_llvm(bin_directory):
     """Prove the bin directory carries every tool the build and checks need.
 
-    ``brew --prefix llvm`` prints a path and exits 0 even when the formula is not
-    installed, so a resolved prefix is only usable once each tool is proven to
-    be an executable file; otherwise the bootstrap fails later inside CMake.
+    ``clang`` and ``clang++`` are the C and C++ compilers this probe's CMake
+    configure invokes; ``clang-tidy``, ``clang-format`` and ``clangd`` are the
+    tools the repository's checks and editor integration expect at the same LLVM
+    installation. ``brew --prefix llvm`` prints a path and exits 0 even when the
+    formula is not installed, so a resolved prefix is only usable once each tool
+    is proven to be an executable file; otherwise the bootstrap fails later
+    inside CMake.
     """
     directory = Path(bin_directory)
     missing = []
@@ -335,7 +345,7 @@ def validate_llvm(bin_directory):
     if missing:
         raise RuntimeError(
             f"LLVM toolchain at {directory} is missing executable "
-            f"{', '.join(missing)}; install it (`{LLVM_INSTALL_HINT}` on macOS) "
+            f"{', '.join(missing)}; install it (`{llvm_install_hint()}`) "
             "or set LAPIS_LLVM_BIN to a complete LLVM bin directory"
         )
     return directory
