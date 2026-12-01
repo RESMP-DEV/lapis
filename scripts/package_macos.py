@@ -268,9 +268,13 @@ def fetch(name, expected):
         DOWNLOADS.mkdir(parents=True, exist_ok=True)
         partial = archive.with_suffix(".part")
         print(f"Downloading {archive.name}", flush=True)
-        with urllib.request.urlopen(f"{QT_URL}/{archive.name}") as response:
-            with partial.open("wb") as stream:
-                shutil.copyfileobj(response, stream)
+        try:
+            with urllib.request.urlopen(f"{QT_URL}/{archive.name}") as response:
+                with partial.open("wb") as stream:
+                    shutil.copyfileobj(response, stream)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
         if sha256(partial) != expected:
             partial.unlink()
             raise PackageError(f"{archive.name} does not match its pinned SHA-256")
@@ -967,9 +971,13 @@ def fetch_sparkle():
         DOWNLOADS.mkdir(parents=True, exist_ok=True)
         partial = archive.with_suffix(".part")
         print(f"Downloading {archive.name}", flush=True)
-        with urllib.request.urlopen(SPARKLE_URL) as response:
-            with partial.open("wb") as stream:
-                shutil.copyfileobj(response, stream)
+        try:
+            with urllib.request.urlopen(SPARKLE_URL) as response:
+                with partial.open("wb") as stream:
+                    shutil.copyfileobj(response, stream)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
         if sha256(partial) != SPARKLE_SHA256:
             partial.unlink()
             raise PackageError("Sparkle's archive does not match its pinned SHA-256")
