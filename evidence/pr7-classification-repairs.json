@@ -1,6 +1,19 @@
 {
   "schema": "lapis.pr-review-repair/1",
   "recorded_at": "2026-09-22T02:49:11.239428+00:00",
+  "superseded_by": {
+    "route": "codex-notify-route",
+    "path": "docs/architecture.md",
+    "anchor": "#codex-route",
+    "removed_script": "scripts/check_service_attention.py",
+    "removed_in": "d21edfa823c7d7bd8ec98e313dd7fe382db6026c",
+    "successor_checks": [
+      "ctest --test-dir build/desktop --no-tests=error -R '^(attention-service|terminal-hooks|agent-checkpoint)$'",
+      "python3 scripts/check_cli_launch.py --case codex-notify-arguments --case codex-notify-reattachment",
+      "python3 -m unittest scripts.tests.test_terminal_hook_relay"
+    ],
+    "note": "scripts/check_service_attention.py was deleted with the app-server route in d21edfa823c7d7bd8ec98e313dd7fe382db6026c; the adapters/codex sources this receipt classified and repaired left with it. The Codex notify route replaced the check, and the CLI harness case that outlived it is now the codex-notify-reattachment case."
+  },
   "pull_request": 7,
   "baseline_revision": "faa31778943d3c5b06a47242a530a8b240f115ca",
   "platform": "macOS arm64; Qt 6.11.2; production protocol unchanged",
@@ -218,5 +231,9 @@
     "Hash samples leave OS caches intact and are not cold-disk or whole-startup measurements. Full-file binary verification is retained.",
     "Qt, Ghostty and platform libraries are not instrumented; sanitizer scope is the listed first-party suites and service fixtures.",
     "No public protocol changes or automatic decision retries. PRs remain open; this receipt does not assert external review approval."
+  ],
+  "non_claims": [
+    "The recorded command is historical and was not re-run against the current tree; scripts/check_service_attention.py no longer exists.",
+    "The successor route does not exercise the reconnect and classification semantics this receipt repaired: the app-server observer and transport they describe were removed with the route."
   ]
 }

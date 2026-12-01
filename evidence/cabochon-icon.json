@@ -9,6 +9,15 @@
     "site/favicon.png": "b6f90c8e5e46958e8f34b75e531d3939caace07d4b4e4d1dd2a276aab1e74756",
     "site/icon.svg": "a896cc7f84892e0b16727feccd65897cd1cf0cc1e47dea72985e4b3119f820d8"
   },
+  "superseded_by": {
+    "path": "evidence/silk-icon.json",
+    "revision": "5f33f256bcf3cbe0be41b2101d8e86aec225c9ed",
+    "note": "evidence/silk-icon.json is the producer of the icon bytes origin/main ships: at that revision the sha256 digests of the five paths listed in outputs are exactly the digests recorded in evidence/silk-icon.json, and every one of them differs from the cabochon digest recorded here."
+  },
+  "non_claims": [
+    "The digests in outputs are a superseded dated observation of the cabochon adoption run, not the current file hashes of the five paths.",
+    "The five paths are byte-identical to the silk digests at the revision named by superseded_by; this change re-measures neither icon set."
+  ],
   "scope": "Gold macOS Cabochon source adoption; no release or installed-app replacement.",
   "source_revision": "bad6e1576b0bee6b418a452fc0aeadd255162a0e",
   "checks": {

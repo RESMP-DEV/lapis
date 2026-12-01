@@ -72,5 +72,10 @@
     "prepared_at": "2026-09-18T09:59:17.098219+00:00",
     "original_receipt_sha256": "8c6b44e921d978536f98389e5173965fdcfede34795281c0425b512190576257",
     "changes": "Removed local executable path; added bounded CLI help and selected feature observations. No thread content, credentials or prompts retained."
-  }
+  },
+  "non_claims": [
+    "The host's installed Codex build has changed since this receipt was recorded: evidence/codex-binary-update.json (2026-09-23) pins a different installed binary digest and names this receipt's digest as the previous pin, so the binary_sha256 here identifies the build probed on 2026-09-18, not the one installed now.",
+    "This receipt was scoped to a schema export and initialization/list only; it exercised no model turn, no hook delivery and no attention event.",
+    "The binary hash was not re-verified in this change and no replacement digest is recorded here."
+  ]
 }
