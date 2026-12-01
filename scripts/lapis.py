@@ -486,7 +486,10 @@ def command_bootstrap():
     except SetupError as error:
         print(f"\n{error}", file=sys.stderr)
         return 1
-    return command_doctor()
+    command_doctor()
+    # Ghostty is this command's deliverable. Report the rest, but do not fail a
+    # documented one-time setup step because an unrelated row is not ready.
+    return 0
 
 
 def command_run(arguments):
