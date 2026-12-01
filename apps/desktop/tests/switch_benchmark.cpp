@@ -100,6 +100,52 @@ QQuickItem* find_visual(QQuickItem* parent, const QString& name) {
 }
 QString title(const Agent* item) { return item != nullptr ? item->title() : QString(); }
 
+// Diagnostics for a service that stopped before the click phase: the private
+// home keeps one log per agent, and the agent's own state says whether it is
+// still attached. Printed on failure so a dead service is distinguishable from
+// a strip card that cannot exist.
+QString serviceLogPath(const QString& home, const QString& agent_id) {
+    return QDir(home).filePath(QStringLiteral("runtime/") + agent_id + QStringLiteral(".sock.log"));
+}
+QString logTail(const QString& path, int lines = 6) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QStringLiteral("<no service log>");
+    const auto all = QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
+    QStringList last;
+    for (auto line = all.crbegin(); line != all.crend() && last.size() < lines; ++line)
+        last.prepend(*line);
+    return last.isEmpty() ? QStringLiteral("<empty service log>")
+                          : last.join(QStringLiteral(" | "));
+}
+void dumpAgents(const Workspace& workspace, const QString& home, const char* stage) {
+    const auto sessions = workspace.agents();
+    int ready = 0;
+    for (const auto& value : sessions) {
+        const auto* item = value.value<Agent*>();
+        if (item != nullptr && item->inputReady())
+            ++ready;
+    }
+    std::cerr << "switch_benchmark: " << stage << ": " << ready << '/' << sessions.size()
+              << " agents input-ready\n";
+    for (const auto& value : sessions) {
+        const auto* item = value.value<Agent*>();
+        if (item == nullptr) {
+            std::cerr << "  agent <null>\n";
+            continue;
+        }
+        const auto log = serviceLogPath(home, item->agentId());
+        std::cerr << "  agent " << item->agentId().toStdString() << " ("
+                  << title(item).toStdString()
+                  << "): connection=" << item->connectionState().toStdString()
+                  << " status=" << item->statusKind().toStdString() << '/'
+                  << item->statusLabel().toStdString() << " inputReady=" << item->inputReady()
+                  << " reachable=" << item->reachable() << " closing=" << item->closing() << '\n'
+                  << "    service log " << log.toStdString() << ": " << logTail(log).toStdString()
+                  << '\n';
+    }
+}
+
 // A stand-in CLI: a screen of distinct, colored text, then a quiet wait. It
 // remains this script process, so cleanup can identify it by the private home.
 void write_agent(const QString& path) {
@@ -176,12 +222,13 @@ struct Options {
     int warmup{};
     bool log{};
     bool trace{};
+    bool keepHome{};
     QString output;
 };
 
 // The workspace with its disposable agents: per category, the agents' ids.
 std::vector<std::vector<QString>> start_agents(Workspace& workspace, const Options& options,
-                                               const QString& folder) {
+                                               const QString& folder, const QString& home) {
     std::vector<std::vector<QString>> agents;
     for (int category = 0; category < options.categories; ++category) {
         if (category > 0)
@@ -200,23 +247,26 @@ std::vector<std::vector<QString>> start_agents(Workspace& workspace, const Optio
             agents.back().push_back(created->agentId());
         }
     }
-    until(
-        [&workspace] {
-            const auto sessions = workspace.agents();
-            return std::all_of(sessions.cbegin(), sessions.cend(), [](const QVariant& value) {
-                return value.value<Agent*>()->inputReady();
-            });
-        },
-        30000, "agents ready");
+    if (!wait_for(
+            [&workspace] {
+                const auto sessions = workspace.agents();
+                return std::all_of(sessions.cbegin(), sessions.cend(), [](const QVariant& value) {
+                    return value.value<Agent*>()->inputReady();
+                });
+            },
+            30000)) {
+        dumpAgents(workspace, home, "timed out waiting for agents ready after 30 s");
+        throw std::runtime_error("timed out waiting for agents ready");
+    }
     return agents;
 }
 
 class Bench : public QObject {
   public:
     Bench(Workspace& workspace, const lapis::desktop::Config& config, QQuickWindow& window,
-          const Options& options)
+          const Options& options, QString home)
         : QObject(nullptr), workspace_(workspace), config_(config), window_(window),
-          options_(options) {
+          options_(options), home_(std::move(home)) {
         QObject::connect(&window, &QQuickWindow::frameSwapped, this,
                          [this] { swaps_.fetch_add(1, std::memory_order_relaxed); });
         QObject::connect(
@@ -242,6 +292,7 @@ class Bench : public QObject {
                 category_keys_.unchanged += workspace_.activeCategoryId() == before ? 1 : 0;
             }
         }
+        requireReadyForClicks();
         for (int index = 0; index < options_.switches / 2; ++index) {
             clickCard(index);
             if (index % 6 == 5)
@@ -340,22 +391,58 @@ class Bench : public QObject {
         return box.width() > 4 && box.left() >= 0 && box.right() <= window_.width() &&
                box.top() >= 0 && box.bottom() <= window_.height();
     }
+    [[nodiscard]] int onScreenCards() const {
+        int count = 0;
+        for (const auto& value : workspace_.categoryAgents()) {
+            const auto* item = value.value<Agent*>();
+            if (item != nullptr && cardOnScreen(item))
+                ++count;
+        }
+        return count;
+    }
+    // Before the click phase: name an agent that stopped, and the strip state
+    // the clicks depend on, instead of timing out later on a missing card.
+    void requireReadyForClicks() {
+        bool all_ready = true;
+        for (const auto& value : workspace_.agents()) {
+            const auto* item = value.value<Agent*>();
+            all_ready = all_ready && item != nullptr && item->inputReady();
+        }
+        const bool previews = config_.previewsVisible();
+        if (!all_ready || !previews || options_.trace)
+            dumpAgents(workspace_, home_, "before the click phase");
+        require(previews, "previews are hidden, so the strip has no card to click");
+        for (const auto& value : workspace_.agents()) {
+            const auto* item = value.value<Agent*>();
+            require(item != nullptr, "the workspace lists an agent");
+            require(item->inputReady(), "agent " + item->agentId().toStdString() +
+                                            " is not input-ready before the click phase");
+        }
+    }
     // A click on an on-screen strip card of the active category, cycling.
     void clickCard(int index) {
         const auto list = workspace_.categoryAgents();
         const Agent* target = nullptr;
-        until(
-            [&] {
-                target = nullptr;
-                for (qsizetype step = 0; step < list.size() && target == nullptr; ++step) {
-                    const auto* item =
-                        list.at((index * 3 + 1 + step) % list.size()).value<Agent*>();
-                    if (item != workspace_.focusedAgent() && cardOnScreen(item))
-                        target = item;
-                }
-                return target != nullptr;
-            },
-            2000, "an on-screen strip card to click");
+        if (!wait_for(
+                [&] {
+                    target = nullptr;
+                    for (qsizetype step = 0; step < list.size() && target == nullptr; ++step) {
+                        const auto* item =
+                            list.at((index * 3 + 1 + step) % list.size()).value<Agent*>();
+                        if (item != workspace_.focusedAgent() && cardOnScreen(item))
+                            target = item;
+                    }
+                    return target != nullptr;
+                },
+                2000)) {
+            dumpAgents(workspace_, home_, "no on-screen strip card after 2 s");
+            throw std::runtime_error(
+                "timed out waiting for an on-screen strip card to click: previewsVisible=" +
+                std::string(config_.previewsVisible() ? "true" : "false") + " categoryAgents=" +
+                std::to_string(list.size()) + " onScreenCards=" + std::to_string(onScreenCards()) +
+                " window=" + std::to_string(window_.width()) + 'x' +
+                std::to_string(window_.height()));
+        }
         const auto name = QStringLiteral("cardPress_") + target->agentId();
         const auto* before = workspace_.focusedAgent();
         const bool sampled = measure(
@@ -396,6 +483,7 @@ class Bench : public QObject {
     const lapis::desktop::Config& config_;
     QQuickWindow& window_;
     Options options_;
+    QString home_;
     std::atomic<int> swaps_{0};
     std::atomic<int> syncs_{0};
     std::atomic<double> synced_at_{0.0};
@@ -420,6 +508,7 @@ Options parse(const QCoreApplication& app) {
         {"warmup", "Unmeasured switches first (default 40).", "n", "40"},
         {"interaction-log", "Record with the interaction log, as lapis.json can turn on."},
         {"trace", "Print each switch to standard error."},
+        {"keep-home", "Keep the private LAPIS_HOME and its per-agent service logs."},
         {"output", "Write the JSON result here as well as to stdout.", "path"},
     });
     parser.process(app);
@@ -430,6 +519,7 @@ Options parse(const QCoreApplication& app) {
                           .warmup = parser.value("warmup").toInt(),
                           .log = parser.isSet("interaction-log"),
                           .trace = parser.isSet("trace"),
+                          .keepHome = parser.isSet("keep-home"),
                           .output = parser.value("output")};
     require(options.categories >= 2 && options.agents >= options.categories * 2,
             "at least two categories and two agents per category");
@@ -467,10 +557,14 @@ QJsonObject measure(const Options& options, const QTemporaryDir& home) {
     require(workspace.workspaceError().isEmpty(), "workspace loads");
     lapis::desktop::Config config;
     config.setSourcePathForTesting(home.filePath(QStringLiteral("lapis.json")));
+    // The strip of live previews that the click phase measures is opt-in in
+    // the product (previewsVisible defaults to false, which hides the strip
+    // and empties its model); measuring it requires opting in.
+    require(config.setPreviewsVisible(true), "show agent previews");
     workspace.setLaunchSize(QSize(160, 48));
     const auto folder = home.filePath(QStringLiteral("work"));
     require(QDir().mkpath(folder), "create work directory");
-    start_agents(workspace, options, folder);
+    start_agents(workspace, options, folder, home.path());
     const auto close_agents = qScopeGuard([&workspace] {
         for (const auto& value : workspace.agents())
             workspace.closeAgent(value.value<Agent*>()->agentId(), true);
@@ -500,7 +594,7 @@ QJsonObject measure(const Options& options, const QTemporaryDir& home) {
                 workspace.categories().front().toMap().value(QStringLiteral("id")).toString()),
             "first category");
     pump(1500); // first frames, previews, fonts
-    Bench bench(workspace, config, *window, options);
+    Bench bench(workspace, config, *window, options, home.path());
     bench.run();
     auto result = bench.result();
     result.insert("schema", "lapis.switch-benchmark/1");
@@ -537,7 +631,10 @@ int run(int argc, char** argv) {
     // however it ends.
     const auto end_services = qScopeGuard([&home] {
         const QStringList pattern{QStringLiteral("-f"), home.path()};
-        QProcess::execute(QStringLiteral("/usr/bin/pkill"), pattern);
+        const int killed = QProcess::execute(QStringLiteral("/usr/bin/pkill"), pattern);
+        if (killed > 1)
+            std::cerr << "switch_benchmark: pkill exited " << killed
+                      << "; services may outlive the run\n";
         // Ending services still write their logs; remove the home after them.
         for (int wait = 0;
              wait < 40 && QProcess::execute(QStringLiteral("/usr/bin/pgrep"),
@@ -558,6 +655,10 @@ int run(int argc, char** argv) {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     });
     const auto options = parse(app);
+    if (options.keepHome) {
+        home.setAutoRemove(false);
+        std::cerr << "switch_benchmark: keeping home " << home.path().toStdString() << '\n';
+    }
     const auto result = measure(options, home);
     const auto json = QJsonDocument(result).toJson(QJsonDocument::Indented);
     std::cout << json.toStdString();
