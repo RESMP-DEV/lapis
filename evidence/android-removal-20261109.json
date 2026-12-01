@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-11-09T21:06:02Z",
+  "agent": "Codex triage parent",
+  "base_revision": "d50dded0d62b266b605b83689f5819e6f1a8661d",
+  "source_revision": "d483b343dc2cfc78f70290c7a2453fe70b7c0648",
+  "scope": "Post-rebase validation of PR 189 after PRs 187 and 188 merged.",
+  "changed_source_manifest": {
+    "algorithm": "sha256(git diff --binary base..source_revision -- ':(exclude)evidence/*')",
+    "digest": "cc958532c90a7a0ff3dd0784422cf8b10fc50a12e0de99b53850b5820f3f0245",
+    "changed_paths": 65
+  },
+  "validation": [
+    {
+      "command": "rg -n -i 'android|check_android|android_ctl' --glob '!evidence/**' --glob '!build/**' .",
+      "result": "no live-source references; historical evidence receipts were excluded"
+    },
+    {
+      "command": "ruff format --check apps/remote/lapis_remote.py scripts/tests/test_lapis_remote.py && ruff check apps/remote/lapis_remote.py scripts/tests/test_lapis_remote.py",
+      "result": "passed"
+    },
+    {
+      "command": "just quality && git diff --check",
+      "result": "passed"
+    }
+  ],
+  "non_claims": [
+    "No C++ or CMake build was repeated because this post-rebase delta does not change compiled sources.",
+    "No iPhone simulator, live phone, Android device, or tailnet authentication request was exercised."
+  ]
+}
