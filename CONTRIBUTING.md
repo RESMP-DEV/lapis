@@ -303,8 +303,11 @@ present prose-only rules as an automated gate.
    and human approvals. Report unavailable reviewers in the handoff. Templates
    standardize submissions; they do not enforce these gates in GitHub.
 
-`scripts/grok_review.py` is this repository's automatic read-only reviewer; its
-usage, trust model and limits are documented in the script.
+`scripts/grok_review.py` is an optional, on-demand read-only reviewer; its usage,
+trust model and limits are documented in the script. Nothing in this repository
+installs or schedules it: `review` runs when you invoke it, and the periodic
+watcher is a deliberate local install. The configured pull-request review CLIs
+are coderabbit and ocr, named in the shared cross-tool review policy.
 
 Keep the PR description current as scope changes. Use `Change`, `Validation` and
 `Risks and follow-up`; a small change needs only a sentence or two plus its checks.
@@ -361,13 +364,15 @@ elapsed time as a reason to declare incomplete work finished.
 
 ## Setup
 
-On macOS, run `brew bundle --file Brewfile`. For the desktop build, also run
-`python3 scripts/package_macos.py qt` once; the Brewfile's unversioned Qt cannot
-satisfy the exact version plus Vulkan requirement (see
+On macOS, run `brew bundle --file Brewfile`. Run
+`python3 scripts/package_macos.py qt` once before any build: the session service
+and the Claude adapter require Qt 6.11.2 exactly in every build, including the
+headless one, and the Brewfile lists no Qt formula because Homebrew's unversioned
+ones cannot satisfy the exact version plus Vulkan requirement (see
 [Desktop preview](#desktop-preview)). Xcode or its command-line tools must
 provide an SDK. Python 3.11+ runs the verification scripts without extra packages.
-`just` is an optional command shortcut. The common quality command requires Ruff;
-install it with `brew install ruff` (and optionally `brew install just`). The root
+`just` is an optional command shortcut. The common quality command requires Ruff,
+which the Brewfile installs; `brew install just` is optional. The root
 `ruff.toml` fixes the rule set; record the installed tool version when comparing
 results or adopting a changed formatter. Missing Ruff fails the quality command.
 
@@ -378,7 +383,10 @@ the same LLVM installation. A selected installation must provide all four
 executables; the runner refuses to fill gaps from PATH.
 
 On Linux, install LLVM, Cppcheck, CMake, Ninja, a C++ standard library, and Python
-through the platform's package manager; optionally install ccache. Headless engine
+through the platform's package manager; optionally install ccache. Qt 6.11.2 is
+required there as well, because the session service and the Claude adapter link
+Qt 6 Core and Network in every build; provide the pinned SDK under
+`build/deps/qt/6.11.2/gcc_64` (see [docs/build.md](docs/build.md)). Headless engine
 build/replay has been exercised in an Ubuntu 24.04 ARM64 container. Session,
 desktop and GPU behavior remain unqualified there. CMake accepts macOS and Linux
 targets; sanitizer presets require a Clang/GCC toolchain.
@@ -417,8 +425,11 @@ exactly**, Vulkan headers and loader, and MoltenVK (1.4.2). CMake pins no Vulkan
 version; 1.4.357.0 is the version recorded in `evidence/vulkan-probe.json` (a
 dated observation from 2026-09-18), and Homebrew now provides 1.4.363.0.
 Homebrew formulae move; a newer Qt installation deliberately fails the CMake
-version check until that version is evaluated. The headless build does not depend
-on Qt. Check the built SDK with
+version check until that version is evaluated. Every build depends on Qt:
+`adapters/claude` and `services/session` are added unconditionally and require
+Qt 6.11.2 exactly, so the headless check needs the same SDK as the desktop
+build. Only the desktop's GUI, QML and Vulkan modules are optional. Check the
+built SDK with
 `build/release/qt/bin/qmake -query QT_VERSION` (expected: `6.11.2`), or run
 `python3 scripts/lapis.py doctor`, before configuring. If `CMAKE_PREFIX_PATH`
 already selects another Qt, unset it so the built SDK is the one selected. See
@@ -962,8 +973,9 @@ Select the required commands before running them:
   pre-dispatch check plan; discovery and unrelated suites are not substitutes.
   The integration/release boundary owns the assembled-source quality run. Shared
   check/config/instruction changes require affected quality coverage again.
-- `just desktop` includes all four core CTest suites and the C++ static checks.
-  For desktop/service-only changes it satisfies normal C++ validation. Keep
+- `just desktop` includes every suite the desktop build registers (see the
+  [inventory](#test-suites-and-failure-triage)) and the C++ static checks. For
+  desktop/service-only changes it satisfies normal C++ validation. Keep
   `just check` for shared-core changes and headless/build-configuration coverage;
   Debug and desktop RelWithDebInfo are different configurations.
 - `just cli-check` includes the service cases and adds the desktop case. Do not
@@ -1029,39 +1041,87 @@ checks still run through `just check`.
 
 ### Test suites and failure triage
 
-CTest registers the following suites in the current build. Confirm the inventory
-with `ctest --test-dir build/desktop -N`; an empty or accidentally headless build
-is not a desktop test pass. These are suites, not counts of individual assertions.
+CTest registers the suites below. The list comes from the `add_test` entries in
+the tree: `CMakeLists.txt`, `adapters/claude`, `services/session` and
+`apps/desktop`. Confirm it with `ctest --test-dir build/dev -N` for the headless
+build and `ctest --test-dir build/desktop -N` for the desktop build; an empty or
+accidentally headless build is not a desktop test pass. These are suites, not
+counts of individual assertions.
+
+`Headless and desktop` means the suite is registered in every build, including
+the one without the desktop (`just check`). `Desktop-enabled` means it is
+registered only where the build sets `LAPIS_BUILD_DESKTOP=ON`. `offscreen` means
+the suite runs on the offscreen Qt platform, `offscreen by default` means it
+does unless the build sets `LAPIS_NATIVE_GUI_TESTS=ON`, `native GUI` means it
+needs a shown window, `macOS` means it is registered only on Apple platforms,
+and `native GUI only` means it is registered only with
+`LAPIS_NATIVE_GUI_TESTS=ON`.
 
 | CTest name | Build | Behavior |
 | --- | --- | --- |
 | `toolchain-smoke` | Headless and desktop | Compiled toolchain baseline |
+| `claude-observer` | Headless and desktop | Hook launch settings, relay identity and turn boundaries, exact retirement, privacy bounds, connection overflow and malformed/oversized-event loss |
 | `attention-state` | Headless and desktop | Typed requests, exact retirement, stale decisions, reconciliation watermarks, bounds, aging and snooze/cooldown |
 | `session-platform-ownership` | Headless and desktop | POSIX descriptor ownership and moves |
+| `session-private-file` | Headless and desktop, offscreen | Owner-only private files: atomic replacement, symlink following, and refusals for a read-only target or an unwritable directory |
+| `attention-journal` | Headless and desktop | The durable ask and resolution journal, including records written by older services |
+| `attention-audit` | Headless and desktop | The headless ask and resolution audit: fail-closed when the journal is unavailable, and retried appends |
 | `terminal-behavior` | Headless and desktop | Ghostty parsing, snapshots, history, resize and mode-aware input |
-| `launch-spec` | Desktop-enabled | Literal launch validation and private endpoint rules |
-| `local-protocol` | Desktop-enabled | v6 identity/timing/history envelopes, framing, bounds, snapshots and invalid messages |
-| `attention-protocol` | Desktop-enabled | Bounded attention snapshots/decisions, typed IDs, stale epochs and malformed payloads |
-| `claude-observer` | Desktop-enabled | Hook launch settings, relay identity/turn boundaries, exact retirement, privacy bounds and malformed/oversized-event loss |
-| `session-descriptor` | Desktop-enabled | Private identity hint, atomic replacement, corruption and unsafe-file rejection |
-| `agent-checkpoint` | Desktop-enabled | Restore-hook sequences, identity/host checks, private records and observer provenance |
-| `live-connection` | Desktop-enabled | Screen-before-input, attention identity and refusals, explicit reconnect/discovery, lost/stale snapshots and legacy-server rejection |
-| `terminal-hooks` | Desktop-enabled | Hook sequences across reads, nonce binding (printed or service-made), quarantine bounds and notify turn boundaries |
-| `workspace-local-codex` | Desktop-enabled, offscreen | A stand-in `codex` through the real service: notify turns ping once, no hook bytes on screen, the person's own notify still runs, the thread is saved and a restart resumes it |
-| `pty-process` | Desktop-enabled | Real launch/I/O/resize, exit, failure and process cleanup |
-| `terminal-keys-mac` | Desktop-enabled, macOS | AppKit local key monitor, logical layout keys and teardown using the process's own event queue; no focus or cursor changes |
-| `keymap` | Desktop-enabled | Configuration defaults, appearance choices, persistence and invalid input |
-| `workspace` | Desktop-enabled | Category registry (private atomic writes, rollback on failure), agent create/close/reopen, per-category selection, unseen marks, status sources and parent-session marker removal |
-| `window-state` | Desktop-enabled | Machine-local window geometry, off-screen restore, isolated modes, unsafe paths, legacy layout values and modal focus |
+| `claude-rewidth` | Headless and desktop | Claude Code's redraw after a width change lines up with the screen it replaced |
+| `history-store` | Headless and desktop | Styled page round trips, per-session/global quotas, corruption, interrupted-write cleanup and file-size write failure recovery |
+| `launch-spec` | Headless and desktop | Literal launch validation and private endpoint rules |
+| `session-descriptor` | Headless and desktop | Private identity hint, atomic replacement, corruption and unsafe-file rejection |
+| `agent-checkpoint` | Headless and desktop | Restore-hook sequences, identity/host checks, private records and observer provenance |
+| `terminal-hooks` | Headless and desktop | Hook sequences across reads, nonce binding (printed or service-made), quarantine bounds and notify turn boundaries |
+| `attention-protocol` | Headless and desktop | Bounded attention snapshots/decisions, typed IDs, stale epochs, canonical JSON, golden wire bytes and malformed payloads |
+| `attention-service` | Headless and desktop | Turn detection through the real service: notify and terminal paths, split markers, paced publication, input backpressure and width holds |
+| `local-protocol` | Headless and desktop | v6 identity/timing/history envelopes, framing, bounds, snapshots and invalid messages |
+| `pty-process` | Headless and desktop | Real launch/I/O/resize, exit, failure and process cleanup |
+| `window-state` | Desktop-enabled, offscreen by default | Machine-local window geometry, off-screen restore, isolated modes, unsafe paths, legacy layout values and modal focus |
+| `conversation-index` | Desktop-enabled | Claude sessions read-only once opened, interactive Codex rollouts, activity ordering and the cached background scan |
 | `app-environment` | Desktop-enabled | Application launch environment and executable discovery |
 | `terminal-suggestion` | Desktop-enabled | Where an offered next prompt shows after the cursor |
+| `gui-state` | Desktop-enabled | What a restarted window brings back: the private state file, unseen marks, ended turns, seen screens and closed agents |
+| `history-strip` | Desktop-enabled | History page composition: overlap across archive pages, hyperlinks, settled and unsettled pages, and forgetting far pages |
+| `media-actions` | Desktop-enabled | Mime data for drags and copies, Finder and open requests, saved copies and ink tone |
+| `transcript` | Desktop-enabled | The Claude transcript reader: records become items, tool results attach to their calls, unknown blocks stay visible and a file still being written is followed |
+| `transcript-clis` | Desktop-enabled | The readers for other CLIs against synthetic conversations: record types, folded turns, unknown records and a file still being written |
+| `transcript-switch` | Desktop-enabled | Switching agents in the visual view: an unread end shows at once, a keep budget drops the least recently shown, kept conversations follow their files and each keeps its place |
+| `transcript-keys` | Desktop-enabled, offscreen | The visual view's bar: Mac line editing and send keys, then exit |
+| `transcript-live` | Desktop-enabled, offscreen | The live work box against a made-up running turn: fixed height, steps opening, the running strip, the sent prompt's bubble, and the same in a swapped or kept thread |
+| `transcript-media` | Desktop-enabled, offscreen | A made-up reply's picture and file: click, drag out, right-click menu and its actions |
 | `cell-shapes` | Desktop-enabled | Block, box and quadrant geometry |
 | `harness-models` | Desktop-enabled | Model discovery, parsing, defaults and result bounds |
-| `ui-preview` | Desktop-enabled | Qt reload, screen selection, passive attention, modal response ownership, draft/IME preservation, input and render lifecycle |
-| `appearance-input` | Desktop-enabled, native GUI | Configured settings shortcut, modal focus, all theme/layout/density controls, persistence and shortcut reload |
-| `history-store` | Desktop-enabled | Styled page round trips, per-session/global quotas, corruption, interrupted-write cleanup and file-size write failure recovery |
-| `terminal-input` | Desktop-enabled, native GUI | Qt composition commit/cancel, replacement rejection, paste and focus/document/history/disconnect ownership |
-| `terminal-render` | Desktop-enabled | Real Qt Vulkan pixel regressions for cell background grids, wide/combining characters, fallback/RTL text, styles/decorations, actual Ghostty resize, cursor placement and clearing |
+| `next-prompt` | Desktop-enabled | Predicting the next prompt for an agent that finished a turn: reading the conversation, concurrent contexts, provider routes and saved entries |
+| `tab-ranker` | Desktop-enabled | Ranking agents for the tab key: waiting agents first, the choice log and its folder |
+| `agent-state` | Desktop-enabled | Publishing each agent's state for other local readers: owner-only, atomic, rate-limited and only on change |
+| `workspace` | Desktop-enabled | Category registry (private atomic writes, rollback on failure), agent create/close/reopen, per-category selection, unseen marks, status sources and parent-session marker removal |
+| `workspace-remote-hooks` | Desktop-enabled | The workspace's remote-hook case against the real service and a remote agent |
+| `workspace-adapter-status` | Desktop-enabled, offscreen | Adapter status reporting through the real service |
+| `workspace-retired-plans` | Desktop-enabled | Retired plans leave saved agents startable |
+| `workspace-updates-off` | Desktop-enabled | The workspace with updates switched off |
+| `workspace-omp-overlay` | Desktop-enabled | The OMP resize overlay in the workspace |
+| `workspace-local-codex` | Desktop-enabled, offscreen | A stand-in `codex` through the real service: notify turns ping once, no hook bytes on screen, the person's own notify still runs, the thread is saved and a restart resumes it |
+| `workspace-sidebar` | Desktop-enabled, offscreen | The sidebar's walk and category colours; no process or window |
+| `workspace-visual-files` | Desktop-enabled, offscreen | The visual view's files, with stand-in processes and a restore through the real session service |
+| `sound-decode` | Desktop-enabled, macOS | Native WAV decode of the two chimes and rejection of invalid audio data; no playback |
+| `live-connection` | Desktop-enabled | Screen-before-input, attention identity and refusals, explicit reconnect/discovery, lost/stale snapshots and legacy-server rejection |
+| `interaction-log` | Desktop-enabled, offscreen | The private interaction log: settings and limits, secret prompts, sampled pointer moves, rotation and withheld credentials |
+| `config` | Desktop-enabled | Theme and density selection, validation of unknown names and persistence back to the config file |
+| `factory` | Desktop-enabled, offscreen | The factory view's model: the judge's file, the stage rules, the orchestrator choice, citation links and the workspace requests |
+| `factory-ui` | Desktop-enabled, offscreen | The factory view in the production window: the visual bar's toggle, the orchestrator's thread, the gate strip, drilling into a worker and back |
+| `tool-status` | Desktop-enabled | The tool status layer over the canonical harness catalog: bounded probe answers, expiry to stale and re-asking one harness |
+| `tools-ui` | Desktop-enabled, native GUI | The Tools pane rendering the status layer's real answers, including failure, timeout, missing, unprobed and stale states |
+| `ui-preview` | Desktop-enabled, offscreen by default | Qt reload, screen selection, passive attention, modal response ownership, draft/IME preservation, input and render lifecycle |
+| `appearance-input` | Desktop-enabled, offscreen by default | Configured settings shortcut, modal focus, all theme/layout/density controls, persistence and shortcut reload |
+| `terminal-input` | Desktop-enabled, offscreen by default | Qt composition commit/cancel, replacement rejection, paste and focus/document/history/disconnect ownership |
+| `terminal-render` | Desktop-enabled, native GUI only | Real Qt Vulkan pixel regressions for cell background grids, wide/combining characters, fallback/RTL text, styles/decorations, actual Ghostty resize, cursor placement and clearing |
+| `terminal-keys-mac` | Desktop-enabled, macOS | AppKit local key monitor, logical layout keys and teardown using the process's own event queue; no focus or cursor changes |
+
+The two engine comparison suites are registered in their own probe projects rather
+than in the root build: `ghostty_replay` under `tools/terminal_probe/ghostty` and
+`contour-terminal-replay` under `tools/terminal_probe/contour`.
+`scripts/probe_terminal.py` configures and runs those.
 
 `just desktop` runs the registered suites plus static checks. The separate Python
 GUI harness checks five preview captures and seven expected failures. The CLI
