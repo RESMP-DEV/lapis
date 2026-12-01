@@ -464,3 +464,161 @@ class FetchIdempotencyTests(unittest.TestCase):
 
         self.assertEqual(first, second)
         self.assertIn(self.digest, marker.read_text())
+
+
+class SparkleIdempotencyTests(unittest.TestCase):
+    """A killed extraction must never ship a truncated Sparkle framework."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.downloads = root / "downloads"
+        self.downloads.mkdir()
+        self.sparkle = root / "sparkle"
+        staging = root / "fixture"
+        framework = staging / "Sparkle.framework" / "Versions" / "B"
+        (framework / "Resources").mkdir(parents=True)
+        (framework / "Autoupdate").write_bytes(b"updater\n")
+        (framework / "Sparkle").write_bytes(b"framework\n")
+        (framework / "Resources" / "Info.plist").write_text("<plist/>\n")
+        (staging / "bin").mkdir()
+        (staging / "bin" / "generate_keys").write_text("#!/bin/sh\n")
+        self.archive = self.downloads / f"Sparkle-{package.SPARKLE_VERSION}.tar.xz"
+        with tarfile.open(self.archive, "w:xz") as bundle:
+            for child in sorted(staging.iterdir()):
+                bundle.add(child, arcname=child.name)
+        self.digest = package.sha256(self.archive)
+        patcher = patch.multiple(
+            package,
+            RELEASE=root,
+            DOWNLOADS=self.downloads,
+            SPARKLE=self.sparkle,
+            SPARKLE_SHA256=self.digest,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def framework(self):
+        return self.sparkle / "Sparkle.framework"
+
+    def marker(self):
+        return self.sparkle / package.ARCHIVE_MARKER
+
+    def test_partial_tree_without_marker_is_rebuilt(self):
+        truncated = self.framework() / "Versions" / "B"
+        truncated.mkdir(parents=True)
+        (truncated / "Autoupdate").write_bytes(b"truncated\n")
+
+        result = package.fetch_sparkle()
+
+        self.assertEqual(result, self.framework())
+        self.assertTrue((result / "Versions/B/Sparkle").is_file())
+        self.assertTrue((self.sparkle / "bin/generate_keys").is_file())
+        self.assertIn(self.digest, self.marker().read_text())
+
+    def test_partial_tree_with_valid_marker_is_rebuilt(self):
+        self.sparkle.mkdir()
+        truncated = self.framework() / "Versions" / "B"
+        truncated.mkdir(parents=True)
+        (truncated / "Autoupdate").write_bytes(b"truncated\n")
+        self.marker().write_text(package.sparkle_ownership())
+
+        result = package.fetch_sparkle()
+
+        self.assertTrue((result / "Versions/B/Sparkle").is_file())
+        self.assertTrue((result / "Versions/B/Resources/Info.plist").is_file())
+
+    def test_tree_with_matching_marker_is_reused(self):
+        with patch.object(
+            package, "publish_sparkle", wraps=package.publish_sparkle
+        ) as publish:
+            first = package.fetch_sparkle()
+            second = package.fetch_sparkle()
+
+        publish.assert_called_once()
+        self.assertEqual(first, second)
+        self.assertEqual(self.marker().read_text(), package.sparkle_ownership())
+
+    def test_tree_with_stale_marker_is_rebuilt(self):
+        with patch.object(
+            package, "publish_sparkle", wraps=package.publish_sparkle
+        ) as publish:
+            package.fetch_sparkle()
+            self.marker().write_text(
+                '{"schema_version": 1, "archive_sha256": "stale"}\n'
+            )
+            package.fetch_sparkle()
+
+        self.assertEqual(publish.call_count, 2)
+        self.assertIn(self.digest, self.marker().read_text())
+
+
+class BuildModuleStampTests(unittest.TestCase):
+    """A module is rebuilt when the configuration that built it changes."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.prefix = root / "qt"
+        self.prefix.mkdir()
+        patcher = patch.multiple(
+            package,
+            RELEASE=root,
+            QT_PREFIX=self.prefix,
+            QT_MODULES={"qtbase": "pin-one"},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        runner = patch.object(package, "run")
+        self.run = runner.start()
+        self.addCleanup(runner.stop)
+
+    def stamp(self):
+        return self.prefix / f".qtbase-{package.QT_VERSION}"
+
+    def test_stamp_records_features_and_the_source_pin(self):
+        package.build_module("qtbase", Path("source"), {"vulkan": "ON"})
+
+        recorded = self.stamp().read_text()
+        self.assertIn('"vulkan": "ON"', recorded)
+        self.assertIn("pin-one", recorded)
+
+    def test_unchanged_configuration_reuses_the_module(self):
+        source = Path("source")
+        package.build_module("qtbase", source, {"vulkan": "ON"})
+        self.run.reset_mock()
+
+        package.build_module("qtbase", source, {"vulkan": "ON"})
+
+        self.run.assert_not_called()
+
+    def test_changed_features_rebuild_the_module(self):
+        source = Path("source")
+        package.build_module("qtbase", source, {"vulkan": "ON"})
+        self.run.reset_mock()
+
+        package.build_module("qtbase", source, {"vulkan": "OFF"})
+
+        self.assertEqual(self.run.call_count, 3)
+        self.assertIn('"vulkan": "OFF"', self.stamp().read_text())
+
+    def test_changed_source_pin_rebuilds_the_module(self):
+        source = Path("source")
+        package.build_module("qtbase", source)
+        self.run.reset_mock()
+        package.QT_MODULES["qtbase"] = "pin-two"
+
+        package.build_module("qtbase", source)
+
+        self.assertEqual(self.run.call_count, 3)
+        self.assertIn("pin-two", self.stamp().read_text())
+
+    def test_legacy_empty_stamp_rebuilds_the_module(self):
+        self.stamp().touch()
+
+        package.build_module("qtbase", Path("source"))
+
+        self.assertEqual(self.run.call_count, 3)
+        self.assertIn("pin-one", self.stamp().read_text())
