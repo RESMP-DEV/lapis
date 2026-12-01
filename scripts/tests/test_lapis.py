@@ -343,6 +343,20 @@ class LauncherTests(unittest.TestCase):
         ):
             lapis.private_runtime_dir()
 
+    def test_runtime_mode_error_names_chmod_on_the_exact_path(self):
+        self.runtime.mkdir(mode=0o755)
+        os.chmod(self.runtime, 0o755)
+
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            self.assertRaises(lapis.SetupError) as caught,
+        ):
+            lapis.private_runtime_dir()
+
+        message = str(caught.exception)
+        self.assertIn("must have mode 0700", message)
+        self.assertIn(f"chmod 700 {self.runtime}", message)
+
     def test_child_exit_code_propagates_without_checking(self):
         code, run = self.launch(["--ui-preview"], result_code=42)
 
@@ -369,6 +383,12 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(lapis.COMMANDS["quality"](["--fast"]), 0)
 
         run.assert_called_once_with("check_quality.py", ["--fast"], needs_ghostty=False)
+
+    def test_verify_tools_dispatcher_does_not_resolve_ghostty(self):
+        with patch.object(lapis, "run_python_script", return_value=0) as run:
+            self.assertEqual(lapis.COMMANDS["verify-tools"]([]), 0)
+
+        run.assert_called_once_with("verify_cpp_tools.py", [], needs_ghostty=False)
 
     def test_doctor_checks_runtime_without_creating_or_repairing_it(self):
         with (
@@ -424,8 +444,10 @@ class LauncherTests(unittest.TestCase):
         ):
             self.assertEqual(lapis.command_doctor(), 1)
 
-        self.assertIn("build/deps/qt/6.11.2/gcc_64", output.getvalue())
-        self.assertNotIn("package_macos.py", output.getvalue())
+        text = output.getvalue()
+        self.assertIn("build/deps/qt/6.11.2/gcc_64", text)
+        self.assertIn("no repo command installs this SDK", text)
+        self.assertNotIn("package_macos.py", text)
 
     def test_doctor_reports_fix_for_qt_without_vulkan(self):
         prefix = self.temporary_root / "qt"
@@ -475,6 +497,7 @@ class LauncherTests(unittest.TestCase):
         text = output.getvalue()
         self.assertIn("Qt Vulkan", text)
         self.assertIn("build/deps/qt/6.11.2/gcc_64", text)
+        self.assertIn("no repo command builds this SDK", text)
         self.assertNotIn("package_macos.py", text)
 
     def test_doctor_reports_check_when_vulkan_is_unknown(self):
@@ -498,6 +521,88 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("Qt Vulkan", text)
         self.assertIn("check", text)
         self.assertIn("could not determine", text)
+
+    def test_doctor_checks_vulkan_headers_loader_and_moltenvk(self):
+        dependencies = {}
+        for name in ("vulkan.h", "libvulkan.1.dylib", "libMoltenVK.dylib"):
+            path = self.temporary_root / name
+            path.touch()
+            dependencies[name] = path
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
+            patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis.sys, "platform", "darwin"),
+            patch.object(lapis, "qt_vulkan_support", return_value=True),
+            patch.object(lapis.shutil, "which", return_value="qmake"),
+            patch.object(
+                lapis.subprocess, "run", return_value=SimpleNamespace(stdout="6.11.2")
+            ),
+            patch.object(
+                lapis, "VULKAN_HEADER_CANDIDATES", (dependencies["vulkan.h"],)
+            ),
+            patch.object(
+                lapis,
+                "VULKAN_LOADER_CANDIDATES",
+                (dependencies["libvulkan.1.dylib"],),
+            ),
+            patch.object(
+                lapis, "MOLTENVK_CANDIDATES", (dependencies["libMoltenVK.dylib"],)
+            ),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(lapis.command_doctor(), 0)
+
+        text = output.getvalue()
+        for name in ("Vulkan headers", "Vulkan loader", "MoltenVK"):
+            self.assertIn(name, text)
+        for path in dependencies.values():
+            self.assertIn(str(path), text)
+
+    def test_doctor_missing_vulkan_dependencies_name_install_commands(self):
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
+            patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis.sys, "platform", "darwin"),
+            patch.object(lapis, "qt_vulkan_support", return_value=True),
+            patch.object(lapis.shutil, "which", return_value="qmake"),
+            patch.object(
+                lapis.subprocess, "run", return_value=SimpleNamespace(stdout="6.11.2")
+            ),
+            patch.object(lapis, "VULKAN_HEADER_CANDIDATES", ()),
+            patch.object(lapis, "VULKAN_LOADER_CANDIDATES", ()),
+            patch.object(lapis, "MOLTENVK_CANDIDATES", ()),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(lapis.command_doctor(), 1)
+
+        text = output.getvalue()
+        self.assertIn("brew install vulkan-headers", text)
+        self.assertIn("brew install vulkan-loader", text)
+        self.assertIn("brew install molten-vk", text)
+
+    def test_doctor_linux_vulkan_hint_names_the_distribution_package(self):
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
+            patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis.sys, "platform", "linux"),
+            patch.object(lapis, "qt_vulkan_support", return_value=True),
+            patch.object(lapis.shutil, "which", return_value="qmake"),
+            patch.object(
+                lapis.subprocess, "run", return_value=SimpleNamespace(stdout="6.11.2")
+            ),
+            patch.object(lapis, "VULKAN_HEADER_CANDIDATES", ()),
+            patch.object(lapis, "VULKAN_LOADER_CANDIDATES", ()),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(lapis.command_doctor(), 1)
+
+        text = output.getvalue()
+        self.assertIn("sudo apt install libvulkan-dev", text)
+        self.assertIn("sudo apt install libvulkan1", text)
+        self.assertIn("not required on this platform", text)
 
 
 class GhosttyPrefixTests(unittest.TestCase):
@@ -590,6 +695,55 @@ class GhosttyPrefixTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("one-line failure", output.getvalue())
 
+    def test_invalid_configured_prefix_names_unset_or_repoint(self):
+        invalid = self.root / "invalid-prefix"
+        with (
+            patch.dict(
+                "os.environ", {"LAPIS_GHOSTTY_PREFIX": str(invalid)}, clear=True
+            ),
+            self.assertRaises(lapis.SetupError) as caught,
+        ):
+            lapis.ghostty_prefix()
+
+        message = str(caught.exception)
+        self.assertIn(str(invalid.resolve()), message.splitlines()[0])
+        self.assertIn("Unset LAPIS_GHOSTTY_PREFIX", message)
+        self.assertIn("repoint", message)
+        self.assertNotIn("bootstrap", message)
+
+    def test_doctor_keeps_the_invalid_configured_prefix_path(self):
+        dependency = self.root / "vulkan.h"
+        dependency.touch()
+        error = lapis.SetupError(
+            "Invalid LAPIS_GHOSTTY_PREFIX: /private/bad/prefix "
+            "(missing artifacts or an invalid receipt)\n"
+            "Unset LAPIS_GHOSTTY_PREFIX or repoint it at a successful pinned build"
+        )
+        output = io.StringIO()
+        with (
+            patch.object(lapis, "ghostty_prefix", side_effect=error),
+            patch.object(
+                lapis, "desktop_binary_path", return_value=self.root / "missing-desktop"
+            ),
+            patch.object(lapis, "RUNTIME_DIR", self.root / "missing-runtime"),
+            patch.object(lapis.sys, "platform", "darwin"),
+            patch.object(lapis, "VULKAN_HEADER_CANDIDATES", (dependency,)),
+            patch.object(lapis, "VULKAN_LOADER_CANDIDATES", (dependency,)),
+            patch.object(lapis, "MOLTENVK_CANDIDATES", (dependency,)),
+            patch.object(lapis.shutil, "which", return_value=None),
+            patch.object(
+                lapis.subprocess, "run", return_value=SimpleNamespace(stdout="")
+            ),
+            redirect_stdout(output),
+        ):
+            code = lapis.command_doctor()
+
+        text = output.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("/private/bad/prefix", text)
+        self.assertIn("Unset LAPIS_GHOSTTY_PREFIX", text)
+        self.assertNotIn("bootstrap", text)
+
 
 class LinuxGuiTests(unittest.TestCase):
     def test_rejects_non_linux_missing_tools_and_missing_software_driver(self):
@@ -622,6 +776,42 @@ class LinuxGuiTests(unittest.TestCase):
             ):
                 lapis.command_linux_gui([])
             run.assert_not_called()
+
+    def test_missing_tool_hint_names_the_install_command(self):
+        with (
+            patch.object(lapis.sys, "platform", "linux"),
+            patch.object(lapis.shutil, "which", return_value=None),
+            patch.object(lapis, "_run") as run,
+            self.assertRaises(lapis.SetupError) as caught,
+        ):
+            lapis.command_linux_gui([])
+
+        message = str(caught.exception)
+        self.assertIn("requires xvfb-run and openbox plus xprop", message)
+        self.assertIn("sudo apt install xvfb openbox x11-utils", message)
+        run.assert_not_called()
+
+    def test_missing_driver_hint_names_the_install_command_and_icd_path(self):
+        icd = Path("/expected/lvp_icd.json")
+        tools = {
+            "xvfb-run": "/bin/xvfb-run",
+            "openbox": "/bin/openbox",
+            "xprop": "/bin/xprop",
+        }
+        with (
+            patch.object(lapis.sys, "platform", "linux"),
+            patch.object(lapis.shutil, "which", side_effect=tools.get),
+            patch.object(lapis, "LAVAPIPE_ICDS", (icd,)),
+            patch.object(lapis, "_run") as run,
+            self.assertRaises(lapis.SetupError) as caught,
+        ):
+            lapis.command_linux_gui([])
+
+        message = str(caught.exception)
+        self.assertIn("requires the Mesa lavapipe Vulkan driver", message)
+        self.assertIn("sudo apt install mesa-vulkan-drivers", message)
+        self.assertIn(str(icd), message)
+        run.assert_not_called()
 
     def test_isolation_literal_argv_exit_status_and_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
