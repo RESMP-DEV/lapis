@@ -2,6 +2,19 @@
   "schema": "lapis.workspace/2",
   "recorded_at": "2026-09-22T04:42:00.245677+00:00",
   "scope": "Milestone 3A, 3B and 3C assembled qualification on macOS with two retained sessions",
+  "superseded_by": {
+    "route": "codex-notify-route",
+    "path": "docs/architecture.md",
+    "anchor": "#codex-route",
+    "removed_script": "scripts/check_workspace_attention.py",
+    "removed_in": "0661d7367c81bdf5de26ffb26170a7d9d6aed4b5",
+    "successor_checks": [
+      "ctest --test-dir build/desktop --no-tests=error -R '^(workspace-local-codex|workspace-remote-hooks|terminal-hooks|agent-checkpoint)$'",
+      "python3 scripts/check_cli_launch.py --case codex-notify-arguments --case codex-notify-reattachment",
+      "python3 -m unittest scripts.tests.test_terminal_hook_relay"
+    ],
+    "note": "scripts/check_workspace_attention.py was deleted in 0661d7367c81bdf5de26ffb26170a7d9d6aed4b5 with the category workspace and agent strip. The stand-in workspace cases replaced it: a local codex through the real service on the notify route (workspace-local-codex) and the remote hooks case."
+  },
   "passed": true,
   "source": {
     "base_revision": "c493619b856769054548e3bdf27f35d2e4c8ef9b",
@@ -1171,5 +1184,9 @@
       "code": "Only reported defect was inapplicable: Observer::receive handles SessionEnd and disconnects before its prompt-ID filter, including at the reviewed f819d79 commit. Parent inspected that ordering; no code change made for this finding.",
       "limits": "Static worker reviews supplement parent verification; they are not independent runtime acceptance."
     }
-  }
+  },
+  "non_claims": [
+    "The recorded command is historical and was not re-run against the current tree; scripts/check_workspace_attention.py no longer exists.",
+    "The stand-in workspace cases drive the notify route with a controlled codex, not the two managed real Codex sources and the production dialog answers this receipt recorded."
+  ]
 }

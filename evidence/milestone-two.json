@@ -3,6 +3,19 @@
   "recorded_at": "2026-09-21T05:16:59+00:00",
   "milestone_two_complete": true,
   "scope": "One managed ordinary Codex TUI with a service-owned backend and observer, macOS desktop attention and explicit decisions",
+  "superseded_by": {
+    "route": "codex-notify-route",
+    "path": "docs/architecture.md",
+    "anchor": "#codex-route",
+    "removed_script": "scripts/check_service_attention.py",
+    "removed_in": "d21edfa823c7d7bd8ec98e313dd7fe382db6026c",
+    "successor_checks": [
+      "ctest --test-dir build/desktop --no-tests=error -R '^(attention-service|terminal-hooks|agent-checkpoint)$'",
+      "python3 scripts/check_cli_launch.py --case codex-notify-arguments --case attention-publication-pacing --case codex-notify-reattachment",
+      "python3 -m unittest scripts.tests.test_terminal_hook_relay"
+    ],
+    "note": "scripts/check_service_attention.py was deleted with the app-server route in d21edfa823c7d7bd8ec98e313dd7fe382db6026c. The Codex notify route replaced it: the service starts Codex with a notify program, the relay carries finished turns through the terminal, and requests are answered in Codex's terminal instead of by the desktop."
+  },
   "base_commit": "44b933b38e3a0daec0f72fe00fe1ec15c064d6cf",
   "main_baseline": "d2fe28366b4616dba74d63e9f0ba535211348df3",
   "source_sha256": {
@@ -210,5 +223,9 @@
     "build/desktop/apps/desktop/lapis_desktop.app/Contents/MacOS/lapis_desktop": "8eb513f43d29ba7cc273f2c67b3363af4f6aa28cd45dfcf9b210bd5f90853a56",
     "build/desktop/apps/desktop/lapis_attention_ui_probe": "34a19f941ba69a34eccdf913c6a298757b73f7f3d6bb407d1b999bbe27c52f8c"
   },
-  "timestamp_note": "Corrected during PR review: recorded_at is the containing commit f7ba6046521ad11d0c35d681f371cfdb6c33a582 timestamp, an upper bound on assembly. The former 05:13:39 timestamp preceded the final live fixture; per-check timestamps and source hashes remain unchanged."
+  "timestamp_note": "Corrected during PR review: recorded_at is the containing commit f7ba6046521ad11d0c35d681f371cfdb6c33a582 timestamp, an upper bound on assembly. The former 05:13:39 timestamp preceded the final live fixture; per-check timestamps and source hashes remain unchanged.",
+  "non_claims": [
+    "The recorded command is historical and was not re-run against the current tree; scripts/check_service_attention.py no longer exists.",
+    "The successor route reports finished turns only: the notify route reports no turn start, no approval request and no interrupted turn, so this receipt's app-server attention, IPC response and desktop approval evidence is not reproduced by it."
+  ]
 }

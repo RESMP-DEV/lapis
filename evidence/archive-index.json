@@ -1,7 +1,7 @@
 {
   "schema": "lapis.archive-index/1",
   "policy": "append-only; supersede by adding an entry, never edit a prior entry",
-  "query": "jq over this file, rg over it, and the git revisions named in source. This is the query path for superseded material; the active plan stays in docs/architecture.md.",
+  "query": "jq over this file, rg over it, and the git revisions named in source. This is the query path for superseded material; the active plan stays in docs/architecture.md. A receipt named path@revision exists only at that revision: read it with git show <revision>:<path>, and when the path is absent from the current tree, read it at the named revision instead of treating it as lost.",
   "entries": [
     {
       "id": "architecture-work-log-2026-08-21_2026-10-15",
@@ -267,6 +267,302 @@
         "Sixteen files, +1937/-77: Tools.qml, tool_registry.cpp/.hpp, tool_registry_test.cpp, tools_ui_test.cpp, keymap and workspace edits. 162 of 1346 non-trivial added lines are in main at the same path; the registry core (462 lines) and its test (364 lines) never landed.",
         "The prototype's own receipt exists only at the deleted revision; main's read-only ToolStatus and harness_catalog are authoritative.",
         "Deletion loses the prototype source; it is not preserved as a patch."
+      ]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-20261007-deleted-20261130-resolvable-20261201",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-fix-quality-correctness-20261007-deleted-20261130",
+      "title": "Quality-correctness documentation follow-ups, October 2026 (local branch deleted 2026-11-30; successor pointer restated with a resolvable revision)",
+      "date_range": {
+        "start": "2026-10-02",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/fix-quality-correctness-20261007",
+        "revision": "901f009df2e9f9f9c235936c8f05ffa15f48a472",
+        "pushed": false,
+        "unmerged_commits": 6,
+        "deleted_on": "2026-11-30"
+      },
+      "receipts": [
+        "evidence/codex-upstream-integration-review.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/branch-consolidation-20261009.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/branch-consolidation-20261015.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy",
+        "revision": "57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      },
+      "topics": [
+        "quality",
+        "correctness",
+        "architecture history",
+        "codex upstream review"
+      ],
+      "non_claims": [
+        "The entry this one supersedes names revision 44cbcdd053066504fb95cf565f9062000cda7f83b for its superseded_by pointer; that revision's docs/architecture.md has no History policy heading, so the pointer did not resolve. The revision named here does resolve to that heading.",
+        "The prose is not in the current docs/architecture.md; it was retired by the October 17 trim and is readable only at that revision in main's history."
+      ]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-dirty-20261015-deleted-20261130-resolvable-20261201",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-fix-quality-correctness-dirty-20261015-deleted-20261130",
+      "title": "Dirty working state of fix/quality-correctness on 2026-10-15 (local branch deleted 2026-11-30; successor pointer restated with a resolvable revision)",
+      "date_range": {
+        "start": "2026-10-02",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/fix-quality-correctness-dirty-20261015",
+        "revision": "8549b1ae9b945d734ed0dc99e118c172d4f10ac5",
+        "pushed": false,
+        "unmerged_commits": 9,
+        "deleted_on": "2026-11-30"
+      },
+      "receipts": [
+        "evidence/branch-consolidation-20261015.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/native-menu-bar-research.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/update-pacing-latency-budget-20261007.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/modularity-audit-20261007.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/web-surface-research.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/quality-followup.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy",
+        "revision": "57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      },
+      "topics": [
+        "quality",
+        "correctness",
+        "stash snapshot",
+        "architecture history"
+      ],
+      "non_claims": [
+        "The entry this one supersedes names revision 44cbcdd053066504fb95cf565f9062000cda7f83b for its superseded_by pointer; that revision's docs/architecture.md has no History policy heading, so the pointer did not resolve. The revision named here does resolve to that heading.",
+        "The draft prose and source residues are not preserved verbatim anywhere after deletion."
+      ]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-20261007-local-only-20261201",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-fix-quality-correctness-20261007",
+      "title": "Quality-correctness documentation follow-ups, October 2026 (local-only object; branch deleted 2026-11-30)",
+      "date_range": {
+        "start": "2026-10-02",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/fix-quality-correctness-20261007",
+        "revision": "901f009df2e9f9f9c235936c8f05ffa15f48a472",
+        "pushed": false,
+        "unmerged_commits": 6,
+        "deleted_on": "2026-11-30",
+        "ancestor_of_origin_main": false,
+        "branch_present_locally": false
+      },
+      "receipts": [
+        "evidence/codex-upstream-integration-review.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/branch-consolidation-20261009.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/branch-consolidation-20261015.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy",
+        "revision": "57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      },
+      "topics": [
+        "quality",
+        "correctness",
+        "architecture history",
+        "codex upstream review"
+      ],
+      "non_claims": [
+        "Local-only: the revision is not an ancestor of origin/main and the branch name is absent from this clone, so the material survives only as the local object this index references.",
+        "The receipts are named path@revision because none of them exists at the branch commit; each exists at the revision named after the @.",
+        "Nothing in this change prunes, repacks or rewrites the referenced object."
+      ]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-dirty-20261015-local-only-20261201",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-fix-quality-correctness-dirty-20261015",
+      "title": "Dirty working state of fix/quality-correctness on 2026-10-15 (local-only object; branch deleted 2026-11-30)",
+      "date_range": {
+        "start": "2026-10-02",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/fix-quality-correctness-dirty-20261015",
+        "revision": "8549b1ae9b945d734ed0dc99e118c172d4f10ac5",
+        "pushed": false,
+        "unmerged_commits": 9,
+        "deleted_on": "2026-11-30",
+        "ancestor_of_origin_main": false,
+        "branch_present_locally": false
+      },
+      "receipts": [
+        "evidence/native-menu-bar-research.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/update-pacing-latency-budget-20261007.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/modularity-audit-20261007.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/web-surface-research.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/quality-followup.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/branch-consolidation-20261015.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy",
+        "revision": "57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      },
+      "topics": [
+        "quality",
+        "correctness",
+        "stash snapshot",
+        "architecture history"
+      ],
+      "non_claims": [
+        "Local-only: the revision is not an ancestor of origin/main and the branch name is absent from this clone, so the material survives only as the local object this index references.",
+        "The receipts are named path@revision because each is pinned to a revision where it exists; five of the six also exist at the branch commit itself.",
+        "Nothing in this change prunes, repacks or rewrites the referenced object."
+      ]
+    },
+    {
+      "id": "branch-archive-fix-quality-correctness-untracked-20261015-local-only-20261201",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-fix-quality-correctness-untracked-20261015",
+      "title": "Untracked-files snapshot of fix/quality-correctness on 2026-10-15 (local-only object; branch deleted 2026-11-30)",
+      "date_range": {
+        "start": "2026-10-15",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/fix-quality-correctness-untracked-20261015",
+        "revision": "2acce70bfad1a694886cd2cd7a56a593f8ae076d",
+        "pushed": false,
+        "unmerged_commits": 1,
+        "deleted_on": "2026-11-30",
+        "ancestor_of_origin_main": false,
+        "branch_present_locally": false
+      },
+      "receipts": [
+        "evidence/quality-repairs.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/quality-repairs-checks.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3",
+        "evidence/branch-consolidation-20261015.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#history-policy",
+        "revision": "57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      },
+      "topics": [
+        "quality",
+        "correctness",
+        "stash snapshot"
+      ],
+      "non_claims": [
+        "Local-only: the revision is not an ancestor of origin/main and the branch name is absent from this clone, so the material survives only as the local object this index references.",
+        "The receipts are named path@revision because each is pinned to a revision where it exists; the two quality-repair receipts also exist at the branch commit itself.",
+        "Nothing in this change prunes, repacks or rewrites the referenced object."
+      ]
+    },
+    {
+      "id": "branch-archive-runtime-tool-registry-20260927-local-only-20261201",
+      "kind": "unmerged-branch-snapshot",
+      "supersedes": "branch-archive-runtime-tool-registry-20260927",
+      "title": "Tools view prototype, September 2026 (local-only object; branch deleted 2026-11-30)",
+      "date_range": {
+        "start": "2026-10-14",
+        "end": "2026-11-30"
+      },
+      "source": {
+        "branch": "archive/runtime-tool-registry-20260927",
+        "revision": "402312a85bf09467722fa620f483b7f349d9206c",
+        "pushed": false,
+        "unmerged_commits": 1,
+        "deleted_on": "2026-11-30",
+        "ancestor_of_origin_main": false,
+        "branch_present_locally": false
+      },
+      "receipts": [
+        "evidence/runtime-tool-registry-prototype.json@402312a85bf09467722fa620f483b7f349d9206c",
+        "evidence/runtime-tool-status.json@57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#component-ownership",
+        "revision": "57427f044c877f97e2b7f31558d8a57fdb1e2db3"
+      },
+      "topics": [
+        "tools",
+        "prototype",
+        "superseded implementation"
+      ],
+      "non_claims": [
+        "Local-only: the revision is not an ancestor of origin/main and the branch name is absent from this clone, so the material survives only as the local object this index references.",
+        "The prototype's own receipt exists only at the deleted revision and is named path@revision for that reason; main's read-only ToolStatus and harness_catalog are authoritative.",
+        "Nothing in this change prunes, repacks or rewrites the referenced object."
+      ]
+    },
+    {
+      "id": "receipt-cabochon-icon-superseded-by-silk-icon-20261201",
+      "kind": "superseded-receipt",
+      "title": "Cabochon icon adoption digests, superseded by the silk icon outputs origin/main ships",
+      "source": {
+        "path": "evidence/cabochon-icon.json",
+        "revision": "5f33f256bcf3cbe0be41b2101d8e86aec225c9ed"
+      },
+      "receipts": [
+        "evidence/cabochon-icon.json@5f33f256bcf3cbe0be41b2101d8e86aec225c9ed"
+      ],
+      "superseded_by": {
+        "path": "evidence/silk-icon.json",
+        "revision": "5f33f256bcf3cbe0be41b2101d8e86aec225c9ed"
+      },
+      "topics": [
+        "icons",
+        "desktop",
+        "ios",
+        "site",
+        "superseded observation"
+      ],
+      "non_claims": [
+        "The cabochon digests are a superseded dated observation of the cabochon adoption run, not the current hashes of the five paths.",
+        "At the revision named by superseded_by the five paths carry exactly the digests recorded in evidence/silk-icon.json, and all five differ from the cabochon digests."
+      ]
+    },
+    {
+      "id": "receipt-app-server-check-scripts-superseded-by-notify-route-20261201",
+      "kind": "superseded-receipt",
+      "title": "Milestone 2, PR 7 and Milestone 3 receipts whose app-server check scripts were deleted, superseded by the Codex notify route",
+      "source": {
+        "path": "evidence/milestone-two.json",
+        "revision": "5f33f256bcf3cbe0be41b2101d8e86aec225c9ed"
+      },
+      "receipts": [
+        "evidence/milestone-two.json@5f33f256bcf3cbe0be41b2101d8e86aec225c9ed",
+        "evidence/pr7-review-followup.json@5f33f256bcf3cbe0be41b2101d8e86aec225c9ed",
+        "evidence/pr7-classification-repairs.json@5f33f256bcf3cbe0be41b2101d8e86aec225c9ed",
+        "evidence/milestone-three-workspace.json@5f33f256bcf3cbe0be41b2101d8e86aec225c9ed",
+        "evidence/codex-hooks-h0-20261018.json@5f33f256bcf3cbe0be41b2101d8e86aec225c9ed"
+      ],
+      "superseded_by": {
+        "path": "docs/architecture.md",
+        "anchor": "#codex-route",
+        "revision": "5f33f256bcf3cbe0be41b2101d8e86aec225c9ed"
+      },
+      "topics": [
+        "codex route",
+        "attention",
+        "milestone 2",
+        "milestone 3",
+        "superseded checks"
+      ],
+      "non_claims": [
+        "The recorded check commands are historical and were not re-run against the current tree: scripts/check_service_attention.py and scripts/check_codex_attention.py were deleted in d21edfa823c7d7bd8ec98e313dd7fe382db6026c, and scripts/check_workspace_attention.py in 0661d7367c81bdf5de26ffb26170a7d9d6aed4b5.",
+        "The notify route reports finished turns only, so it does not reproduce the app-server attention, response or hook-delivery evidence these receipts recorded."
       ]
     }
   ]

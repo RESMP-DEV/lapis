@@ -10,6 +10,19 @@
     "explanation": "The top-level source_revision is the lapis adapter checkout. The executable was built from the separate Codex checkout recorded in binary.source_revision."
   },
   "scope": "Codex H0 hook inventory plus live notification-delivery boundary. The observer sends hooks/list, exposes only aggregated inventory metadata, and strictly parses bounded hook-run notifications. The qualification harness installs one trusted disposable UserPromptSubmit marker hook and keeps a dedicated observer resumed before each hook-bearing turn; the production adapter and service install none.",
+  "superseded_by": {
+    "route": "codex-notify-route",
+    "path": "docs/architecture.md",
+    "anchor": "#codex-route",
+    "removed_script": "scripts/check_codex_attention.py",
+    "removed_in": "d21edfa823c7d7bd8ec98e313dd7fe382db6026c",
+    "successor_checks": [
+      "ctest --test-dir build/desktop --no-tests=error -R '^(terminal-hooks|agent-checkpoint)$'",
+      "python3 -m unittest scripts.tests.test_terminal_hook_relay",
+      "python3 scripts/check_cli_launch.py --case codex-notify-arguments"
+    ],
+    "note": "scripts/check_codex_attention.py and its unit module scripts.tests.test_check_codex_attention were deleted with the app-server route in d21edfa823c7d7bd8ec98e313dd7fe382db6026c. The terminal-hook relay suites replaced them; the upstream hook inventory itself stays research in docs/architecture.md#codex-native-hooks-research."
+  },
   "binary": {
     "sha256": "da306dac94448fa745dae78f42f049cb986fd7fb09aef34a54c10169f2e966fe",
     "reported_version": "codex-cli 0.0.0",
@@ -168,6 +181,8 @@
     "No production or global hook is installed, and no PermissionRequest, PreToolUse, SubagentStart, or SubagentStop handler is configured by lapis.",
     "A pre-attached observer received exact hook events, but events missed before attachment are not recovered through thread history; first-hook attachment timing remains a boundary.",
     "Hook inventory parsing is source-path-free and advisory; it creates no response authority.",
-    "This isolated protocol/TUI fixture does not qualify desktop GUI integration, native macOS input, provider identity beyond the configured local route, reboot behavior, or other request kinds."
+    "This isolated protocol/TUI fixture does not qualify desktop GUI integration, native macOS input, provider identity beyond the configured local route, reboot behavior, or other request kinds.",
+    "The recorded command is historical and was not re-run against the current tree; scripts/check_codex_attention.py and scripts/tests/test_check_codex_attention.py no longer exist.",
+    "The successor route observes no upstream hook event: lapis installs no hook, and the notify route reports finished turns only."
   ]
 }

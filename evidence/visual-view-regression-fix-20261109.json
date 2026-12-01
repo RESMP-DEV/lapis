@@ -2,7 +2,7 @@
   "schema_version": 1,
   "recorded_at": "2026-11-09T21:36:40Z",
   "agent": "Codex triage parent",
-  "base_revision": "113c9f690b606548830b4ce06803cd44a87dc26a",
+  "base_revision": "113c9f69598b8e42ab7c5983d254106a6400eeb9",
   "source_revision": "fac41e15e60a02c8ab6b656342b07a2cf2443d5f",
   "scope": "Validate the visual-view Tab-guess and strict-compiler regression repair.",
   "changed_source_manifest": {
@@ -30,6 +30,7 @@
   ],
   "non_claims": [
     "The UI review is offscreen/software and does not qualify native GPU presentation, AppKit input routing, IME, or the system pasteboard.",
-    "No native Tab-key interaction outside the offscreen fixture was exercised."
+    "No native Tab-key interaction outside the offscreen fixture was exercised.",
+    "The originally recorded base_revision 113c9f690b606548830b4ce06803cd44a87dc26a does not resolve as an object in this clone (git cat-file -t reports 'could not get object info'); it differs from the corrected SHA at character 9. The corrected revision is an ancestor of origin/main and was not re-qualified here."
   ]
 }
