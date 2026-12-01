@@ -1,0 +1,193 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-01T08:35:20Z",
+  "agent": "Codex performance evidence worker",
+  "scope": "Category-key and agent-key switch frame timing plus input-to-frame and history-to-frame latency, measured in Qt offscreen/software mode against the pinned locally built Qt 6.11.2 and compared with the reviewed input-to-frame budget.",
+  "source_revision": "5f33f256bcf3cbe0be41b2101d8e86aec225c9ed",
+  "source_dirty": false,
+  "environment": {
+    "platform": "darwin",
+    "architecture": "arm64",
+    "cpu": "Apple M4 Max",
+    "qt": "6.11.2",
+    "renderer": "Vulkan",
+    "render_mode": "offscreen/software; GUI-thread delivery, scene-graph sync and next frameSwapped, not GPU presentation",
+    "endpoint": "frameSwapped after the matching snapshot revision synchronized; submission proxy, not pixel presentation"
+  },
+  "benchmark": {
+    "schema": "lapis.switch-benchmark/1",
+    "source_file": "build/perf-inputs/switch-patched.json",
+    "workload": {
+      "agents": 32,
+      "categories": 4,
+      "gap_ms": 60,
+      "pointer_move_mode": "delivery only; not comparable with keyed or clicked frames",
+      "frame_timeouts": 0
+    },
+    "categoryKey": {
+      "frame": {
+        "max": 46.57095801830292,
+        "mean": 35.29297339598338,
+        "n": 75,
+        "p50": 36.81054198741913,
+        "p95": 39.37191700935364,
+        "p99": 43.16129195690155
+      },
+      "frame_samples": 75
+    },
+    "agentKey": {
+      "frame": {
+        "max": 63.74458301067352,
+        "mean": 21.006145298480988,
+        "n": 300,
+        "p50": 10.09233295917511,
+        "p95": 62.79758393764496,
+        "p99": 63.500749945640564
+      },
+      "frame_samples": 300
+    },
+    "sample_note": "The category frame path measured 75 samples and the agent frame path measured 300 samples; zero frame timeouts occurred in this run."
+  },
+  "latency_probe": {
+    "source_schema": "lapis.terminal-latency/1",
+    "runs": [
+      {
+        "source_file": "build/perf-inputs/pinned-qt-probe.json",
+        "recorded_at": "2026-12-01T05:02:06.506Z",
+        "samples": 30,
+        "input_to_frame": {
+          "max_ms": 34.427875,
+          "p50_ms": 15.47475,
+          "p95_ms": 23.725958,
+          "p99_ms": 34.427875
+        },
+        "history_to_live_frame": {
+          "max_ms": 7.988,
+          "p50_ms": 2.853875,
+          "p95_ms": 5.489625,
+          "p99_ms": 7.988,
+          "samples": 20,
+          "scope": "Retained history-to-live screen return; not cross-session switching"
+        }
+      },
+      {
+        "source_file": "build/perf-inputs/pinned-qt-probe-2.json",
+        "recorded_at": "2026-12-01T05:02:37.260Z",
+        "samples": 30,
+        "input_to_frame": {
+          "max_ms": 27.105208,
+          "p50_ms": 15.415375,
+          "p95_ms": 22.682875,
+          "p99_ms": 27.105208
+        },
+        "history_to_live_frame": {
+          "max_ms": 7.715125,
+          "p50_ms": 5.910375,
+          "p95_ms": 7.295042,
+          "p99_ms": 7.715125,
+          "samples": 20,
+          "scope": "Retained history-to-live screen return; not cross-session switching"
+        }
+      },
+      {
+        "source_file": "build/perf-inputs/pinned-qt-probe-3.json",
+        "recorded_at": "2026-12-01T05:02:43.442Z",
+        "samples": 30,
+        "input_to_frame": {
+          "max_ms": 24.457334,
+          "p50_ms": 15.573959,
+          "p95_ms": 24.381625,
+          "p99_ms": 24.457334
+        },
+        "history_to_live_frame": {
+          "max_ms": 7.846375,
+          "p50_ms": 3.240375,
+          "p95_ms": 6.917334,
+          "p99_ms": 7.846375,
+          "samples": 20,
+          "scope": "Retained history-to-live screen return; not cross-session switching"
+        }
+      }
+    ],
+    "worst_case": {
+      "input_to_frame": {
+        "p95_ms": 24.381625,
+        "p95_run": "build/perf-inputs/pinned-qt-probe-3.json",
+        "p99_ms": 34.427875,
+        "p99_run": "build/perf-inputs/pinned-qt-probe.json",
+        "note": "Maximum across the three pinned-Qt probe runs, so the reader sees the tail rather than the best run."
+      },
+      "history_to_live_frame": {
+        "p95_ms": 7.295042,
+        "p95_run": "build/perf-inputs/pinned-qt-probe-2.json",
+        "p99_ms": 7.988,
+        "p99_run": "build/perf-inputs/pinned-qt-probe.json"
+      }
+    },
+    "desktop_idle_cpu_percent_one_core": 0.7712242322254951,
+    "desktop_warm_footprint_bytes": 591971528,
+    "desktop_idle_cpu_source": "build/perf-inputs/pinned-qt-probe.json (first probe run)"
+  },
+  "budget": {
+    "source": "scripts/performance_budget.json",
+    "name": "m4-max-120hz-input-to-frame",
+    "reference": "Apple M4 Max, 120 Hz reference display",
+    "input_to_frame_max_ms": {
+      "p50_ms": 20.0,
+      "p95_ms": 30.0,
+      "p99_ms": 35.0
+    },
+    "min_samples": 20,
+    "max_receipt_age_hours": 24,
+    "switch_benchmark_frame_budget": null,
+    "budget_gap": "scripts/performance_budget.json declares only the input-to-frame gate (name m4-max-120hz-input-to-frame); it names no switch-benchmark frame budget, so the category and agent switch frame paths have no declared threshold to compare against and no threshold is invented here."
+  },
+  "verdict": {
+    "input_to_frame": "within_budget",
+    "category_switch_frame": "no_budget_declared",
+    "agent_switch_frame": "no_budget_declared"
+  },
+  "verdict_basis": {
+    "input_to_frame": {
+      "measured_p95_ms": 24.381625,
+      "budget_p95_ms": 30.0,
+      "comparison": "worst p95 of the three pinned-Qt probe runs against scripts/performance_budget.json max_ms.p95_ms",
+      "measured_run": "build/perf-inputs/pinned-qt-probe-3.json"
+    },
+    "category_switch_frame": {
+      "measured_p95_ms": 39.37191700935364,
+      "budget_p95_ms": null,
+      "comparison": "no switch-benchmark frame budget is declared in scripts/performance_budget.json, so no comparison is made"
+    },
+    "agent_switch_frame": {
+      "measured_p95_ms": 62.79758393764496,
+      "budget_p95_ms": null,
+      "comparison": "no switch-benchmark frame budget is declared in scripts/performance_budget.json, so no comparison is made"
+    }
+  },
+  "raw_inputs": [
+    "build/perf-inputs/switch-patched.json",
+    "build/perf-inputs/pinned-qt-probe.json",
+    "build/perf-inputs/pinned-qt-probe-2.json",
+    "build/perf-inputs/pinned-qt-probe-3.json"
+  ],
+  "non_claims": [
+    "Every frame number here was taken in Qt's offscreen/software mode, so the switch and probe results are a GUI-thread delivery, scene-graph sync and frameSwapped submission proxy. They are not GPU presentation timing and not physical key-to-pixel latency.",
+    "The switch benchmark drove synthetic stand-in CLI agents that draw a screen of text and wait, not real Codex or Claude sessions, so it does not measure real agent output rates or real agent parse cost.",
+    "The history_to_live_frame path measures a return from a retained history screen to the live screen within one session; it is not a cross-session switching measurement.",
+    "The Qt under test was a locally built pinned 6.11.2 with the Vulkan RHI backend compiled in, the setup this repository builds through scripts/package_macos.py qt. It was not a Homebrew or official binary distribution, and the official 6.11.2 macOS binaries ship with Vulkan compiled out.",
+    "All three probe runs and the switch run were taken on one M4 Max machine on 2026-12-01. They are a dated observation, not a bound guaranteed on other hardware, other displays or other days.",
+    "The category and agent switch frame paths have no declared budget in scripts/performance_budget.json, so their verdicts are no_budget_declared. The warm-switch row in CONTRIBUTING.md is an explicitly provisional hypothesis, not an acceptance gate, and was not used as a threshold.",
+    "This receipt records the measurements and the budget comparison. It does not claim that any performance defect was found, reproduced or fixed by this work."
+  ],
+  "validation": [
+    {
+      "command": "python3 -m json.tool evidence/switch-benchmark-preview-strip-20261201.json",
+      "result": "exit 0; the receipt parses as JSON"
+    },
+    {
+      "command": "python3 - (heredoc) compare every copied number in the receipt against build/perf-inputs/switch-patched.json and build/perf-inputs/pinned-qt-probe*.json",
+      "result": "exit 0; every copied number equalled its source value"
+    }
+  ]
+}
