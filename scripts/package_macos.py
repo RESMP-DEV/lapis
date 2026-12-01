@@ -268,9 +268,13 @@ def fetch(name, expected):
         DOWNLOADS.mkdir(parents=True, exist_ok=True)
         partial = archive.with_suffix(".part")
         print(f"Downloading {archive.name}", flush=True)
-        with urllib.request.urlopen(f"{QT_URL}/{archive.name}") as response:
-            with partial.open("wb") as stream:
-                shutil.copyfileobj(response, stream)
+        try:
+            with urllib.request.urlopen(f"{QT_URL}/{archive.name}") as response:
+                with partial.open("wb") as stream:
+                    shutil.copyfileobj(response, stream)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
         if sha256(partial) != expected:
             partial.unlink()
             raise PackageError(f"{archive.name} does not match its pinned SHA-256")
@@ -377,9 +381,13 @@ QTDECLARATIVE_FEATURES = {
 
 def build_module(name, source, features=None, extra=()):
     stamp = QT_PREFIX / f".{name}-{QT_VERSION}"
-    if stamp.exists():
-        print(f"{name} {QT_VERSION} already built", flush=True)
-        return
+    configuration = module_configuration(name, features, extra)
+    try:
+        if stamp.is_file() and stamp.read_text() == configuration:
+            print(f"{name} {QT_VERSION} already built", flush=True)
+            return
+    except OSError:
+        pass
     build = RELEASE / "qt-build" / name
     options = [f"-DFEATURE_{key}={value}" for key, value in (features or {}).items()]
     run(
@@ -390,7 +398,32 @@ def build_module(name, source, features=None, extra=()):
     )
     run(["nice", "-n", "10", "cmake", "--build", build, "--parallel", str(JOBS)])
     run(["cmake", "--install", build])
-    stamp.touch()
+    QT_PREFIX.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(configuration)
+
+
+def module_configuration(name, features, extra):
+    """Everything that decides what a built module contains.
+
+    The stamp used to record only the name and version, so a changed feature,
+    a changed source pin or a changed extra flag left the previously installed
+    module in place. The stamp body is that configuration, so any change
+    rebuilds the module.
+    """
+    return (
+        json.dumps(
+            {
+                "schema_version": 1,
+                "module": name,
+                "version": QT_VERSION,
+                "archive_sha256": QT_MODULES.get(name, ""),
+                "features": dict(sorted((features or {}).items())),
+                "extra": list(extra),
+            },
+            sort_keys=True,
+        )
+        + "\n"
+    )
 
 
 def command_qt(_arguments):
@@ -863,21 +896,106 @@ def signing_identity():
     return found[0]
 
 
+SPARKLE_REQUIRED_FILES = (
+    "Versions/B/Autoupdate",
+    "Versions/B/Sparkle",
+    "Versions/B/Resources/Info.plist",
+)
+
+
+def sparkle_ownership():
+    """The marker that records which archive a release tree came from."""
+    return json.dumps({"schema_version": 1, "archive_sha256": SPARKLE_SHA256}) + "\n"
+
+
+def sparkle_framework_complete(framework):
+    """A whole framework carries the payload files the app loads."""
+    return framework.is_dir() and all(
+        (framework / name).is_file() for name in SPARKLE_REQUIRED_FILES
+    )
+
+
+def sparkle_content_root(extracted):
+    """The archive's content root: the tree that holds Sparkle.framework."""
+    if (extracted / "Sparkle.framework").is_dir():
+        return extracted
+    roots = [child for child in extracted.iterdir() if child.is_dir()]
+    if len(roots) == 1 and (roots[0] / "Sparkle.framework").is_dir():
+        return roots[0]
+    raise PackageError("Sparkle's archive does not contain Sparkle.framework")
+
+
+def publish_sparkle(archive, ownership):
+    """Unpack into a temporary tree, then publish it with one rename.
+
+    Extracting in place let a killed tar leave a truncated framework that the
+    next run happily deployed and signed. Here nothing replaces the previous
+    tree until the new one is complete, and a failed extraction keeps it.
+    """
+    RELEASE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        dir=RELEASE, prefix=".lapis-sparkle-"
+    ) as temporary:
+        workspace = Path(temporary)
+        extracted = workspace / "extracted"
+        extracted.mkdir()
+        run(["tar", "-xJf", archive, "-C", extracted])
+        root = sparkle_content_root(extracted)
+        if root != extracted:
+            # A wrapped archive: publish the wrapper's contents instead, so the
+            # rest of this script keeps its flat layout.
+            flat = workspace / "flat"
+            flat.mkdir()
+            for child in root.iterdir():
+                os.replace(child, flat / child.name)
+            root = flat
+        (root / ARCHIVE_MARKER).write_text(ownership)
+        previous = RELEASE / ".lapis-sparkle-old"
+        shutil.rmtree(previous, ignore_errors=True)
+        if SPARKLE.exists():
+            os.replace(SPARKLE, previous)
+        try:
+            os.replace(root, SPARKLE)
+        except BaseException:
+            if previous.exists():
+                os.replace(previous, SPARKLE)
+            raise
+        shutil.rmtree(previous, ignore_errors=True)
+
+
 def fetch_sparkle():
     """Sparkle's pinned release, unpacked once; returns its framework."""
     framework = SPARKLE / "Sparkle.framework"
     archive = DOWNLOADS / f"Sparkle-{SPARKLE_VERSION}.tar.xz"
     if not archive.exists() or sha256(archive) != SPARKLE_SHA256:
         DOWNLOADS.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(SPARKLE_URL) as response:
-            archive.write_bytes(response.read())
-        if sha256(archive) != SPARKLE_SHA256:
-            archive.unlink()
+        partial = archive.with_suffix(".part")
+        print(f"Downloading {archive.name}", flush=True)
+        try:
+            with urllib.request.urlopen(SPARKLE_URL) as response:
+                with partial.open("wb") as stream:
+                    shutil.copyfileobj(response, stream)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
+        if sha256(partial) != SPARKLE_SHA256:
+            partial.unlink()
             raise PackageError("Sparkle's archive does not match its pinned SHA-256")
-        shutil.rmtree(SPARKLE, ignore_errors=True)
-    if not framework.exists():
-        SPARKLE.mkdir(parents=True, exist_ok=True)
-        run(["tar", "-xJf", archive, "-C", SPARKLE])
+        partial.rename(archive)
+    ownership = sparkle_ownership()
+    marker = SPARKLE / ARCHIVE_MARKER
+    # Trust an existing tree only when it carries our marker for this pin and
+    # its framework is whole, so a killed extraction is rebuilt instead of
+    # silently reused.
+    try:
+        if marker.is_file() and marker.read_text() == ownership:
+            if sparkle_framework_complete(framework):
+                return framework
+    except OSError:
+        pass
+    publish_sparkle(archive, ownership)
+    if not sparkle_framework_complete(framework):
+        raise PackageError("Sparkle's framework is incomplete after unpacking")
     return framework
 
 
@@ -1380,6 +1498,52 @@ def check_launchd_start(problems):
         shutil.rmtree(home, ignore_errors=True)
 
 
+def framework_files(root):
+    """Every file and link under a framework, relative to it.
+
+    Directory links are recorded but not followed, so the framework's
+    ``Versions/Current`` link cannot walk the same payload twice.
+    """
+    found = set()
+    for path, directories, files in os.walk(root, followlinks=False):
+        base = Path(path)
+        for name in list(directories):
+            if (base / name).is_symlink():
+                found.add(str((base / name).relative_to(root)))
+                directories.remove(name)
+        for name in files:
+            found.add(str((base / name).relative_to(root)))
+    return found
+
+
+def sparkle_framework_problems(framework, released=None):
+    """The shipped framework must carry the whole released tree."""
+    if not framework.is_dir():
+        return ["Sparkle's framework is missing"]
+    missing = [
+        name for name in SPARKLE_REQUIRED_FILES if not (framework / name).is_file()
+    ]
+    if missing:
+        return [f"Sparkle's framework is missing {', '.join(missing)}"]
+    if released is None or not released.is_dir():
+        # Without the release tree there is nothing to compare against.
+        return []
+    expected = {
+        name
+        for name in framework_files(released)
+        # The app ships without the XPC services a sandboxed app would need.
+        if not name.startswith("Versions/B/XPCServices/")
+    }
+    absent = sorted(expected - framework_files(framework))
+    if absent:
+        return [
+            "Sparkle's framework is missing "
+            f"{len(absent)} of the released framework's files, "
+            f"including {absent[0]}"
+        ]
+    return []
+
+
 def check_updates(problems):
     """The app knows where its updates come from and whose key signs them."""
     info = plistlib.loads((APP / "Contents" / "Info.plist").read_bytes())
@@ -1388,10 +1552,12 @@ def check_updates(problems):
         info.get("SUFeedURL", "")
     ).startswith(RELEASES):
         problems.append("the app has no update feed or key")
-    if not (
-        APP / "Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate"
-    ).exists():
-        problems.append("Sparkle's updater is missing")
+    problems.extend(
+        sparkle_framework_problems(
+            APP / "Contents/Frameworks/Sparkle.framework",
+            SPARKLE / "Sparkle.framework",
+        )
+    )
 
 
 def command_verify(arguments):
