@@ -489,7 +489,7 @@ QString model_label(const QString& model, const QString& effort) {
     QString name = base;
     const auto numeric = [](const QString& part) {
         bool number = false;
-        part.toInt(&number);
+        static_cast<void>(part.toInt(&number)); // only the ok flag is the check
         return number && part.size() <= 2;
     };
     if (parts.size() >= 3 && parts.front() == QLatin1String("claude")) {

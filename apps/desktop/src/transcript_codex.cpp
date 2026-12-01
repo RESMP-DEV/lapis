@@ -490,6 +490,8 @@ void CodexReader::collab(const QJsonObject& item, qint64 started_ms) {
     }
 }
 
+// One positional exec-output parser; its branches follow the payload's fields.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int CodexReader::exec_output(const QJsonObject& payload) {
     // The output's text: a string, or {type, text} parts.
     const auto output = payload.value(QLatin1String("output"));

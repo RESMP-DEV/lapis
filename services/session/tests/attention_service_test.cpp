@@ -928,7 +928,7 @@ void bulk_output_parses_fast_at_two_hundred_columns() {
                             .agent = AgentMode::terminal};
     SessionService service{endpoint, QByteArray(32, '1'), launch, QByteArray(32, '2')};
     QByteArray burst;
-    for (int line = 0; burst.size() < 512 * 1024; ++line)
+    for (int line = 0; burst.size() < qsizetype{512} * 1024; ++line)
         burst += QStringLiteral("line %1 of a bulk transcript burst, wide enough to matter at two "
                                 "hundred columns: the quick brown fox jumps over the lazy dog\r\n")
                      .arg(line)
@@ -940,7 +940,7 @@ void bulk_output_parses_fast_at_two_hundred_columns() {
     const auto first_pass_ns = pass.nsecsElapsed();
     const auto first_pass_bytes = total - Access::pending_output(service).size();
     // The old cap: 16 chunks of 32768 / (4 * 200) = 40 bytes.
-    require(first_pass_bytes > 4 * 16 * 40);
+    require(first_pass_bytes > qsizetype{4} * 16 * 40);
     require(first_pass_ns < qint64{50} * 1000 * 1000); // the event loop gets control back
     QElapsedTimer drain;
     drain.start();

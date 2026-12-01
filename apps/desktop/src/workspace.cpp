@@ -2545,6 +2545,8 @@ QString Workspace::agentView(const QString& id) const {
     const auto entry = agents_.constFind(id);
     return entry == agents_.cend() ? QString() : entry->view;
 }
+// An agent ID and its view name; declared in workspace.hpp.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 bool Workspace::setAgentView(const QString& id, const QString& view) {
     const auto entry = agents_.find(id);
     if (entry == agents_.end() ||

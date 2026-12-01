@@ -189,6 +189,8 @@ void Agent::completeHistoryRequest(quint64 page_id, session::TerminalSnapshot sn
         strip_oldest_page_ = page_id;
         strip_->addPage(std::move(snapshot), page_id);
         reuseKeptPages(page_id, place.viewport_offset);
+        if (!strip_)
+            return;
         strip_->moveTo(static_cast<qint64>(strip_->archived()) - std::max(1, strip_rows_asked_));
     } else if (strip_extending_) {
         strip_oldest_page_ = page_id;
@@ -236,6 +238,8 @@ void Agent::prefetchHistory() {
     if (!live_->requestHistory(wire::HistoryDirection::at, *row))
         history_prefetching_ = false;
 }
+// A page ID and its viewport offset; declared in workspace.hpp.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void Agent::reuseKeptPages(quint64 page_id, std::uint64_t offset) {
     if (strip_reuse_.empty() || !strip_ || !history_scrubbable_)
         return;

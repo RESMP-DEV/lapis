@@ -181,6 +181,8 @@ const session::TerminalSnapshot* HistoryStrip::holding(std::uint64_t row,
     return &found->second.snapshot;
 }
 
+// A row range; its declaration lives in history_strip.hpp.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 std::optional<std::uint64_t> HistoryStrip::firstMissing(std::uint64_t from,
                                                         std::uint64_t to) const {
     for (auto row = from; row < std::min(to, archived_);) {

@@ -334,7 +334,7 @@ class SessionService final : public QObject {
         return claude_observer_ ? claude_observer_->diagnostic()
                : notify_turns_  ? notify_turns_->diagnostic()
                                 : QStringLiteral("Codex notify turns are not connected; status is "
-                                                  "estimated from output");
+                                                 "estimated from output");
     }
     QJsonObject attention_details(const attention::RequestId& id) const {
         return claude_observer_ ? claude_observer_->details(id) : QJsonObject{};

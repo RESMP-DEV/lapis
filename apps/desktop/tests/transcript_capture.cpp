@@ -1590,13 +1590,13 @@ int check_send_now(QQuickView& view, QQuickItem* root, TranscriptModel& model,
         QDir::home().filePath(QStringLiteral(".gemini/antigravity-cli/settings.json"));
     QDir().mkpath(QFileInfo(agy_settings).path());
     struct Case {
-        const char* name;
-        const char* format;
-        const char* mode; // agy's queuedMessages, or null
-        QString queued;   // the waiting bubble's label
-        QString now;      // after its send now
-        QString stop;     // Stop's note while it waits
-        QString bytes;    // what its send now sends as keys
+        const char* name{};
+        const char* format{};
+        const char* mode{}; // agy's queuedMessages, or null
+        QString queued;     // the waiting bubble's label
+        QString now;        // after its send now
+        QString stop;       // Stop's note while it waits
+        QString bytes;      // what its send now sends as keys
     };
     const QString interrupting = QStringLiteral("Interrupting · sent as a new turn");
     const std::vector<Case> cases{

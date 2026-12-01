@@ -205,18 +205,20 @@ void codex_file_is_followed() {
     // Every part starts folded, so the first turn is its prompt, its "Worked
     // for" header and its reply; opening it shows the steps between them.
     const int first_steps = model.data(model.index(1), TranscriptModel::StepsRole).toInt();
-    require(first_steps > 0 && model.rowCount() == 3 &&
-                !model.data(model.index(1), TranscriptModel::ExpandedRole).toBool() &&
-                model.data(model.index(model.rowCount() - 1), TranscriptModel::KindRole).toString() ==
-                    "reply",
-            "model: the first turn starts folded, its steps counted but not shown");
+    require(
+        first_steps > 0 && model.rowCount() == 3 &&
+            !model.data(model.index(1), TranscriptModel::ExpandedRole).toBool() &&
+            model.data(model.index(model.rowCount() - 1), TranscriptModel::KindRole).toString() ==
+                "reply",
+        "model: the first turn starts folded, its steps counted but not shown");
     model.toggleWork(1);
-    require(model.rowCount() == 3 + first_steps &&
-                model.data(model.index(1), TranscriptModel::ExpandedRole).toBool() &&
-                model.data(model.index(2), TranscriptModel::InWorkRole).toBool() &&
-                model.data(model.index(model.rowCount() - 1), TranscriptModel::KindRole).toString() ==
-                    "reply",
-            "model: opened, the first turn shows its steps between prompt and reply");
+    require(
+        model.rowCount() == 3 + first_steps &&
+            model.data(model.index(1), TranscriptModel::ExpandedRole).toBool() &&
+            model.data(model.index(2), TranscriptModel::InWorkRole).toBool() &&
+            model.data(model.index(model.rowCount() - 1), TranscriptModel::KindRole).toString() ==
+                "reply",
+        "model: opened, the first turn shows its steps between prompt and reply");
     require(model.data(model.index(1), TranscriptModel::KindRole).toString() == "work" &&
                 model.data(model.index(1), TranscriptModel::TitleRole).toString() ==
                     "Worked for 3m 12s",

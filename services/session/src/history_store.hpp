@@ -97,7 +97,7 @@ class HistoryStore {
     struct Cached {
         QByteArray payload;
         quint64 segment{};
-        std::list<quint64>::iterator use;
+        std::list<quint64>::iterator use{};
     };
     [[nodiscard]] HistoryPage decode(const Record& record, const QByteArray& payload) const;
     [[nodiscard]] std::optional<HistoryPage> cachedRead(const Record& record);

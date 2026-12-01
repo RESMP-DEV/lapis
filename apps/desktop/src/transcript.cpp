@@ -43,8 +43,8 @@
 #include <QVariantMap>
 #include <algorithm>
 #include <atomic>
-#include <iterator>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>

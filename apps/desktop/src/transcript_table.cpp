@@ -267,8 +267,8 @@ void dress(QTextTable& table, const QString& markdown, const QVariantMap& style,
     table.setFormat(format);
 
     struct CharChange {
-        int position;
-        int length;
+        int position{};
+        int length{};
         QTextCharFormat format;
     };
     std::vector<CharChange> chars;

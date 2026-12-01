@@ -420,6 +420,8 @@ int AntigravityReader::result(int at, const QJsonObject& record) {
     return changed;
 }
 
+// One positional system-note parser; its branches follow the note's fields.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int AntigravityReader::system_note(const QString& content) {
     // `Task id "<conversation>/task-N" finished with result:` or `was
     // canceled with result:`, then what it printed.

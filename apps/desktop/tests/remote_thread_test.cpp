@@ -20,10 +20,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
-#include <QQuickStyle>
 #include <QProcessEnvironment>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QQuickStyle>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QThread>
@@ -821,9 +821,13 @@ Item {
 }
 
 // agy steps `from`..`to`: a request and its answer each.
-QByteArray agySteps(int from, int to) {
+struct StepRange {
+    int from{};
+    int to{};
+};
+QByteArray agySteps(StepRange range) {
     QByteArray out;
-    for (int n = from; n <= to; ++n)
+    for (int n = range.from; n <= range.to; ++n)
         out += (n % 2 == 1 ? QStringLiteral(R"({"step_index":%1,"type":"USER_INPUT",)"
                                             R"("created_at":"2026-11-18T10:00:00Z",)"
                                             R"("content":"<USER_REQUEST>ask %1</USER_REQUEST>"})")
@@ -868,7 +872,7 @@ void remoteAgyThreadFindsItsConversation() {
 
     const auto conversation = QStringLiteral("a9e00000-0000-4000-8000-000000000001");
     const auto remote = fixture.agyTranscript(conversation);
-    writeFile(remote, agySteps(1, 4));
+    writeFile(remote, agySteps({1, 4}));
     fixture.agyLast(conversation);
     require(waitFor(
                 [&] {
@@ -886,7 +890,7 @@ void remoteAgyThreadFindsItsConversation() {
                               .arg(conversation)),
             "the helper starts again on it");
 
-    appendFile(remote, agySteps(5, 6));
+    appendFile(remote, agySteps({5, 6}));
     require(waitFor(
                 [&] {
                     return view.show() == fixture.agyCache(conversation) &&
@@ -899,7 +903,7 @@ void remoteAgyThreadFindsItsConversation() {
     // A later record of another conversation never moves a followed one: only
     // a presence lock agy holds does (remoteAgyDiscovery).
     const auto other = QStringLiteral("a9e00000-0000-4000-8000-000000000002");
-    writeFile(fixture.agyTranscript(other), agySteps(1, 2));
+    writeFile(fixture.agyTranscript(other), agySteps({1, 2}));
     fixture.agyLast(other);
     QThread::msleep(2500);
     require(view.show() == fixture.agyCache(conversation) &&

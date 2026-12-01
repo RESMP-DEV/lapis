@@ -302,6 +302,8 @@ QString HistoryStore::segmentPath(quint64 first_id) const {
 }
 // The index, read from this session's segments. A record cut short by an
 // interrupted write is the tail of its segment, and is cut off.
+// One recovery pass over the segment files; each step depends on the last.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void HistoryStore::load() {
     remove_pending(directory_);
     records_.clear();

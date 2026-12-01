@@ -446,10 +446,10 @@ void input_boxes_are_read() {
     using lapis::desktop::transcript::Format;
     const QString rule(66, QChar(0x2500));
     struct Case {
-        const char* name;
-        Format format;
-        QStringList screen;
-        QString held;
+        const char* name{};
+        Format format{};
+        QStringList screen{};
+        QString held{};
     };
     const std::vector<Case> cases{
         {"Claude Code, empty box under an echoed prompt",
@@ -500,11 +500,11 @@ void startup_screens_are_not_the_input_box() {
     using lapis::desktop::transcript::input_box_showing;
     const QString rule(66, QChar(0x2500));
     struct Case {
-        const char* name;
-        Format format;
-        QStringList screen;
-        bool box;
-        bool dialog;
+        const char* name{};
+        Format format{};
+        QStringList screen{};
+        bool box{};
+        bool dialog{};
     };
     const std::vector<Case> cases{
         {"nothing drawn yet", Format::claude, {QString(), QString()}, false, false},
@@ -602,10 +602,10 @@ void real_input_boxes_are_read() {
     const QString agy_footer = QStringLiteral("? for shortcuts") + QString(116, QLatin1Char(' ')) +
                                QStringLiteral("auto · Model · low");
     struct Case {
-        const char* name;
-        Format format;
-        QStringList screen;
-        QString held;
+        const char* name{};
+        Format format{};
+        QStringList screen{};
+        QString held{};
     };
     const std::vector<Case> cases{
         {"Codex idle, placeholder faded",
