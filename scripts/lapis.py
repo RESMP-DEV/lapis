@@ -591,11 +591,6 @@ def command_run(arguments):
     return launch(arguments)
 
 
-def command_gui(arguments):
-    """Live shell window with no extra flags for the common case."""
-    return launch(arguments)
-
-
 def command_ui(arguments):
     """Isolated QML fixture for visual iteration."""
     return launch(
@@ -738,7 +733,6 @@ COMMANDS = {
         "runtime_diagnostics.py", a, needs_ghostty=False
     ),
     "run": command_run,
-    "gui": command_gui,
     "ui": command_ui,
     "ui-debug": command_ui_debug,
     "linux-gui": command_linux_gui,
@@ -763,7 +757,6 @@ DESCRIPTIONS = {
     "ui-review": "Serial offscreen/software UI and input review while using the desktop",
     "diagnose": "Read-only runtime/package diagnosis (no GUI or session restore)",
     "run": "Open the live shell window (pass extra app flags through)",
-    "gui": "Alias for run",
     "ui": "Open the isolated QML fixture for visual iteration",
     "ui-debug": "Open the isolated fixture under lldb",
     "linux-gui": "Run build or supplied argv in isolated Linux software graphics",

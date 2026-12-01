@@ -1,4 +1,7 @@
-find_package(Qt6 6.11.2 EXACT REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network)
+# The visual view's player is its own QML file, so a thread still loads
+# where Qt Multimedia is missing; the import needs the module declared.
+find_package(Qt6 6.11.2 EXACT REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2
+    Network Multimedia)
 find_package(Vulkan REQUIRED)
 find_package(Threads REQUIRED)
 set(CMAKE_AUTOMOC ON)
