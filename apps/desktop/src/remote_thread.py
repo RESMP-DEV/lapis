@@ -59,7 +59,7 @@ WAIT_POLL = 0.5
 POLL = 0.1
 ALIVE_EVERY = 10.0
 DISCOVER_EVERY = 2.0
-UUID =re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 def frame(kind, payload=b""):
