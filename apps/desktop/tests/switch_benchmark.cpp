@@ -104,8 +104,8 @@ QString title(const Agent* item) { return item != nullptr ? item->title() : QStr
 // home keeps one log per agent, and the agent's own state says whether it is
 // still attached. Printed on failure so a dead service is distinguishable from
 // a strip card that cannot exist.
-QString serviceLogPath(const QString& home, const QString& agent_id) {
-    return QDir(home).filePath(QStringLiteral("runtime/") + agent_id + QStringLiteral(".sock.log"));
+QString serviceLogPath(const QDir& home, const QString& agent_id) {
+    return home.filePath(QStringLiteral("runtime/") + agent_id + QStringLiteral(".sock.log"));
 }
 QString logTail(const QString& path, int lines = 6) {
     QFile file(path);
@@ -118,7 +118,7 @@ QString logTail(const QString& path, int lines = 6) {
     return last.isEmpty() ? QStringLiteral("<empty service log>")
                           : last.join(QStringLiteral(" | "));
 }
-void dumpAgents(const Workspace& workspace, const QString& home, const char* stage) {
+void dumpAgents(const Workspace& workspace, const QDir& home, const char* stage) {
     const auto sessions = workspace.agents();
     int ready = 0;
     for (const auto& value : sessions) {
@@ -228,7 +228,7 @@ struct Options {
 
 // The workspace with its disposable agents: per category, the agents' ids.
 std::vector<std::vector<QString>> start_agents(Workspace& workspace, const Options& options,
-                                               const QString& folder, const QString& home) {
+                                               const QString& folder, const QDir& home) {
     std::vector<std::vector<QString>> agents;
     for (int category = 0; category < options.categories; ++category) {
         if (category > 0)
@@ -264,9 +264,9 @@ std::vector<std::vector<QString>> start_agents(Workspace& workspace, const Optio
 class Bench : public QObject {
   public:
     Bench(Workspace& workspace, const lapis::desktop::Config& config, QQuickWindow& window,
-          const Options& options, QString home)
+          const Options& options, const QDir& home)
         : QObject(nullptr), workspace_(workspace), config_(config), window_(window),
-          options_(options), home_(std::move(home)) {
+          options_(options), home_(home) {
         QObject::connect(&window, &QQuickWindow::frameSwapped, this,
                          [this] { swaps_.fetch_add(1, std::memory_order_relaxed); });
         QObject::connect(
@@ -483,7 +483,7 @@ class Bench : public QObject {
     const lapis::desktop::Config& config_;
     QQuickWindow& window_;
     Options options_;
-    QString home_;
+    QDir home_;
     std::atomic<int> swaps_{0};
     std::atomic<int> syncs_{0};
     std::atomic<double> synced_at_{0.0};
@@ -564,7 +564,7 @@ QJsonObject measure(const Options& options, const QTemporaryDir& home) {
     workspace.setLaunchSize(QSize(160, 48));
     const auto folder = home.filePath(QStringLiteral("work"));
     require(QDir().mkpath(folder), "create work directory");
-    start_agents(workspace, options, folder, home.path());
+    start_agents(workspace, options, folder, QDir(home.path()));
     const auto close_agents = qScopeGuard([&workspace] {
         for (const auto& value : workspace.agents())
             workspace.closeAgent(value.value<Agent*>()->agentId(), true);
@@ -594,7 +594,7 @@ QJsonObject measure(const Options& options, const QTemporaryDir& home) {
                 workspace.categories().front().toMap().value(QStringLiteral("id")).toString()),
             "first category");
     pump(1500); // first frames, previews, fonts
-    Bench bench(workspace, config, *window, options, home.path());
+    Bench bench(workspace, config, *window, options, QDir(home.path()));
     bench.run();
     auto result = bench.result();
     result.insert("schema", "lapis.switch-benchmark/1");
