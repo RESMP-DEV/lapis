@@ -450,6 +450,32 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("fix", output.getvalue())
         self.assertIn("python3 scripts/package_macos.py qt", output.getvalue())
 
+    def test_doctor_linux_qt_without_vulkan_names_linux_remedy(self):
+        prefix = self.temporary_root / "qt"
+        qmake = prefix / "bin/qmake"
+        qmake.parent.mkdir(parents=True)
+        qmake.touch(mode=0o700)
+        (prefix / "config_qtbase.summary").write_text(
+            "Configure summary:\nVulkan ............................ no\n"
+        )
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
+            patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis.sys, "platform", "linux"),
+            patch.object(lapis, "qt_qmake", return_value=str(qmake)),
+            patch.object(
+                lapis.subprocess, "run", return_value=SimpleNamespace(stdout="6.11.2")
+            ),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(lapis.command_doctor(), 1)
+
+        text = output.getvalue()
+        self.assertIn("Qt Vulkan", text)
+        self.assertIn("build/deps/qt/6.11.2/gcc_64", text)
+        self.assertNotIn("package_macos.py", text)
+
 
 class GhosttyPrefixTests(unittest.TestCase):
     def setUp(self):

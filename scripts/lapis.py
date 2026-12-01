@@ -282,6 +282,20 @@ def _vulkan_from_binary(prefix):
     return None
 
 
+def qt_vulkan_remedy():
+    """Name the remedy for a Qt without Vulkan, per platform and SDK selection."""
+    if sys.platform == "linux":
+        return (
+            "not compiled in; install a Qt 6.11.2 SDK with Vulkan under "
+            "build/deps/qt/6.11.2/gcc_64"
+        )
+    return (
+        "not compiled in; run "
+        f"{QT_CANONICAL_BUILD} and unset any CMAKE_PREFIX_PATH that selects "
+        "another Qt (the official prebuilt Qt has no Vulkan)"
+    )
+
+
 def qt_vulkan_support(qmake):
     """Report whether a resolved Qt SDK compiled Vulkan in, or None if unknown."""
     prefix = qt_prefix(qmake)
@@ -454,8 +468,7 @@ def command_doctor():
                 (
                     "Qt Vulkan",
                     "fix",
-                    "not compiled in; run "
-                    f"{QT_CANONICAL_BUILD} (the official prebuilt Qt has no Vulkan)",
+                    qt_vulkan_remedy(),
                 )
             )
         elif vulkan is True:

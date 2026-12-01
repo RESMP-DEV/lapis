@@ -18,7 +18,9 @@ doctor:
 bootstrap:
     python3 scripts/lapis.py bootstrap
 
-# Get a working local Qt 6.11.2 with Vulkan (macOS, once per machine).
+# Get a working local Qt 6.11.2 with Vulkan (macOS, once per checkout). The
+# build lands in this checkout's build/release/qt; other worktrees discover only
+# the primary checkout's copy, so build it there when several are in use.
 qt:
     python3 scripts/package_macos.py qt
 

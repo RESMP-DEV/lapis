@@ -8,12 +8,20 @@ After the [dependency setup](../CONTRIBUTING.md#desktop-preview):
 uv run --no-project python scripts/lapis.py doctor      # what is ready
 uv run --no-project python scripts/lapis.py diagnose --json
 uv run --no-project python scripts/lapis.py bootstrap   # the pinned terminal engine, once
-uv run --no-project python scripts/package_macos.py qt  # the canonical local Qt, with Vulkan (macOS, once)
 uv run --no-project python scripts/lapis.py build       # build and the full desktop checks
 uv run --no-project python scripts/lapis.py run         # open the workspace
 ```
 
-On macOS, `package_macos.py qt` is the canonical local Qt setup: it builds
+On macOS, build the desktop's Qt once, before `build`:
+
+```sh
+uv run --no-project python scripts/package_macos.py qt  # Qt 6.11.2 with Vulkan, once
+```
+
+On Linux, install a Qt 6.11.2 SDK with Vulkan under
+`build/deps/qt/6.11.2/gcc_64` instead.
+
+`package_macos.py qt` is the canonical local Qt setup on macOS: it builds
 6.11.2 from pinned source with Vulkan under `build/release/qt`. The official
 prebuilt Qt has no Vulkan, and Homebrew's unversioned formula cannot satisfy the
 exact version plus Vulkan requirement. See

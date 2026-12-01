@@ -416,8 +416,10 @@ satisfy the exact 6.11.2 plus Vulkan requirement. The desktop requires **Qt 6.11
 exactly**, Vulkan headers/loader (exercised at 1.4.357.0), and MoltenVK (1.4.2).
 Homebrew formulae move; a newer Qt installation deliberately fails the CMake
 version check until that version is evaluated. The headless build does not depend
-on Qt. Check the installed version with `qmake -query QT_VERSION` (expected:
-`6.11.2`) before configuring. See
+on Qt. Check the built SDK with
+`build/release/qt/bin/qmake -query QT_VERSION` (expected: `6.11.2`), or run
+`python3 scripts/lapis.py doctor`, before configuring. If `CMAKE_PREFIX_PATH`
+already selects another Qt, unset it so the built SDK is the one selected. See
 [Build the Mac app](#build-the-mac-app) for the release context. `just desktop`
 uses an optimized build with symbols;
 `just run` opens `build/desktop/apps/desktop/lapis_desktop.app`. The app locates its
