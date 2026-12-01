@@ -361,7 +361,10 @@ elapsed time as a reason to declare incomplete work finished.
 
 ## Setup
 
-On macOS, run `brew bundle --file Brewfile`. Xcode or its command-line tools must
+On macOS, run `brew bundle --file Brewfile`. For the desktop build, also run
+`python3 scripts/package_macos.py qt` once; the Brewfile's unversioned Qt cannot
+satisfy the exact version plus Vulkan requirement (see
+[Desktop preview](#desktop-preview)). Xcode or its command-line tools must
 provide an SDK. Python 3.11+ runs the verification scripts without extra packages.
 `just` is an optional command shortcut. The common quality command requires Ruff;
 install it with `brew install ruff` (and optionally `brew install just`). The root
@@ -405,12 +408,20 @@ remain unqualified; the existing pins cover macOS and Linux ARM64.
 
 ### Desktop preview
 
-Install the macOS Brewfile dependencies and bootstrap Ghostty above. The desktop
-requires **Qt 6.11.2 exactly**, Vulkan headers/loader (exercised at 1.4.357.0), and
-MoltenVK (1.4.2). Homebrew formulae move; a newer Qt installation deliberately
-fails the CMake version check until that version is evaluated. The headless build
-does not depend on Qt. Check the installed version with `qmake -query QT_VERSION`
-(expected: `6.11.2`) before configuring. `just desktop` uses an optimized build with symbols;
+Install the macOS Brewfile dependencies and bootstrap Ghostty above. On macOS,
+build that Qt once with `python3 scripts/package_macos.py qt`: it is the canonical
+local setup and produces Qt 6.11.2 with Vulkan under `build/release/qt`. The
+official prebuilt Qt has no Vulkan, and Homebrew's unversioned formula cannot
+satisfy the exact 6.11.2 plus Vulkan requirement. The desktop requires **Qt 6.11.2
+exactly**, Vulkan headers/loader (exercised at 1.4.357.0), and MoltenVK (1.4.2).
+Homebrew formulae move; a newer Qt installation deliberately fails the CMake
+version check until that version is evaluated. The headless build does not depend
+on Qt. Check the built SDK with
+`build/release/qt/bin/qmake -query QT_VERSION` (expected: `6.11.2`), or run
+`python3 scripts/lapis.py doctor`, before configuring. If `CMAKE_PREFIX_PATH`
+already selects another Qt, unset it so the built SDK is the one selected. See
+[Build the Mac app](#build-the-mac-app) for the release context. `just desktop`
+uses an optimized build with symbols;
 `just run` opens `build/desktop/apps/desktop/lapis_desktop.app`. The app locates its
 service using the build path; copying the bundle alone is not a portable install.
 

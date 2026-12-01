@@ -12,6 +12,21 @@ uv run --no-project python scripts/lapis.py build       # build and the full des
 uv run --no-project python scripts/lapis.py run         # open the workspace
 ```
 
+On macOS, build the desktop's Qt once, before `build`:
+
+```sh
+uv run --no-project python scripts/package_macos.py qt  # Qt 6.11.2 with Vulkan, once
+```
+
+On Linux, install a Qt 6.11.2 SDK with Vulkan under
+`build/deps/qt/6.11.2/gcc_64` instead.
+
+`package_macos.py qt` is the canonical local Qt setup on macOS: it builds
+6.11.2 from pinned source with Vulkan under `build/release/qt`. The official
+prebuilt Qt has no Vulkan, and Homebrew's unversioned formula cannot satisfy the
+exact version plus Vulkan requirement. See
+[Build the Mac app](../CONTRIBUTING.md#build-the-mac-app) for that context.
+
 A build from the repository is a developer build; the
 [downloadable app](install.md) carries its own Qt, MoltenVK and dependency
 notices. How releases are built, signed and notarized is in

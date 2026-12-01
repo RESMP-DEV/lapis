@@ -77,6 +77,7 @@ QT_MODULES = {
 }
 # Shipped modules whose SBOM the notices read (qtshadertools is a build tool).
 QT_NOTICE_MODULES = ("qtbase", "qtdeclarative", "qtsvg", "qtmultimedia")
+ARCHIVE_MARKER = ".lapis-archive.json"
 QTMULTIMEDIA_FEATURES = {
     # Playback goes through the system's AVFoundation, so no FFmpeg (and
     # none of Homebrew's GPL build of it) is linked or carried.
@@ -275,10 +276,29 @@ def fetch(name, expected):
             raise PackageError(f"{archive.name} does not match its pinned SHA-256")
         partial.rename(archive)
     source = SOURCES / f"{name}-everywhere-src-{QT_VERSION}"
-    if not source.exists():
-        SOURCES.mkdir(parents=True, exist_ok=True)
+    marker = source / ARCHIVE_MARKER
+    ownership = json.dumps({"schema_version": 1, "archive_sha256": expected}) + "\n"
+    if source.exists():
+        # Trust an existing tree only when it carries our marker for this pin,
+        # so a killed extraction is rebuilt instead of silently reused.
+        try:
+            if marker.is_file() and marker.read_text() == ownership:
+                return source
+        except OSError:
+            pass
+        shutil.rmtree(source, ignore_errors=True)
+    SOURCES.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=SOURCES) as temporary:
         with tarfile.open(archive) as bundle:
-            bundle.extractall(SOURCES, filter="data")
+            bundle.extractall(temporary, filter="data")
+        extracted = Path(temporary) / source.name
+        if not extracted.is_dir():
+            roots = [path for path in Path(temporary).iterdir() if path.is_dir()]
+            if len(roots) != 1:
+                raise PackageError(f"Expected one archive root: {archive}")
+            extracted = roots[0]
+        (extracted / ARCHIVE_MARKER).write_text(ownership)
+        extracted.rename(source)
     return source
 
 

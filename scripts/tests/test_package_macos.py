@@ -4,6 +4,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -408,3 +409,58 @@ class IconGenerationTests(unittest.TestCase):
             self.assertEqual(backups[0].read_bytes(), b"old")
             self.assertFalse(second.exists())
             self.assertEqual(list(root.glob(".lapis-new-*")), [])
+
+
+class FetchIdempotencyTests(unittest.TestCase):
+    """A killed extraction must never be silently reused on the next run."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.downloads = root / "downloads"
+        self.sources = root / "sources"
+        self.downloads.mkdir()
+        staging = root / "staging" / "qtbase-everywhere-src-6.11.2"
+        staging.mkdir(parents=True)
+        (staging / "CMakeLists.txt").write_text("# fixture\n")
+        self.archive = self.downloads / "qtbase-everywhere-src-6.11.2.tar.xz"
+        with tarfile.open(self.archive, "w:xz") as bundle:
+            bundle.add(staging, arcname=staging.name)
+        self.digest = package.sha256(self.archive)
+        patcher = patch.multiple(
+            package, DOWNLOADS=self.downloads, SOURCES=self.sources
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_partial_tree_without_marker_is_rebuilt(self):
+        source = self.sources / "qtbase-everywhere-src-6.11.2"
+        source.mkdir(parents=True)
+        (source / "truncated").write_text("partial\n")
+
+        result = package.fetch("qtbase", self.digest)
+
+        self.assertTrue((result / package.ARCHIVE_MARKER).is_file())
+        self.assertTrue((result / "CMakeLists.txt").is_file())
+        self.assertFalse((result / "truncated").exists())
+
+    def test_tree_with_matching_marker_is_reused(self):
+        first = package.fetch("qtbase", self.digest)
+        marker = first / package.ARCHIVE_MARKER
+        ownership = marker.read_text()
+
+        second = package.fetch("qtbase", self.digest)
+
+        self.assertEqual(first, second)
+        self.assertEqual(marker.read_text(), ownership)
+
+    def test_tree_with_stale_marker_is_rebuilt(self):
+        first = package.fetch("qtbase", self.digest)
+        marker = first / package.ARCHIVE_MARKER
+        marker.write_text('{"schema_version": 1, "archive_sha256": "stale"}\n')
+
+        second = package.fetch("qtbase", self.digest)
+
+        self.assertEqual(first, second)
+        self.assertIn(self.digest, marker.read_text())
