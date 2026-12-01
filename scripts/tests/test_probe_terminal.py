@@ -533,7 +533,7 @@ class CompilerDiscoveryTests(unittest.TestCase):
             with (
                 self.subTest(label),
                 self.assertRaisesRegex(
-                    RuntimeError, r"missing executable clang\+\+.*install"
+                    RuntimeError, r"(missing|non-executable) clang\+\+.*install"
                 ),
             ):
                 self.discover_homebrew(prefix)

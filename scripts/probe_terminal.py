@@ -322,10 +322,10 @@ def llvm_install_hint():
     """Name the install command for this platform."""
     if platform.system() == "Darwin":
         return "brew install llvm"
-    return "install LLVM with the system package manager (for example apt install llvm clang)"
+    return "install LLVM with your system package manager"
 
 
-def validate_llvm(bin_directory):
+def validate_llvm(bin_directory, source):
     """Prove the bin directory carries every tool the build and checks need.
 
     ``clang`` and ``clang++`` are the C and C++ compilers this probe's CMake
@@ -334,19 +334,34 @@ def validate_llvm(bin_directory):
     installation. ``brew --prefix llvm`` prints a path and exits 0 even when the
     formula is not installed, so a resolved prefix is only usable once each tool
     is proven to be an executable file; otherwise the bootstrap fails later
-    inside CMake.
+    inside CMake. ``source`` names where the directory came from, so the error
+    tells the user which knob to turn.
     """
     directory = Path(bin_directory)
     missing = []
+    non_executable = []
     for name in LLVM_TOOLS:
         candidate = directory / name
-        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+        if not candidate.is_file():
             missing.append(name)
+        elif not os.access(candidate, os.X_OK):
+            non_executable.append(name)
+    problems = []
     if missing:
+        problems.append(f"missing {', '.join(missing)}")
+    if non_executable:
+        problems.append(f"non-executable {', '.join(non_executable)}")
+    if problems:
+        if source == "LAPIS_LLVM_BIN":
+            advice = "point LAPIS_LLVM_BIN at a complete LLVM bin directory"
+        else:
+            advice = (
+                f"install it (`{llvm_install_hint()}`) or set LAPIS_LLVM_BIN "
+                "to a complete LLVM bin directory"
+            )
         raise RuntimeError(
-            f"LLVM toolchain at {directory} is missing executable "
-            f"{', '.join(missing)}; install it (`{llvm_install_hint()}`) "
-            "or set LAPIS_LLVM_BIN to a complete LLVM bin directory"
+            f"LLVM toolchain from {source} at {directory} is "
+            f"{'; '.join(problems)}; {advice}"
         )
     return directory
 
@@ -354,7 +369,7 @@ def validate_llvm(bin_directory):
 def default_llvm():
     """Resolve an LLVM bin directory and refuse an incomplete toolchain."""
     if os.environ.get("LAPIS_LLVM_BIN"):
-        return validate_llvm(Path(os.environ["LAPIS_LLVM_BIN"]))
+        return validate_llvm(Path(os.environ["LAPIS_LLVM_BIN"]), "LAPIS_LLVM_BIN")
     if platform.system() == "Darwin":
         brew = shutil.which("brew")
         if brew:
@@ -380,8 +395,10 @@ def default_llvm():
                 raise RuntimeError(
                     f"Cannot run Homebrew LLVM discovery: {error}"
                 ) from error
-            return validate_llvm(Path(result.stdout.strip()) / "bin")
-    return validate_llvm(Path("/usr/bin"))
+            return validate_llvm(
+                Path(result.stdout.strip()) / "bin", "the Homebrew LLVM prefix"
+            )
+    return validate_llvm(Path("/usr/bin"), "/usr/bin")
 
 
 def probe(engine, args):
