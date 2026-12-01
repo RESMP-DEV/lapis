@@ -6,7 +6,6 @@ After the [dependency setup](../CONTRIBUTING.md#desktop-preview):
 
 ```sh
 uv run --no-project python scripts/lapis.py doctor      # what is ready
-uv run --no-project python scripts/lapis.py diagnose --json
 uv run --no-project python scripts/lapis.py bootstrap   # the pinned terminal engine, once
 uv run --no-project python scripts/lapis.py build       # build and the full desktop checks
 uv run --no-project python scripts/lapis.py run         # open the workspace

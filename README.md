@@ -61,6 +61,7 @@ updates. See
 ```sh
 uv run --no-project python scripts/lapis.py doctor
 uv run --no-project python scripts/lapis.py bootstrap
+uv run --no-project python scripts/package_macos.py qt   # macOS, once: Qt 6.11.2
 uv run --no-project python scripts/lapis.py build
 uv run --no-project python scripts/lapis.py run
 ```

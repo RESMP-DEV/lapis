@@ -413,7 +413,9 @@ build that Qt once with `python3 scripts/package_macos.py qt`: it is the canonic
 local setup and produces Qt 6.11.2 with Vulkan under `build/release/qt`. The
 official prebuilt Qt has no Vulkan, and Homebrew's unversioned formula cannot
 satisfy the exact 6.11.2 plus Vulkan requirement. The desktop requires **Qt 6.11.2
-exactly**, Vulkan headers/loader (exercised at 1.4.357.0), and MoltenVK (1.4.2).
+exactly**, Vulkan headers and loader, and MoltenVK (1.4.2). CMake pins no Vulkan
+version; 1.4.357.0 is the version recorded in `evidence/vulkan-probe.json` (a
+dated observation from 2026-09-18), and Homebrew now provides 1.4.363.0.
 Homebrew formulae move; a newer Qt installation deliberately fails the CMake
 version check until that version is evaluated. The headless build does not depend
 on Qt. Check the built SDK with

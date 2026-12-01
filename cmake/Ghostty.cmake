@@ -9,8 +9,8 @@ endif()
 if(NOT LAPIS_GHOSTTY_PREFIX)
   message(FATAL_ERROR
     "LAPIS_GHOSTTY_PREFIX is required. Build and validate the pinned Ghostty VT "
-    "artifact with: python3 scripts/probe_terminal.py --engine ghostty. Use "
-    "the run prefix printed by that command.")
+    "artifact with: python3 scripts/lapis.py bootstrap, then set "
+    "LAPIS_GHOSTTY_PREFIX to the prefix that command prints.")
 endif()
 
 cmake_path(SET LAPIS_GHOSTTY_PREFIX_NORMAL NORMALIZE "${LAPIS_GHOSTTY_PREFIX}")
@@ -25,9 +25,8 @@ foreach(artifact IN ITEMS "${LAPIS_GHOSTTY_HEADER}" "${LAPIS_GHOSTTY_STATIC_LIBR
   if(NOT EXISTS "${artifact}")
     message(FATAL_ERROR
       "Required Ghostty VT artifact does not exist: ${artifact}. Set "
-      "LAPIS_GHOSTTY_PREFIX to the probe prefix, or rebuild it with: "
-      "python3 scripts/probe_terminal.py --engine ghostty. Use the run "
-      "prefix printed by that command.")
+      "LAPIS_GHOSTTY_PREFIX to the prefix printed by: python3 scripts/lapis.py "
+      "bootstrap, or rebuild it with that command.")
   endif()
 endforeach()
 
@@ -44,7 +43,7 @@ if(NOT lapis_ghostty_engine STREQUAL "ghostty" OR
    NOT lapis_ghostty_passed STREQUAL "ON" OR
    NOT lapis_ghostty_sources_equal)
     message(FATAL_ERROR "Ghostty prefix receipt is unsuccessful or differs from pinned sources. "
-        "Rebuild with: python3 scripts/probe_terminal.py --engine ghostty")
+        "Rebuild with: python3 scripts/lapis.py bootstrap")
 endif()
 
 add_library(lapis_ghostty_vt STATIC IMPORTED GLOBAL)
