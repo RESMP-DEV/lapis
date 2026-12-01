@@ -600,7 +600,8 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(lapis.command_doctor(), 1)
 
         text = output.getvalue()
-        self.assertEqual(text.count("sudo apt install libvulkan-dev"), 2)
+        self.assertIn("sudo apt install libvulkan-dev", text)
+        self.assertIn("sudo apt install libvulkan1", text)
         self.assertIn("not required on this platform", text)
 
 

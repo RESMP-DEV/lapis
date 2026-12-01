@@ -346,7 +346,8 @@ def _first_existing(paths):
 def _vulkan_install_hint(package):
     """Name the package that provides a missing Vulkan component."""
     if sys.platform == "linux":
-        return "run: sudo apt install libvulkan-dev"
+        debian = {"vulkan-headers": "libvulkan-dev", "vulkan-loader": "libvulkan1"}
+        return f"run: sudo apt install {debian.get(package, 'libvulkan-dev')}"
     return f"run: brew install {package}"
 
 
