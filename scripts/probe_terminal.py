@@ -563,7 +563,12 @@ def probe(engine, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--engine", choices=("ghostty", "contour", "all"), default="all"
+        "--engine",
+        choices=("ghostty", "contour", "all"),
+        default="ghostty",
+        help="engine to build and replay (default: ghostty, the passing "
+        "candidate); contour is the retired experiment whose fragmented-UTF-8 "
+        "case fails, all builds both and exits nonzero while contour fails",
     )
     parser.add_argument("--mode", choices=("dev", "asan"), default="dev")
     parser.add_argument(
