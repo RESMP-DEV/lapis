@@ -27,45 +27,17 @@ credentials is a precondition to building the next R4 candidate; see the
 
 ## Release reconciliation (2026-10-01)
 
-At the documentation-reconciliation main
-`18bf34166d7c10c2bbce577526be894eb7052336` and the later PR70 merge
-`d7db964b76c77e056573d19761c9e528f9413010`, v0.5.0 remains the latest release
-and still targets `0ec13cb46491a4f63faa372dba7b58959426c7d6`. The
-following repairs are therefore not claims about that published package. This
-documentation-only reconciliation did not rerun behavior suites.
-
-Implemented means the code is present at the named source. Exercised means a
-dated receipt names its source and result. No tracked daily-use or measurement
-evidence covers these six batches. Unknown means no tracked receipt establishes
-execution.
-
-| PR | Merged source | Evidence and non-claims |
-| --- | --- | --- |
-| #63 | `90d6abf6c185aeb1e077b465ce64107055a9a122` | Desktop preview and service attention publication now use last-publication pacing. The [pacing receipt](../evidence/update-pacing-review.json) records focused normal, ASan and TSan cases at source `8debe7ae623c5e9750c822feaff18f3e11d75f95`; the later merge changed test fixtures and later main changed pacing-adjacent source, so execution at this reconciliation revision is unknown. It is not a latency, throughput, GPU or native-input measurement. |
-| #64 | `6c255c8374704260b59c17b41abf03f5ecc6bfb8` | iOS newer-history catch-up is paced from its last attempt. The production change and its Foundation probe surface are implemented, but no tracked receipt records their execution; this is not an installed-iPhone qualification. |
-| #65 | `00474ef3eee3240e6a5fd0308de555f695ce76c4` | The current packaging source captures source/tree/version and clean/dirty state plus exact dependency inputs, atomically rebinds mutable app/DMG bytes, revokes stale approval/verification state, and release preflight requires a clean matching source, artifacts, notarization, notarized-scope qualification and appcast bindings. See the [manifest reconciliation receipt](../evidence/release-manifest.json); the [R4 source audit](../evidence/r4-provenance-source-audit.json) records its focused Python checks passing at `efb17db`. This does not upgrade v0.5.0, produce an artifact, or qualify native install, Sparkle, GPU or reboot recovery. |
-| #66 | `31b716b648d2f68f6c8b8390584c6debb835da11` | The remote gateway bounds connection admission, listing fan-out and deadlines, and bounded reads/scans. The bounds are implemented in source with test surfaces, but no tracked receipt records their execution. This is not a measured load or latency qualification. |
-| #69 | `230cd2ee9bcebcfe2b3ee3a18d2204b0c5dff95c` | A finished turn that ends on what the user already saw stays quiet, and chime decisions—quiet reasons included—are written to the owner-only `runtime/attention.jsonl`. [Config](config.md) records the private-title and rotation contract. Production and workspace-test code are present, but no tracked receipt records their execution; this is not native Mac or daily-use qualification. |
-| #70 | `d7db964b76c77e056573d19761c9e528f9413010` | Remote account preflight, Claude 2.1.286 fixture preparation, focused quality tooling, the opt-in supervisor state primitive and PTY output retention are implemented. The [release reconciliation receipt](../evidence/release-manifest.json) tracks PR65's implementation reconciliation and says that no behavior suite was rerun; it is not execution evidence for PR70. No tracked receipt establishes PR70 test execution. This is not a package, sustained-output, memory, provider-account or native qualification. |
-
-PR65 supersedes the source-provenance portion of the September 30 release
-audit: manifest enforcement is implemented on main. Its package, install,
-update-transition and reboot gates remain open. PR63, PR64 and PR66 likewise
-repair tracked source risks but do not close the broader responsiveness,
-remote-host or packaged-workload gates.
-
-The merged R4 candidate-gate source further blocks `package_macos.py release`
-until a versioned manifest binds six sanitized, digest-bound receipts for
-independent downloaded assets, notarized staged verification, fresh-user Finder
-launch, installed Sparkle update with live sessions, update-failure recovery,
-and registry/history migration rollback. No such receipts exist, so this is
-release enforcement only; it neither produces a candidate nor qualifies any of
-those behaviors. The
-[source receipt](../evidence/r4-candidate-gate-map.json) and its
-[binding receipt](../evidence/r4-candidate-gate-map-binding.json) record the
-validated review-repair working tree, the focused checks, and explicit
-non-claims. Neither is a gate-map instance, neither embeds a self-hash, and
-neither grants candidate approval.
+The [release reconciliation receipt](../evidence/release-manifest.json) carries
+the claims for this reconciliation: the merged revision of each batch (PR63,
+PR64, PR65, PR66 and PR69), what is implemented at that source, which receipts
+exist and which execution is unknown, the open package and update gates, and
+the non-claims. It records that the reconciliation was documentation-only and
+reran no behavior suite. PR70 is not in that receipt: its implementation is
+recorded in the [Components](#components) table, and no tracked receipt
+establishes its test execution. The R4 package and update gate itself lives in
+the [release gates](architecture.md#release-gates), with its
+[source](../evidence/r4-candidate-gate-map.json) and
+[binding](../evidence/r4-candidate-gate-map-binding.json) receipts.
 
 ## Components
 
@@ -98,9 +70,9 @@ and the sanitizers inspect only the paths these tests take.
 | UI iteration and attention | Isolated source-QML reload, captures, configurable navigation and appearance; one agent on the stage with a sidebar of colour-coded categories listing their agents, a next/previous agent walk across categories, the opt-in preview strip, and sidebar rows that select, open the agent menu and drag onto categories (offscreen Qt tests on macOS), dragging cards to reorder and between categories with multi-select and text size (Qt tests on the Linux test host); status marks that show what each agent does and never whether it was looked at, a working or done sidebar row showing its title alone with only the rare marks after it (offscreen `ui-preview`), one looking rule (stage agent, window active, input within two minutes) that marks a turn or request unseen once and clears it by any path, with the unseen bookkeeping behind Tab and the chime covered by offscreen state-machine, restart and replay tests (`lapis_workspace_tests --case attention`), a read-only requests dialog (answers go to the agent's terminal) and stale-state gating; live config reload, alert chimes and their quiet rules, the keyboard home list, Command-O resume and the side terminal with its machine picker (Qt tests on the Linux test host); the attention journal's encoder, bounded replay, recovery, rotation and service-side audit-gate policy have focused C++ execution evidence | Automatic carousel and larger session-count qualification; the chimes have not been heard on a Mac by a test; PR69's seen-screen quiet rule has no tracked execution receipt, and the journal still needs native live-agent restart qualification |
 | Runtime tool status | Read-only Tools pane over canonical `harness_catalog`; focused catalog/probe, expiry, rerun and production-QML checks use fixture executables, and background shortcut UI passes | Not a real CLI version/auth/attention qualification; native GPU and macOS input evidence and the broader desktop GUI gate remain unexercised |
 | Native browser W0 probe | The explicit opt-in CEF 156.0.30 / Chromium 156.0.8078.96 runner pinned and verified the macOS arm64 stable archive, built a hidden Alloy windowless lapis host, and passed twenty consecutive lifecycle-gated local-fixture runs with BGRA paint, trusted mouse/key input, Accessibility/DOM/Runtime inspection, zero scoped TCP listeners, six-process RSS sampling, post-`CefShutdown` completion, and sampled-descendant cleanup ([receipt](../evidence/web-engine-probe.json)) | No product web service, `lapis web` CLI, GUI surface, real-site navigation, credential path, classifier runtime, SDK/redistribution inventory, or multi-view workload; W1 waits for R1/R4 |
-| Extension system | Proposed architecture only: `lapis.extension/1`, explicit package consent, literal-argv descriptors, an out-of-process Studio sidecar, negotiated read-only capabilities, and declarative host-rendered slots are recorded in [extensions](extensions.md) and the [research receipt](../evidence/extension-system-research-20261118.json) | No manifest loader, protocol implementation, sidecar process, UI slot, test kit, performance measurement, or package installation path is implemented or exercised |
- | Optional next-prompt suggestions | Plan-backed CLI stand-ins, transcript identity and parsing, bounded helper/log failures, fair Tab navigation, service paste admission and presented-frame submission checks; normal, ASan/UBSan and TSan background Qt input checks; remote agents' turns relayed through their terminal (stand-in ssh, Claude Code and Codex cases), and one live Claude Code 2.1.290 turn on the Linux test host reaching a guess; 2026-10-23 receipts record the ordered private-endpoint/OpenRouter provider chain over 30 paired prompts and a 41-prompt blind system-prompt comparison ([chain](../evidence/deepseek-provider-chain.json), [prompt](../evidence/deepseek-tab-prompt.json)); a 2026-10-26 receipt records the `checks` prompt arm's 60-prompt replay against the current prompt and the live redo baseline, with the live split that decides it ([checks](../evidence/tab-prompt-checks.json)); local OMP turns through lapis's OMP extension (service case with an `omp` stand-in, and the installed OMP 18.12.6 printing the bind, session-start and agent_end sequences in a headless run on 2026-10-25) | Native macOS GPU presentation and ongoing acceptance measurements with real predictions; a live remote Codex TUI turn through lapis; an OMP tab in the desktop reaching a guess, and OMP on another machine; disabled by default; the two 2026-10-23 receipts do not bind a source revision or claim GUI, attention-protocol, long-run or 32-session qualification |
- | Agent state for local tools | The window's owner-only `agent_state.json` and the gateway's `GET /api/deck` (with `?after=` long-poll) and submit routes, which lapis-peers uses, covered by the agent-state test and the gateway suite. Ultra Tab is retired; its show-agent request file and skip route are gone | lapis-peers is qualified in its own repository, not here |
+| Extension system | Proposed architecture only: `lapis.extension/1`, explicit package consent, literal-argv descriptors, an out-of-process Studio sidecar, negotiated read-only capabilities, and declarative host-rendered slots are recorded in [architecture](architecture.md#extension-system) and the [research receipt](../evidence/extension-system-research-20261118.json) | No manifest loader, protocol implementation, sidecar process, UI slot, test kit, performance measurement, or package installation path is implemented or exercised |
+| Optional next-prompt suggestions | Plan-backed CLI stand-ins, transcript identity and parsing, bounded helper/log failures, fair Tab navigation, service paste admission and presented-frame submission checks; normal, ASan/UBSan and TSan background Qt input checks; remote agents' turns relayed through their terminal (stand-in ssh, Claude Code and Codex cases), and one live Claude Code 2.1.290 turn on the Linux test host reaching a guess; 2026-10-23 receipts record the ordered private-endpoint/OpenRouter provider chain over 30 paired prompts and a 41-prompt blind system-prompt comparison ([chain](../evidence/deepseek-provider-chain.json), [prompt](../evidence/deepseek-tab-prompt.json)); a 2026-10-26 receipt records the `checks` prompt arm's 60-prompt replay against the current prompt and the live redo baseline, with the live split that decides it ([checks](../evidence/tab-prompt-checks.json)); local OMP turns through lapis's OMP extension (service case with an `omp` stand-in, and the installed OMP 18.12.6 printing the bind, session-start and agent_end sequences in a headless run on 2026-10-25) | Native macOS GPU presentation and ongoing acceptance measurements with real predictions; a live remote Codex TUI turn through lapis; an OMP tab in the desktop reaching a guess, and OMP on another machine; disabled by default; the two 2026-10-23 receipts do not bind a source revision or claim GUI, attention-protocol, long-run or 32-session qualification |
+| Agent state for local tools | The window's owner-only `agent_state.json` and the gateway's `GET /api/deck` (with `?after=` long-poll) and submit routes, which lapis-peers uses, covered by the agent-state test and the gateway suite. Ultra Tab is retired; its show-agent request file and skip route are gone | lapis-peers is qualified in its own repository, not here |
 | Runtime diagnostics and support export | Read-only package/runtime shape, version metadata, registry shape/count, explicit 1–8 monotonic connect-only sampling with aggregate/per-classification timings and counters, and aggregate-only redacted-export fixtures; dispatcher help/error wiring and focused quality at dirty baseline `3276b5e` | Installed package/runtime diagnosis, live Unix-socket protocol or health evidence, workload/resource measurement, package release qualification, and packaged support-flow acceptance |
 | Custom chime files | Background file loading, descriptor-based cache invalidation, permission recovery, runtime diagnostics, single-cue policy and fallback gain through a recording playback stand-in; both generated WAV cues decoded by native NSSound without playback on macOS | Audible playback, other audio formats and decoded-memory profiling; no claim that every macOS audio format is supported |
 | Tab's next waiting agent | Eligibility (requests and observed finished turns only; agents at work or paused on background work never), parking, the plain order with overdue agents first, the owner-only move log and Tab moves in focused ranker and preview-workspace tests; the learned and fixed orders are retired | A measured period of live use with the plain order (a learned order, the default until October 11, was retired after it mostly learned the Command-number walk) |
@@ -136,56 +108,11 @@ remaining columns above.
 - [Native browser W0](../evidence/web-engine-probe.json): pins CEF 156.0.30 / Chromium 156.0.8078.96 and records twenty consecutive hidden local-fixture engine-probe passes with explicit product, model, workload, and redistribution non-claims.
 - [Extension-system architecture](../evidence/extension-system-research-20261118.json): records the three read-only worker audits, exact-main source reconciliation, and the selected out-of-process declarative-UI design; it is not an implementation or runtime qualification.
 
-The [first quality repair batch](../evidence/quality-repairs.json) exercises iPhone
-history retirement across reconnects, atomic managed-session reopening, and the
-expanded verification gates. Remaining repairs use the bounded acceptance in
-[architecture](architecture.md#release-gates).
-The [follow-up audit and repairs](../evidence/quality-followup.json) cover paste and
-gateway ownership, bounded remote discovery, explicit build dependencies, and
-focused CLI checks. The receipt distinguishes exercised behavior from remaining
-native-input, deferred-history and TSan qualification gaps.
-The [adapter-boundary follow-up](../evidence/adapter-boundaries.json) carries typed
-observation phases over negotiated v6 IPC, centralizes CLI launch/resume
-configuration, persists restart plans before creating connections and cancels
-superseded descriptor writers. Legacy peers retain their existing protocol;
-the receipt records background UI, compatibility and scoped sanitizer evidence.
-The [local consolidation receipt](../evidence/local-consolidation.json) records the
-rebased repairs, fresh checks and source hashes after integration with PRs 18–19.
-
-[Desktop evidence](../evidence/desktop-preview.json),
-[UI refinement evidence](../evidence/ui-preview.json),
-[reconciled UI and test evidence](../evidence/reconciliation.json) and
-[adapter evidence](../evidence/terminal-adapter.json) delimit these observations.
-The [downloadable Mac app](install.md) carries its own Qt, MoltenVK
-and dependency notices; a build from the repository is a developer build.
-The old multi-layout preview is no longer the product surface. The explicit
-`--ui-preview` developer fixture exercises the same category UI with synthetic
-data; it is never added to a normal workspace. See the
-[adapter contracts](architecture.md#verified-adapter-contracts)
-for the underlying attention route and its acceptance boundary.
-The first checkpoint implemented the standalone attention core and exercised real
-Codex request round trips. [Milestone 2 evidence](../evidence/milestone-two.json) now
-records assembled service/desktop acceptance on macOS. The
-[PR #7 review receipt](../evidence/pr7-review.json) covers subsequent lifecycle,
-startup, queue-boundary and multi-question fixes. Its
-[follow-up receipt](../evidence/pr7-review-followup.json) records request-ID and
-reconciliation fixes, order-independent question checks and refreshed validation.
-The [thread-repair receipt](../evidence/pr7-thread-repairs.json) records initial-thread
-classification, config separator validation, preserved cleanup diagnostics and
-the disposition of the remaining review threads.
-The [latest PR #7 receipt](../evidence/pr7-classification-repairs.json) records
-post-binding thread isolation, transport and fixture cleanup, backend exit
-diagnostics, and the evidence-based disposition of the new review batch.
-Those receipts qualified the app-server Codex route that lapis has since
-replaced with Codex's notify program; every agent now takes its answers in its
-own terminal. Request arrival never moves keyboard focus.
-Latency and warm-switch targets remain provisional.
-
-Qualification history remains in [Milestone 1](../evidence/milestone-one.json),
-[Milestone 2](../evidence/milestone-two.json), the
-[PR #7 repairs](../evidence/pr7-classification-repairs.json), and the dated receipts
-under [evidence/](../evidence/). These distinguish terminal behavior, native input,
-GPU pixel checks, real adapter traffic, and timing measurements.
+The dated receipts for earlier milestones, adapters, the desktop, the UI and
+the quality repairs stay in [evidence/](../evidence/). What to re-run, what a
+receipt may claim, and the bounded acceptance for remaining batches are set by
+the [verification discipline](architecture.md#verification-discipline) and the
+[release gates](architecture.md#release-gates).
 
 ## Claude Code
 

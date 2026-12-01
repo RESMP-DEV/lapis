@@ -235,9 +235,8 @@ lists the categories, by name and without case, that count as work; the
 default matches a category called `work`. The retired `rank` key chose between
 this order and a `learned` or `fixed` one; a learned order was the default
 until October 11, when the log showed it mostly learned the order of your
-Command-number walk (597 jumps against 24 Tab moves in five days) rather than
-which agent needed you. Older files may keep `rank`; it is ignored and left as
-written.
+Command-number walk rather than which agent needed you. Older files may keep
+`rank`; it is ignored and left as written.
 
 Only agents truly waiting on you qualify: a request, or a turn that finished
 with no background work in flight, unseen or with a guess you have not seen, and
