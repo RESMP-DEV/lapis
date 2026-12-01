@@ -375,6 +375,7 @@ class LauncherTests(unittest.TestCase):
             patch.object(lapis, "RUNTIME_DIR", self.runtime),
             patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
             patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis, "qt_vulkan_support", return_value=True),
             patch.object(lapis.shutil, "which", return_value="qmake"),
             patch.object(
                 lapis.subprocess, "run", return_value=SimpleNamespace(stdout="6.11.2")
@@ -475,6 +476,28 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("Qt Vulkan", text)
         self.assertIn("build/deps/qt/6.11.2/gcc_64", text)
         self.assertNotIn("package_macos.py", text)
+
+    def test_doctor_reports_check_when_vulkan_is_unknown(self):
+        prefix = self.temporary_root / "qt-unknown"
+        qmake = prefix / "bin/qmake"
+        qmake.parent.mkdir(parents=True)
+        qmake.touch(mode=0o700)
+        with (
+            patch.object(lapis, "RUNTIME_DIR", self.runtime),
+            patch.object(lapis, "desktop_binary_path", return_value=self.desktop),
+            patch.object(lapis, "ghostty_prefix", return_value=self.ghostty),
+            patch.object(lapis, "qt_qmake", return_value=str(qmake)),
+            patch.object(
+                lapis.subprocess, "run", return_value=SimpleNamespace(stdout="6.11.2")
+            ),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(lapis.command_doctor(), 1)
+
+        text = output.getvalue()
+        self.assertIn("Qt Vulkan", text)
+        self.assertIn("check", text)
+        self.assertIn("could not determine", text)
 
 
 class GhosttyPrefixTests(unittest.TestCase):
@@ -911,6 +934,7 @@ class LinuxQtTests(unittest.TestCase):
                 patch.object(lapis.sys, "platform", "linux"),
                 patch.dict(os.environ, {"CMAKE_PREFIX_PATH": configured}, clear=True),
                 patch.object(lapis, "ghostty_prefix", return_value=self.root / "vt"),
+                patch.object(lapis, "qt_vulkan_support", return_value=True),
                 patch.object(lapis, "desktop_binary_path", return_value=self.qmake),
                 patch.object(lapis, "RUNTIME_DIR", self.root / "runtime"),
                 patch.object(lapis.shutil, "which", return_value="/usr/bin/qmake6"),

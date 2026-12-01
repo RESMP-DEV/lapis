@@ -235,7 +235,7 @@ def qt_prefix(qmake):
         return None
     try:
         return Path(qmake).resolve().parent.parent
-    except OSError:
+    except (OSError, RuntimeError):
         return None
 
 
@@ -275,10 +275,18 @@ def _vulkan_from_binary(prefix):
     """Find QtGui's Vulkan classes, which exist only with FEATURE_vulkan."""
     for relative in QT_GUI_BINARIES:
         try:
-            data = (prefix / relative).read_bytes()
+            stream = (prefix / relative).open("rb")
         except OSError:
             continue
-        return any(symbol in data for symbol in QT_VULKAN_SYMBOLS)
+        # Stream in chunks and keep a small overlap so a symbol that straddles
+        # a boundary is still found, without loading all of QtGui into memory.
+        with stream:
+            overlap = b""
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                if any(symbol in overlap + chunk for symbol in QT_VULKAN_SYMBOLS):
+                    return True
+                overlap = chunk[-64:]
+        return False
     return None
 
 
@@ -473,6 +481,14 @@ def command_doctor():
             )
         elif vulkan is True:
             rows.append(("Qt Vulkan", "ok", "compiled in"))
+        else:
+            rows.append(
+                (
+                    "Qt Vulkan",
+                    "check",
+                    "could not determine; confirm this Qt was built with Vulkan",
+                )
+            )
     try:
         runtime_stat = os.lstat(RUNTIME_DIR)
         validate_runtime_directory(runtime_stat)
