@@ -315,9 +315,36 @@ def sanitizer_scope(engine, mode):
     )
 
 
+LLVM_TOOLS = ("clang++", "clang", "clang-tidy", "clang-format", "clangd")
+LLVM_INSTALL_HINT = "brew install llvm"
+
+
+def validate_llvm(bin_directory):
+    """Prove the bin directory carries every tool the build and checks need.
+
+    ``brew --prefix llvm`` prints a path and exits 0 even when the formula is not
+    installed, so a resolved prefix is only usable once each tool is proven to
+    be an executable file; otherwise the bootstrap fails later inside CMake.
+    """
+    directory = Path(bin_directory)
+    missing = []
+    for name in LLVM_TOOLS:
+        candidate = directory / name
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            missing.append(name)
+    if missing:
+        raise RuntimeError(
+            f"LLVM toolchain at {directory} is missing executable "
+            f"{', '.join(missing)}; install it (`{LLVM_INSTALL_HINT}` on macOS) "
+            "or set LAPIS_LLVM_BIN to a complete LLVM bin directory"
+        )
+    return directory
+
+
 def default_llvm():
+    """Resolve an LLVM bin directory and refuse an incomplete toolchain."""
     if os.environ.get("LAPIS_LLVM_BIN"):
-        return Path(os.environ["LAPIS_LLVM_BIN"])
+        return validate_llvm(Path(os.environ["LAPIS_LLVM_BIN"]))
     if platform.system() == "Darwin":
         brew = shutil.which("brew")
         if brew:
@@ -343,8 +370,8 @@ def default_llvm():
                 raise RuntimeError(
                     f"Cannot run Homebrew LLVM discovery: {error}"
                 ) from error
-            return Path(result.stdout.strip()) / "bin"
-    return Path("/usr/bin")
+            return validate_llvm(Path(result.stdout.strip()) / "bin")
+    return validate_llvm(Path("/usr/bin"))
 
 
 def probe(engine, args):

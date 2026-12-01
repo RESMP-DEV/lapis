@@ -472,6 +472,33 @@ class ProbeTests(unittest.TestCase):
 
 
 class CompilerDiscoveryTests(unittest.TestCase):
+    def make_toolchain(self, *, skip=(), unexecutable=()):
+        """Create a fake LLVM prefix whose bin directory holds the named tools."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        prefix = Path(temporary.name) / "opt" / "llvm"
+        (prefix / "bin").mkdir(parents=True)
+        for name in probe.LLVM_TOOLS:
+            if name in skip:
+                continue
+            tool = prefix / "bin" / name
+            tool.write_text("#!/bin/sh\n")
+            tool.chmod(0o644 if name in unexecutable else 0o755)
+        return prefix
+
+    def discover_homebrew(self, prefix):
+        """Resolve default_llvm the way a successful `brew --prefix llvm` would."""
+        completed = subprocess.CompletedProcess(
+            ["/tools/brew", "--prefix", "llvm"], 0, f"{prefix}\n", ""
+        )
+        with (
+            patch.dict(os.environ, {"LAPIS_LLVM_BIN": ""}),
+            patch.object(probe.platform, "system", return_value="Darwin"),
+            patch.object(probe.shutil, "which", return_value="/tools/brew"),
+            patch.object(probe, "run_process", return_value=completed),
+        ):
+            return probe.default_llvm()
+
     def test_homebrew_failures_are_bounded_and_actionable(self):
         cases = [
             (subprocess.TimeoutExpired(["brew"], 15), "timed out after 15 seconds"),
@@ -492,6 +519,32 @@ class CompilerDiscoveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, message):
                     probe.default_llvm()
                 self.assertEqual(run.call_args.kwargs["timeout"], 15)
+
+    def test_complete_homebrew_toolchain_is_accepted(self):
+        prefix = self.make_toolchain()
+        self.assertEqual(self.discover_homebrew(prefix), prefix / "bin")
+
+    def test_missing_or_unexecutable_clangpp_names_tool_and_install_command(self):
+        cases = (
+            ("absent", self.make_toolchain(skip=("clang++",))),
+            ("unexecutable", self.make_toolchain(unexecutable=("clang++",))),
+        )
+        for label, prefix in cases:
+            with (
+                self.subTest(label),
+                self.assertRaisesRegex(
+                    RuntimeError, r"missing executable clang\+\+.*brew install llvm"
+                ),
+            ):
+                self.discover_homebrew(prefix)
+
+    def test_uninstalled_formula_prefix_is_rejected(self):
+        # brew prints this prefix and exits 0 even when llvm is not installed.
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        prefix = Path(temporary.name) / "opt" / "llvm"
+        with self.assertRaisesRegex(RuntimeError, r"clang\+\+.*brew install llvm"):
+            self.discover_homebrew(prefix)
 
     def test_explicit_compilers_bypass_discovery(self):
         with (
