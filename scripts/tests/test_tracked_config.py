@@ -24,7 +24,13 @@ class TrackedConfig(unittest.TestCase):
             check=False,
         )
         if result.returncode != 0:
-            self.skipTest("lapis.json is not committed in this checkout")
+            # lapis.json is tracked. An unreadable file is the regression this
+            # guard exists for, so it fails here instead of skipping green.
+            self.fail(
+                "lapis.json must be tracked and readable: 'git show "
+                f"HEAD:lapis.json' exited with {result.returncode}: "
+                f"{result.stderr.strip()}"
+            )
         config = json.loads(result.stdout)
         self.assertEqual(config.get("keybindings", {}), {})
         # Appearance and sidebar choices are per-user state, not project config.

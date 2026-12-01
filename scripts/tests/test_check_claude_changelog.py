@@ -444,7 +444,18 @@ class CollectTests(unittest.TestCase):
             self.assertFalse(state_path.exists())
 
     def test_directory_sync_tolerates_an_unopenable_directory(self) -> None:
-        watcher._fsync_directory(Path("/nonexistent-lapis-directory"))
+        directory = Path("/nonexistent-lapis-directory")
+        self.assertFalse(directory.exists(), "the fixture path must not exist")
+        # The real path raises OSError inside the helper; the helper handles it.
+        self.assertIsNone(watcher._fsync_directory(directory))
+        # The same failure, forced, proves the helper reaches the open on that
+        # directory and swallows the error instead of skipping the sync.
+        with patch.object(
+            watcher.os, "open", side_effect=OSError("simulated permission denied")
+        ) as opener:
+            self.assertIsNone(watcher._fsync_directory(directory))
+        opener.assert_called_once()
+        self.assertEqual(Path(opener.call_args.args[0]), directory)
 
     def test_new_release_is_reported_then_cleared_by_record(self) -> None:
         newer = FEED.replace(

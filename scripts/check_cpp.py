@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,41 @@ TOOL_NAMES = (
     "cppcheck",
     "cmake",
     "ctest",
+)
+# The CMake sources that define the CTest suites of each build scope. A suite
+# that is defined but never registered is a coverage gap, not a pass.
+BASE_SUITE_FILES = (
+    "CMakeLists.txt",
+    "adapters/claude/CMakeLists.txt",
+    "services/session/CMakeLists.txt",
+)
+DESKTOP_SUITE_FILES = BASE_SUITE_FILES + ("apps/desktop/CMakeLists.txt",)
+# These suites need an authorized native GUI run. With
+# LAPIS_NATIVE_GUI_TESTS=OFF they are registered but disabled on macOS, and
+# terminal-render is not registered at all; the receipt names them instead of
+# counting them as a pass.
+NATIVE_GUI_SUITES = (
+    "appearance-input",
+    "terminal-keys-mac",
+    "terminal-render",
+    "tools-ui",
+    "ui-preview",
+    "workspace",
+    "workspace-remote-hooks",
+    "workspace-retired-plans",
+    "workspace-updates-off",
+)
+# Registered only on Apple.
+APPLE_ONLY_SUITES = ("sound-decode",)
+# How many missing suites a diagnostic names before it only counts the rest.
+NAMED_GAP_LIMIT = 8
+ADD_TEST_PATTERN = re.compile(r"add_test\(\s*NAME\s+([A-Za-z0-9_.-]+)")
+CTEST_TEST_LINE = re.compile(
+    r"^\s*(?:\d+/\d+\s+)?Test\s+#\d+:\s+(?P<suite>\S+)\s+(?P<status>.*)$"
+)
+CTEST_ELAPSED = re.compile(r"\s+[\d.]+\s+sec\s*$")
+NATIVE_GUI_CACHE = re.compile(
+    r"^LAPIS_NATIVE_GUI_TESTS:BOOL=(ON|TRUE|1|YES)$", re.MULTILINE
 )
 
 
@@ -292,7 +328,7 @@ def _run_gate(tools, arguments, log_dir):
 
     # CTest owns real GUI fixtures. Keep it serial and separate from the
     # analyzer pool so non-GUI tests cannot starve frame-driven inputs.
-    results.append(run("ctest", [tools["ctest"], "--preset", arguments.mode], log_dir))
+    results.append(_run_ctest(tools, arguments.mode, log_dir))
     if not results[-1]["passed"]:
         return results
 
@@ -313,6 +349,133 @@ def _run_gate(tools, arguments, log_dir):
         for future in futures:
             results.append(future.result())
     return results
+
+
+def _run_ctest(tools, mode, log_dir):
+    """Run CTest and refuse a green verdict when a required suite did not run."""
+    result = run("ctest", [tools["ctest"], "--preset", mode], log_dir)
+    log_path = log_dir / "ctest.log"
+    try:
+        output = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return result
+    passed, diagnostic, suites = _ctest_verdict(mode)(output)
+    result["ctest_suites"] = suites
+    if not passed and result["passed"]:
+        # The command itself succeeded, so only the coverage can refuse the
+        # verdict; a failed run keeps its own diagnostic.
+        result["passed"] = False
+        result["diagnostic"] = diagnostic
+        print(f"FAIL ctest coverage: {diagnostic}", flush=True)
+    return result
+
+
+def _ctest_statuses(output):
+    """Read the per-suite status CTest printed for the run."""
+    statuses = {}
+    for line in output.splitlines():
+        match = CTEST_TEST_LINE.match(line)
+        if not match:
+            continue
+        status = CTEST_ELAPSED.sub("", match.group("status")).strip()
+        statuses[match.group("suite")] = status.lstrip(".").strip()
+    return statuses
+
+
+def _suite_ran(status):
+    """A suite ran when CTest reported its outcome, not a skip."""
+    if not status:
+        return False
+    return "Not Run" not in status and "Skipped" not in status
+
+
+def _defined_suites(mode):
+    """The CTest suites this build scope defines in CMake."""
+    files = DESKTOP_SUITE_FILES if mode == "desktop" else BASE_SUITE_FILES
+    suites = set()
+    for name in files:
+        try:
+            text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        suites.update(ADD_TEST_PATTERN.findall(text))
+    return suites
+
+
+def _native_gui_tests_enabled(mode):
+    """Whether the build asked for the native GUI suites."""
+    cache = ROOT / "build" / mode / "CMakeCache.txt"
+    try:
+        text = cache.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(NATIVE_GUI_CACHE.search(text))
+
+
+def _configuration_exclusions(mode):
+    """Suites this configuration deliberately does not run, with the cause."""
+    exclusions = {}
+    if not _native_gui_tests_enabled(mode):
+        for suite in NATIVE_GUI_SUITES:
+            exclusions[suite] = (
+                "LAPIS_NATIVE_GUI_TESTS=OFF: the native GUI suites are not "
+                "enabled or registered by this configuration"
+            )
+    if sys.platform != "darwin":
+        for suite in APPLE_ONLY_SUITES:
+            exclusions[suite] = "Apple-only suite: not registered on this platform"
+    return exclusions
+
+
+def _ctest_suite_report(mode, output):
+    """Account for every suite this build defines: what ran, what did not."""
+    statuses = _ctest_statuses(output)
+    defined = _defined_suites(mode)
+    exclusions = _configuration_exclusions(mode)
+    ran = []
+    failed = []
+    gaps = []
+    excused = []
+    for suite in sorted(defined | set(statuses)):
+        status = statuses.get(suite)
+        if status is None:
+            outcome = {"suite": suite, "status": "not registered"}
+        else:
+            outcome = {"suite": suite, "status": status}
+        if status is not None and _suite_ran(status):
+            ran.append(suite)
+            if "Failed" in status or "Timeout" in status:
+                failed.append(suite)
+            continue
+        reason = exclusions.get(suite)
+        if reason:
+            excused.append({**outcome, "excluded_by": reason})
+        else:
+            gaps.append(outcome)
+    return {
+        "ran": ran,
+        "failed": failed,
+        "not_run": gaps,
+        "excluded_by_configuration": excused,
+    }
+
+
+def _ctest_verdict(mode):
+    """Refuse a green CTest verdict when a required suite did not run."""
+
+    def verdict(output):
+        suites = _ctest_suite_report(mode, output)
+        gaps = suites["not_run"]
+        if gaps:
+            names = ", ".join(
+                f"{gap['suite']} ({gap['status']})" for gap in gaps[:NAMED_GAP_LIMIT]
+            )
+            if len(gaps) > NAMED_GAP_LIMIT:
+                names += f", and {len(gaps) - NAMED_GAP_LIMIT} more"
+            return False, f"CTest did not run required suites: {names}", suites
+        return True, None, suites
+
+    return verdict
 
 
 def _analysis_tasks(tools, arguments, log_dir):

@@ -1,6 +1,7 @@
 """Run non-GUI repository quality checks and write an aggregate receipt."""
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -21,6 +22,16 @@ RECEIPT_SCHEMA_VERSION = 1
 MAX_WORKERS = 4
 FOCUSED_REPORT_DIRNAME = "quality-focused"
 REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
+# A verbose unittest run names every skipped test and its reason. The lines
+# are read from the log so a green run cannot hide the tests that did not run.
+ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*m")
+TEST_IDENTIFIER = re.compile(
+    r"^(?P<identifier>\S+ \([^()]+\))(?:\s*\.\.\.)?"
+    r"(?:\s+(?:ok|FAIL|ERROR|skipped)\b.*)?$"
+)
+SKIPPED_LINE = re.compile(r"^(?P<description>.*?)\s\.\.\.\s+skipped\s+(?P<reason>.+)$")
+# A test that skips while it runs prints its status on the next line.
+BARE_SKIPPED_LINE = re.compile(r"^skipped\s+(?P<reason>.+)$")
 PYTHON_CHECK_DIRECTORIES = ("apps", "scripts", "tools")
 TEST_MODULE_PATTERN = re.compile(r"test_.*\.py")
 PYTHON_TEST_PROGRAM = """import sys, unittest
@@ -252,24 +263,77 @@ def run_quality_checks(
         # Focused mode omits unittest when no modules were selected instead of
         # falling back to full-suite discovery.
         if test_modules:
-            tasks.append(
-                lambda: _run_guarded(
-                    "python-unittests",
-                    [python_executable, "-m", "unittest", "-v", *test_modules],
-                    report_dir,
-                    root,
-                )
-            )
+            command = [python_executable, "-m", "unittest", "-v", *test_modules]
         else:
-            tasks.append(
-                lambda: _run_guarded(
-                    "python-unittests",
-                    [python_executable, "-c", PYTHON_TEST_PROGRAM],
-                    report_dir,
-                    root,
-                )
+            command = [python_executable, "-c", PYTHON_TEST_PROGRAM]
+        tasks.append(
+            lambda: _record_skipped_tests(
+                _run_guarded("python-unittests", command, report_dir, root),
+                report_dir,
             )
+        )
     return _run_tasks(tasks, jobs)
+
+
+def parse_skipped_tests(output):
+    """Read the skipped tests and their reasons from a verbose unittest log."""
+    skipped = []
+    identifier = None
+    for line in ANSI_PATTERN.sub("", output).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        match = SKIPPED_LINE.match(stripped)
+        if match:
+            description = match.group("description").strip()
+            candidate = TEST_IDENTIFIER.match(description)
+            name = (
+                candidate.group("identifier")
+                if candidate
+                else (identifier or description)
+            )
+            skipped.append(
+                {"test": name, "reason": _reason_text(match.group("reason"))}
+            )
+            identifier = None
+            continue
+        bare = BARE_SKIPPED_LINE.match(stripped)
+        if bare:
+            skipped.append(
+                {
+                    "test": identifier or stripped,
+                    "reason": _reason_text(bare.group("reason")),
+                }
+            )
+            identifier = None
+            continue
+        candidate = TEST_IDENTIFIER.match(stripped)
+        if candidate:
+            identifier = candidate.group("identifier")
+    return skipped
+
+
+def _reason_text(reason):
+    """Unwrap the repr unittest writes around a skip reason."""
+    try:
+        value = ast.literal_eval(reason)
+    except (ValueError, SyntaxError):
+        return reason
+    return value if isinstance(value, str) else reason
+
+
+def _record_skipped_tests(result, report_dir):
+    """Name the tests that did not run, so a green run cannot hide them."""
+    try:
+        output = (report_dir / "python-unittests.log").read_text(
+            encoding="utf-8", errors="replace"
+        )
+    except OSError:
+        output = ""
+    skipped = parse_skipped_tests(output)
+    result["skipped_count"] = len(skipped)
+    result["skipped_tests"] = skipped
+    return result
 
 
 def _ruff_tasks(tools, root, report_dir, targets):
@@ -340,6 +404,9 @@ def find_source_revision(root, report_dir, git_executable):
 def write_receipt(
     path, source_revision, results, scope, *, source_dirty=None, selection=None
 ):
+    skipped = []
+    for result in results:
+        skipped.extend(result.get("skipped_tests", []))
     receipt = {
         "schema_version": RECEIPT_SCHEMA_VERSION,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
@@ -348,6 +415,7 @@ def write_receipt(
         "source_dirty": source_dirty,
         "scope": scope,
         "passed": bool(results) and all(result["passed"] for result in results),
+        "skipped_tests": {"count": len(skipped), "tests": skipped},
         "checks": results,
     }
     if selection is not None:

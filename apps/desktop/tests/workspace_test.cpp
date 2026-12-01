@@ -768,6 +768,13 @@ bool waitFor(const std::function<bool()>& condition, int milliseconds) {
     return condition();
 }
 
+// A deliberate pause that always runs for the whole budget. The name states
+// that the wait is bounded and that the budget is a timeout, so a sleep
+// cannot hide inside a condition that never becomes true.
+void boundedWaitTimeout(int timeout_ms) {
+    waitFor([] { return false; }, timeout_ms);
+}
+
 // The choices Tab's move log beside a registry holds.
 int loggedChoices(const QString& storagePath) {
     QFile log(QFileInfo(storagePath).dir().filePath(QStringLiteral("tab_away.jsonl")));
@@ -1834,7 +1841,7 @@ void outputEstimate() {
     item.startLive(directory.filePath(QStringLiteral("absent.sock")),
                    {QStringLiteral("/usr/bin/true"), {}, directory.path()},
                    lapis::session::wire::AttachMode::reconnect);
-    waitFor([] { return false; }, 300);
+    boundedWaitTimeout(300);
     require(item.connectionState() == QStringLiteral("disconnected"), "no service in fixture");
     item.setConnection(QStringLiteral("ready"), true);
     const auto snapshot = item.snapshot();
@@ -2965,7 +2972,7 @@ for n, line in enumerate(sys.stdin, 1):
             require(waitFor([&] { return shows(claude, done); }, 15000),
                     "the remote Claude Code stand-in finishes its output");
             if (turn <= 2) {
-                waitFor([&] { return false; }, 300);
+                boundedWaitTimeout(300);
                 require(pings.value(claude->agentId()) == 0 &&
                             claude->statusKind() == QStringLiteral("working"),
                         "malformed or oversized background work cannot finish a remote turn");
@@ -3912,9 +3919,7 @@ void unseenAgentsDecodeNothing() {
                     waitFor([&] { return agent->inputReady() && shows(QStringLiteral("ready")); },
                             10000),
                 "it starts");
-        const auto idle = [](int milliseconds) {
-            static_cast<void>(waitFor([] { return false; }, milliseconds));
-        };
+        const auto idle = [](int milliseconds) { boundedWaitTimeout(milliseconds); };
         const auto before = agent->decodedScreens();
         agent->sendText("one\n");
         idle(2500);
@@ -4898,24 +4903,24 @@ void alertsChimeWhileAnAgentWaits() {
     request(true);
     // Requests share the one finished-turn cue, and it does not repeat.
     ping("marked");
-    waitFor([] { return false; }, 300);
+    boundedWaitTimeout(300);
     require(played == std::vector<lapis::desktop::Chime>{lapis::desktop::Chime::finished},
             "a request chimes once with the finished-turn cue");
     for (const auto* again : {"waiting", "repeat"}) {
         played.clear();
-        waitFor([] { return false; }, 60);
+        boundedWaitTimeout(60);
         ping(again);
         require(played.empty(), "an agent already unseen, or a request already marked, is quiet");
     }
 
     played.clear();
-    waitFor([] { return false; }, 60);
+    boundedWaitTimeout(60);
     ping("looking");
     require(played.empty(), "nothing plays for the agent being looked at");
     request(false);
 
     played.clear();
-    waitFor([] { return false; }, 60);
+    boundedWaitTimeout(60);
     ping("marked");
     require(played == std::vector{lapis::desktop::Chime::finished}, "a finished turn chimes once");
 
@@ -4942,7 +4947,7 @@ void alertsChimeWhileAnAgentWaits() {
         // changed, so the chime path can never dereference a null item.
         require(!seen.unchanged(nullptr), "an item never on screen counts as changed");
         played.clear();
-        waitFor([] { return false; }, 60);
+        boundedWaitTimeout(60);
         show("\x1b[5;1H5h 54%"); // the status line ticks
         finish();
         require(
@@ -4964,7 +4969,7 @@ void alertsChimeWhileAnAgentWaits() {
             "new output chimes, and the decision names the agent and its mark");
         // The quiet path for the agent being looked at reaches the log too,
         // and what is on its screen then counts as seen.
-        waitFor([] { return false; }, 60);
+        boundedWaitTimeout(60);
         show("\x1b[2;1Hwatched as it ended");
         played.clear();
         ping("looking");
@@ -4981,7 +4986,7 @@ void alertsChimeWhileAnAgentWaits() {
         seen.see(&agent);
         show("\x1b[3;1Hchanged below the lone rule");
         played.clear();
-        waitFor([] { return false; }, 60);
+        boundedWaitTimeout(60);
         finish();
         require(played == std::vector{lapis::desktop::Chime::finished},
                 "a lone rule truncates nothing: output below it still chimes");
@@ -4993,7 +4998,7 @@ void alertsChimeWhileAnAgentWaits() {
         seen.see(&agent);
         show("\x1b[5;1H5h 54%");
         played.clear();
-        waitFor([] { return false; }, 60);
+        boundedWaitTimeout(60);
         finish();
         require(played.empty() && lines.back().value(QStringLiteral("decision")).toString() ==
                                       QStringLiteral("quiet: nothing new since you looked"),
@@ -5023,9 +5028,9 @@ void alertsChimeWhileAnAgentWaits() {
     std::vector<QJsonObject> quiet_lines;
     alerts.setLog([&quiet_lines](const QJsonObject& entry) { quiet_lines.push_back(entry); });
     request(true);
-    waitFor([] { return false; }, 60);
+    boundedWaitTimeout(60);
     ping("marked");
-    waitFor([] { return false; }, 300);
+    boundedWaitTimeout(300);
     require(played.empty() && !quiet_lines.empty() &&
                 quiet_lines.back().value(QStringLiteral("kind")).toString() ==
                     QStringLiteral("chime") &&
