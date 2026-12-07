@@ -180,6 +180,16 @@ def focused_scope(test_modules, source_paths):
     return " ".join(parts)
 
 
+def debug_hooks_result(report_dir):
+    """Run the debug hook index check; the index must match the tree."""
+    return _run_guarded(
+        "debug-hooks",
+        [sys.executable, str(ROOT / "scripts" / "check_debug_hooks.py"), "--json"],
+        report_dir,
+        ROOT,
+    )
+
+
 def check_instruction_link(root):
     path = root / "CLAUDE.md"
     target = root / "AGENTS.md"
@@ -481,13 +491,15 @@ def main():
         results = [
             revision_result,
             source_status,
+            debug_hooks_result(report_dir),
             *run_quality_checks(ROOT, report_dir, tools, arguments.jobs),
         ]
         receipt = write_receipt(
             report_dir / "receipt.json",
             source_revision,
             results,
-            "Non-GUI quality gate: repository contracts, diff hygiene, Python lint and format, and script unit tests.",
+            "Non-GUI quality gate: repository contracts, the debug hook index, "
+            "diff hygiene, Python lint and format, and script unit tests.",
             source_dirty=source_dirty,
         )
         print(
@@ -548,6 +560,7 @@ def _run_focused(parser, arguments):
         results = [
             revision_result,
             source_status,
+            debug_hooks_result(report_dir),
             *run_quality_checks(
                 ROOT,
                 report_dir,
