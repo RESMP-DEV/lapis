@@ -591,10 +591,11 @@ LiveConnection::LiveConnection(Agent& document, QString endpoint, const session:
             QStringList{QStringLiteral("--size"),
                         QStringLiteral("%1x%2").arg(launch.size.columns).arg(launch.size.rows)} +
             service_arguments_;
-    if (launch.agent == session::AgentMode::codex)
-        service_arguments_.prepend(QStringLiteral("--codex"));
-    else if (launch.agent == session::AgentMode::claude)
-        service_arguments_.prepend(QStringLiteral("--claude"));
+    // The session service reads the agent mode from the shared flag table; a
+    // plain terminal runs without a flag.
+    const auto agent_flag = session::agent_mode_flag(launch.agent);
+    if (!agent_flag.isEmpty())
+        service_arguments_.prepend(agent_flag);
     connect(&handshake_, &QTimer::timeout, this,
             [this] { fail(QStringLiteral("Session synchronization timed out")); });
     connect(&retry_, &QTimer::timeout, this, [this] { connectSocket(); });

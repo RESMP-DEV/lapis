@@ -200,16 +200,12 @@ session::AgentMode launchMode(const HarnessDescriptor& harness) {
     return session::AgentMode::terminal;
 }
 
+// The CLI an agent mode names, from the catalog: the shared table's name is
+// the catalog's id. A plain terminal names no CLI in the catalog, so it keeps
+// no harness id.
 QString harness_id(session::AgentMode mode) {
-    const auto& catalog = harnesses();
-    const auto found =
-        std::find_if(catalog.begin(), catalog.end(), [&](const HarnessDescriptor& harness) {
-            return (mode == session::AgentMode::codex &&
-                    harness.adapter == HarnessAdapter::codex) ||
-                   (mode == session::AgentMode::claude &&
-                    harness.adapter == HarnessAdapter::claude);
-        });
-    return found == catalog.end() ? QString() : found->id;
+    const auto* harness = find_harness(session::agent_mode_name(mode));
+    return harness == nullptr ? QString() : harness->id;
 }
 
 // Three approval modes, and the flags each CLI takes for them (checked
@@ -2288,7 +2284,7 @@ QJsonObject Workspace::agentRecord(const AgentRecord& agent, const QString& id,
                                   {"program", agent.launch.program},
                                   {"harness", agent.harness},
                                   {"mode", agent.launch.agent == session::AgentMode::claude
-                                               ? QStringLiteral("claude")
+                                               ? session::agent_mode_name(session::AgentMode::claude)
                                                : QString()},
                                   {"resumeThread", resume},
                                   {"arguments", QJsonArray::fromStringList(agent.launch.arguments)},
@@ -3437,8 +3433,9 @@ Workspace::readAgent(const QJsonObject& object, const QSet<QString>& taken) cons
     const auto id = object.value(QStringLiteral("id")).toString();
     const auto title = object.value(QStringLiteral("title")).toString();
     const auto harness = object.value(QStringLiteral("harness")).toString(QStringLiteral("codex"));
-    if (!find_harness(harness) || (object.contains(QStringLiteral("harness")) &&
-                                   !object.value(QStringLiteral("harness")).isString()))
+    const auto* descriptor = find_harness(harness);
+    if (descriptor == nullptr || (object.contains(QStringLiteral("harness")) &&
+                                  !object.value(QStringLiteral("harness")).isString()))
         throw std::runtime_error("Invalid agent harness");
     AgentRecord agent{object.value(QStringLiteral("category")).toString(),
                       object.value(QStringLiteral("endpoint")).toString(),
@@ -3446,8 +3443,7 @@ Workspace::readAgent(const QJsonObject& object, const QSet<QString>& taken) cons
                        {},
                        object.value(QStringLiteral("directory")).toString(),
                        {100, 30},
-                       harness == QStringLiteral("codex") ? session::AgentMode::codex
-                                                          : session::AgentMode::terminal},
+                       launchMode(*descriptor)},
                       harness};
     const auto resume = object.value(QStringLiteral("resumeThread")).toString();
     if ((object.contains(QStringLiteral("resumeThread")) &&
@@ -3476,11 +3472,14 @@ Workspace::readAgent(const QJsonObject& object, const QSet<QString>& taken) cons
     // "account" named a retired lapis-managed plan; it is ignored and
     // dropped on the next save, and the agent uses its machine's own
     // sign-in from its next start (see prepareStart).
-    // Claude agents saved before the service adapter ran as terminals; the
-    // launch must match the one their running service was created with.
-    if (harness == QStringLiteral("claude") &&
-        object.value(QStringLiteral("mode")).toString() == QStringLiteral("claude"))
-        agent.launch.agent = session::AgentMode::claude;
+    // The catalog's adapter names the mode a CLI runs in. Claude agents
+    // saved before the service adapter ran as terminals; the launch must
+    // match the one their running service was created with, and the
+    // registry's mode field says which Claude agents the adapter owns.
+    if (agent.launch.agent == session::AgentMode::claude &&
+        object.value(QStringLiteral("mode")).toString() !=
+            session::agent_mode_name(session::AgentMode::claude))
+        agent.launch.agent = session::AgentMode::terminal;
     if (QUuid(id).isNull() || taken.contains(id) || !validName(title) ||
         std::none_of(categories_.begin(), categories_.end(),
                      [&](const auto& category) { return category.id == agent.category; }) ||

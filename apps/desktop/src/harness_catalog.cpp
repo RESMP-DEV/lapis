@@ -1,5 +1,7 @@
 #include "harness_catalog.hpp"
 
+#include "launch_spec.hpp"
+
 #include <QDir>
 #include <QStandardPaths>
 
@@ -113,6 +115,20 @@ const std::vector<HarnessDescriptor>& harnesses() {
     };
 
     return catalog;
+}
+
+QString harness_adapter_name(HarnessAdapter adapter) {
+    // The adapter names the CLI an agent mode runs, so the catalog and the
+    // session's agent-mode table speak one vocabulary.
+    switch (adapter) {
+    case HarnessAdapter::codex:
+        return session::agent_mode_name(session::AgentMode::codex);
+    case HarnessAdapter::claude:
+        return session::agent_mode_name(session::AgentMode::claude);
+    case HarnessAdapter::terminal:
+        return session::agent_mode_name(session::AgentMode::terminal);
+    }
+    return session::agent_mode_name(session::AgentMode::terminal);
 }
 
 const HarnessDescriptor* find_harness(const QString& id) {

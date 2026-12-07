@@ -486,6 +486,21 @@ Attention attachment identities remain separate from source epochs so delayed
 input cannot target a reused request. Codex and Claude qualification is pinned
 to the installed binary/version and request kind actually exercised.
 
+### Agent-mode identity and debug hooks
+
+The CLI identity of an agent mode, the option a person types, and the flag the
+session service reads live in one table, `agent_mode_identities` in
+`services/session/include/lapis/session/launch_spec.hpp`. The desktop, the
+service, and the launch qualification script all read it, so a renamed mode
+cannot drift between them. `services/session/src/launch_spec.hpp` is a
+forwarding header for that table, never a second copy.
+
+Every debug hook is indexed in [debugging](debugging.md) and enforced by
+`scripts/check_debug_hooks.py`, which `just quality` runs: a switch added
+without an index row fails the gate, and an index row whose switch is gone
+fails it too. The check compares identifiers, not line numbers, so the file
+and line it prints are where the hook lives today.
+
 ### Attention and keyboard ownership
 
 Only desktop focus policy assigns keyboard ownership. Agent output can request

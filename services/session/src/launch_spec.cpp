@@ -44,6 +44,55 @@ void validate_agent(const LaunchSpec& launch) {
     throw std::invalid_argument("Unknown agent integration mode");
 }
 } // namespace
+
+// The agent-mode table is the only place the mode names, the person's
+// options and the service's flags are written. These accessors read it, so
+// the desktop, the service and the qualification script cannot drift apart.
+namespace {
+const AgentModeIdentity* identity_for(AgentMode mode) {
+    for (const auto& identity : agent_mode_identities) {
+        if (identity.mode == mode)
+            return &identity;
+    }
+    return nullptr;
+}
+QString table_text(const char* value) {
+    return value == nullptr ? QString() : QString::fromUtf8(value);
+}
+} // namespace
+
+QString agent_mode_name(AgentMode mode) {
+    const auto* identity = identity_for(mode);
+    return identity == nullptr ? QString() : table_text(identity->name);
+}
+
+QString agent_mode_option(AgentMode mode) {
+    const auto* identity = identity_for(mode);
+    return identity == nullptr ? QString() : table_text(identity->option);
+}
+
+QString agent_mode_flag(AgentMode mode) {
+    const auto* identity = identity_for(mode);
+    return identity == nullptr ? QString() : table_text(identity->flag);
+}
+
+std::optional<AgentMode> agent_mode_from_flag(const QString& flag) {
+    for (const auto& identity : agent_mode_identities) {
+        const auto value = table_text(identity.flag);
+        if (!value.isEmpty() && value == flag)
+            return identity.mode;
+    }
+    return std::nullopt;
+}
+
+std::optional<AgentMode> agent_mode_from_option(const QString& option) {
+    for (const auto& identity : agent_mode_identities) {
+        const auto value = table_text(identity.option);
+        if (!value.isEmpty() && value == option)
+            return identity.mode;
+    }
+    return std::nullopt;
+}
 LaunchSpec validate_launch(LaunchSpec launch) {
     validate_agent(launch);
     qsizetype bytes = 0;
