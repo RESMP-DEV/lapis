@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "app_paths.hpp"
 #include "category_colors.hpp"
+#include "workspace_launch.hpp"
 
 #include <QColor>
 #include <QDebug>
@@ -903,8 +904,7 @@ void Config::load_agent_defaults(const QJsonValue& value) {
     agent_defaults_.harness = text(section.value(QStringLiteral("harness")));
     agent_defaults_.folder = text(section.value(QStringLiteral("folder")));
     const auto mode = text(section.value(QStringLiteral("mode")));
-    if (mode == QLatin1String("edits") || mode == QLatin1String("auto") ||
-        mode == QLatin1String("full"))
+    if (validApprovalMode(mode))
         agent_defaults_.mode = mode;
     const auto machines = section.value(QStringLiteral("machines")).toObject();
     for (auto it = machines.begin(); it != machines.end() && it.key().size() <= 128; ++it) {
@@ -960,8 +960,7 @@ bool Config::setSetting(const QString& path, const QVariant& value) {
         stored = text.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(text);
     } else if (section_name == QLatin1String("newAgent") && key == QLatin1String("mode")) {
         const auto mode = value.toString();
-        if (!mode.isEmpty() && mode != QLatin1String("edits") && mode != QLatin1String("auto") &&
-            mode != QLatin1String("full"))
+        if (!mode.isEmpty() && !validApprovalMode(mode))
             return false;
         stored = mode.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(mode);
     } else if ((section_name == QLatin1String("nextPrompt") && key == QLatin1String("auto")) ||

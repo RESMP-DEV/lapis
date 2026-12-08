@@ -465,19 +465,19 @@ class Workspace final : public QObject {
     // The visual view's conversation: the stage sets its path to an agent's
     // conversationFile() while that agent shows as a thread.
     Q_PROPERTY(QObject* transcript READ transcript CONSTANT)
-    // Counts the CLIs' model lists changing; bindings that read
-    // availableHarnesses or pickerModels name it to follow them.
     Q_PROPERTY(int modelsRevision READ modelsRevision NOTIFY modelsChanged)
+    Q_PROPERTY(QString defaultApprovalMode READ defaultApprovalMode CONSTANT)
   public:
     explicit Workspace(WorkspaceMode mode = WorkspaceMode::live, WorkspaceOptions options = {});
     ~Workspace() override;
     [[nodiscard]] bool fixtureMode() const { return fixture_mode_; }
     [[nodiscard]] QString homeDirectory() const;
     Q_INVOKABLE [[nodiscard]] QVariantList availableHarnesses() const;
+    Q_INVOKABLE [[nodiscard]] QVariantList approvalModes() const;
     [[nodiscard]] std::vector<ModelChoice> modelChoices(const QString& harness) const;
-    // The visual view's model picker for a CLI (picker_models over
-    // modelChoices): every entry, each {id, name, resolved, levels: [{effort,
-    // id}]}, a family's levels carrying the id that selects each.
+    // The visual view's model picker for a CLI (picker_models over modelChoices); each
+    // {id, name, resolved, levels: [{effort,id}]}, family levels carrying selecting id;
+    // approvalModes is {id,label}.
     Q_INVOKABLE [[nodiscard]] QVariantList pickerModels(const QString& harness) const;
     // What an agent runs before its conversation file reports it, for the
     // visual view's bar (TranscriptModel's shown `started`): {model, effort,
@@ -544,9 +544,9 @@ class Workspace final : public QObject {
     Q_INVOKABLE bool resumeAgent(const QString& directory, const QString& title,
                                  const QString& harness, const QString& conversation,
                                  const QString& mode = {}, const QString& prefill = {});
-    // The config's new-agent defaults, for the forms: harness, folder, and
-    // the folder on each ssh machine.
+    // The config's new-agent defaults: harness, folder, and each ssh machine's folder.
     Q_INVOKABLE [[nodiscard]] QVariantMap agentDefaults() const;
+    [[nodiscard]] QString defaultApprovalMode() const;
     // Where an agent is: its category's name, its ssh machine (or ""), and
     // its folder as the card shows it ("~/x", or "host:~/x" over ssh).
     Q_INVOKABLE [[nodiscard]] QVariantMap agentPlace(const QString& id) const;

@@ -520,7 +520,8 @@ ApplicationWindow {
     function resumeConversation(conversation) {
         const defaults = workspace.agentDefaults()
         const mode = window.lastMode.length > 0 ? window.lastMode :
-                     defaults.mode && defaults.mode.length > 0 ? defaults.mode : "full"
+                     defaults.mode && defaults.mode.length > 0 ? defaults.mode :
+                     workspace.defaultApprovalMode
         workspace.resumeAgent(conversation.directory, projectTitle(conversation.directory),
                               conversation.harness, conversation.id, mode)
     }
@@ -925,7 +926,8 @@ ApplicationWindow {
                        defaults.folder
         agentDirectoryField.text = (folder.length > 0 ? folder.replace(/\/+$/, "") : workspace.homeDirectory) + "/"
         agentDialog.preferredMode = window.lastMode.length > 0 ? window.lastMode :
-                                    defaults.mode && defaults.mode.length > 0 ? defaults.mode : "full"
+                                    defaults.mode && defaults.mode.length > 0 ? defaults.mode :
+                                    workspace.defaultApprovalMode
         openFresh(agentDialog)
     }
     // Command-W, as in a browser: the side terminal's panel if it shows (its
@@ -1357,7 +1359,8 @@ ApplicationWindow {
             return
         const defaults = workspace.agentDefaults()
         const mode = window.lastMode.length > 0 ? window.lastMode :
-                     defaults.mode && defaults.mode.length > 0 ? defaults.mode : "full"
+                     defaults.mode && defaults.mode.length > 0 ? defaults.mode :
+                     workspace.defaultApprovalMode
         const title = (agent.title.length > 0 ? agent.title : "claude").slice(0, 73) + " (fork)"
         workspace.resumeAgent(workspace.agentFolder(agent.agentId), title, "claude", fork, mode, prefill)
     }
@@ -2113,6 +2116,8 @@ ApplicationWindow {
         values: config.settings
         defaults: config.defaults()
         harnesses: visible ? workspace.availableHarnesses().map(h => ({ id: h.id, name: h.name })) : []
+        approvalModes: workspace.approvalModes()
+        defaultApprovalMode: workspace.defaultApprovalMode
         fileBacked: config.fileBacked
         onVisualChosen: function(key, value) { config.setVisual(key, value) }
         onAppearanceChosen: function(mode) { config.setAppearance(mode) }
@@ -2179,15 +2184,13 @@ ApplicationWindow {
         // CLI without it uses its nearest, less access first, and the
         // preference returns on a CLI that has it.
         property string selectedModel: ""
-        property string preferredMode: "full"
+        property string preferredMode: workspace.defaultApprovalMode
         readonly property var selectedItem: harnesses.find(h => h.id === selectedHarness)
         readonly property string harnessName: selectedItem ? selectedItem.name : selectedHarness
         readonly property var modelChoices: selectedItem && selectedItem.models ? selectedItem.models : []
         readonly property var chosenModel: modelChoices.find(m => m.id === selectedModel)
                                            || modelChoices.find(m => m.default) || modelChoices[0] || null
-        readonly property var modeOptions: [{id: "edits", name: qsTr("Accept edits")},
-                                            {id: "auto", name: qsTr("Auto")},
-                                            {id: "full", name: qsTr("Full access")}]
+        readonly property var modeOptions: workspace.approvalModes()
         function offers(mode) {
             return !!(selectedItem && selectedItem.modes && selectedItem.modes.some(m => m.id === mode))
         }
@@ -2433,7 +2436,7 @@ ApplicationWindow {
                         delegate: CommandButton {
                             required property var modelData
                             objectName: "mode_" + modelData.id
-                            text: modelData.name
+                            text: modelData.label
                             enabled: agentDialog.offers(modelData.id)
                             selected: modelData.id === agentDialog.selectedMode
                             Layout.fillWidth: true

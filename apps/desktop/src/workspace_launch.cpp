@@ -8,6 +8,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QObject>
 #include <QStandardPaths>
 #include <QUuid>
 #include <algorithm>
@@ -71,7 +72,7 @@ constexpr std::array mode_flags{
     ModeFlags{"agy", "edits", {"--mode", "accept-edits"}},
     ModeFlags{"agy", "full", {"--dangerously-skip-permissions"}},
 };
-constexpr std::array<std::pair<const char*, const char*>, 3> mode_names{
+constexpr std::array<ApprovalModeEntry, 3> kApprovalModes{
     {{"edits", "Accept edits"}, {"auto", "Auto"}, {"full", "Full access"}}};
 // Additional accepted spellings beyond the option tokens in mode_flags.
 constexpr std::array mode_aliases{
@@ -332,25 +333,41 @@ QString launch_mode(const AgentRequest& request, const QStringList& configured,
     }
     // Modeless requests may use a supported lower mode, but must not gain
     // more access than the configured preference just because a mode is absent.
-    constexpr std::array order{"edits", "auto", "full"};
-    const QString preferred = fallback.isEmpty() ? QStringLiteral("full") : fallback;
-    const auto at = static_cast<int>(
-        std::find(order.begin(), order.end(), preferred.toStdString()) - order.begin());
+    const auto& order = approvalModeTable();
+    const QString preferred =
+        fallback.isEmpty() ? QString::fromLatin1(default_approval_mode) : fallback;
+    const auto found = std::find_if(order.cbegin(), order.cend(), [&](const auto& entry) {
+        return preferred == QString::fromLatin1(entry.id);
+    });
+    const auto at = static_cast<int>(found - order.cbegin());
     if (at == static_cast<int>(order.size()))
         return {};
     for (const int index : {at, at - 1, at - 2})
         if (index >= 0 && index < static_cast<int>(order.size()) &&
-            !modeArguments(request.harness, QLatin1String(order[static_cast<std::size_t>(index)]))
+            !modeArguments(request.harness,
+                           QLatin1String(order[static_cast<std::size_t>(index)].id))
                  .isEmpty())
-            return QLatin1String(order[static_cast<std::size_t>(index)]);
+            return QLatin1String(order[static_cast<std::size_t>(index)].id);
     return {};
+}
+const std::array<ApprovalModeEntry, 3>& approvalModeTable() { return kApprovalModes; }
+QVariantList approvalModeChoices() {
+    QVariantList choices;
+    for (const auto& entry : kApprovalModes)
+        choices.append(QVariantMap{{QStringLiteral("id"), QString::fromLatin1(entry.id)},
+                                   {QStringLiteral("label"), QObject::tr(entry.name)}});
+    return choices;
+}
+bool validApprovalMode(const QString& mode) {
+    return std::any_of(kApprovalModes.cbegin(), kApprovalModes.cend(),
+                       [&](const auto& entry) { return mode == QLatin1String(entry.id); });
 }
 QVariantList harnessModes(const QString& harness) {
     QVariantList modes;
-    for (const auto& [mode, name] : mode_names)
-        if (!modeArguments(harness, QString::fromLatin1(mode)).isEmpty())
-            modes.append(QVariantMap{{QStringLiteral("id"), QString::fromLatin1(mode)},
-                                     {QStringLiteral("name"), QString::fromLatin1(name)}});
+    for (const auto& entry : kApprovalModes)
+        if (!modeArguments(harness, QString::fromLatin1(entry.id)).isEmpty())
+            modes.append(QVariantMap{{QStringLiteral("id"), QString::fromLatin1(entry.id)},
+                                     {QStringLiteral("name"), QObject::tr(entry.name)}});
     return modes;
 }
 // A conversation id a CLI's resume option takes; never an option itself.

@@ -1,6 +1,7 @@
 #include "harness_models.hpp"
 #include "transcript.hpp"
 #include "workspace.hpp"
+#include "workspace_launch.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -580,6 +581,43 @@ cat >/dev/null
     require(workspace.agentModel(QStringLiteral("remote-plain")).isEmpty(),
             "a remote agent with no model: this Mac's default is not that machine's");
 }
+
+// The approval-mode table owns the three ids, their order and the default,
+// and every CLI's supported modes follow that same order.
+void shares_approval_mode_table() {
+    const auto& table = lapis::desktop::approvalModeTable();
+    QStringList ordered;
+    for (const auto& entry : table) {
+        ordered << QString::fromLatin1(entry.id);
+        require(lapis::desktop::validApprovalMode(QString::fromLatin1(entry.id)),
+                "each table entry is valid");
+    }
+    require(ordered == QStringList({QStringLiteral("edits"), QStringLiteral("auto"),
+                                    QStringLiteral("full")}),
+            "canonical approval-mode order");
+    require(lapis::desktop::default_approval_mode == "full" &&
+                lapis::desktop::validApprovalMode(QStringLiteral("full")),
+            "default approval mode is valid");
+    require(!lapis::desktop::validApprovalMode(QStringLiteral("yolo")) &&
+                !lapis::desktop::validApprovalMode(QString()),
+            "unknown and empty modes are rejected");
+
+    lapis::desktop::Workspace workspace(lapis::desktop::WorkspaceMode::fixture);
+    require(workspace.defaultApprovalMode() == QStringLiteral("full"),
+            "Workspace exports the canonical default");
+    const auto choices = workspace.approvalModes();
+    require(choices == lapis::desktop::approvalModeChoices() && choices.size() == 3,
+            "Workspace exports the canonical choice list");
+    for (const auto& harness : workspace.availableHarnesses()) {
+        qsizetype cursor = -1;
+        for (const auto& mode : harness.toMap().value(QStringLiteral("modes")).toList()) {
+            const auto id = mode.toMap().value(QStringLiteral("id")).toString();
+            const auto position = ordered.indexOf(id);
+            require(position > cursor, "every harness mode is in canonical order");
+            cursor = position;
+        }
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -592,6 +630,7 @@ int main(int argc, char** argv) {
         reads_each_cli_list();
         groups_models_and_levels();
         shares_harness_identity_and_configuration();
+        shares_approval_mode_table();
         asks_each_installed_cli();
         refreshes_without_restart();
         knows_what_an_agent_runs();
