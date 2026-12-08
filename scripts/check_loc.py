@@ -58,20 +58,20 @@ COUNTED_SUFFIXES = frozenset(
 # The files that were above the threshold when the budget was introduced, with
 # the ceiling each one may not exceed. `python3 scripts/check_loc.py --tighten`
 # rewrites the list to the counts the tree has today.
-# Measured from the tree on 2026-12-07.
+# Measured from the tree on 2026-12-08.
 GRANDFATHERED: dict[str, int] = {
-    "apps/desktop/qml/Main.qml": 4600,
-    "apps/desktop/qml/Settings.qml": 1364,
-    "apps/desktop/qml/Transcript.qml": 4376,
-    "apps/desktop/src/config.cpp": 1519,
+    "apps/desktop/qml/Main.qml": 4505,
+    "apps/desktop/qml/Settings.qml": 1358,
+    "apps/desktop/qml/Transcript.qml": 4046,
+    "apps/desktop/src/config.cpp": 1491,
     "apps/desktop/src/live_connection.cpp": 1201,
     "apps/desktop/src/next_prompt.cpp": 1740,
     "apps/desktop/src/next_prompt.py": 2451,
-    "apps/desktop/src/terminal_surface.cpp": 2627,
-    "apps/desktop/src/transcript.cpp": 4327,
-    "apps/desktop/src/transcript.hpp": 1394,
+    "apps/desktop/src/terminal_surface.cpp": 1793,
+    "apps/desktop/src/transcript.cpp": 3535,
+    "apps/desktop/src/transcript.hpp": 1266,
     "apps/desktop/src/transcript_math.cpp": 1350,
-    "apps/desktop/src/workspace.cpp": 4490,
+    "apps/desktop/src/workspace.cpp": 3897,
     "apps/desktop/src/workspace.hpp": 1136,
     "apps/desktop/tests/config_test.cpp": 1534,
     "apps/desktop/tests/next_prompt_test.cpp": 1896,
