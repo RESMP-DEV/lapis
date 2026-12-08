@@ -26,7 +26,9 @@ namespace lapis::desktop {
 namespace {
 constexpr auto owner_folder = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
 constexpr auto owner_file = QFile::ReadOwner | QFile::WriteOwner;
-// The helper sends at most 256 KiB a frame; anything far larger is not it.
+// The helper sends at most 8 MiB a frame; anything far larger is not it. The
+// limit is wire::max_frame_bytes in services/session/src/transport/local_protocol.hpp,
+// mirrored by MAX_FRAME in apps/remote/lapis_wire.py.
 constexpr quint32 max_frame = 8U * 1024 * 1024;
 constexpr qsizetype max_errors = 4096;
 constexpr qint64 head_bytes = 4096;

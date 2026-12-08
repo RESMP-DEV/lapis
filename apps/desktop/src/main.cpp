@@ -44,9 +44,9 @@
 #include <QStandardPaths>
 #include <QThread>
 #include <QTimer>
-#include <algorithm>
 #include <cstdlib>
 #include <exception>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sys/stat.h>
