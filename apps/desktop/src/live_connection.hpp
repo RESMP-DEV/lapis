@@ -75,7 +75,6 @@ class LiveConnection final : public QObject {
     void acceptHello(const session::wire::Hello& hello);
     void acceptSnapshot(session::wire::SnapshotEnvelope message);
     void acceptHistoryReply(session::wire::HistoryReply reply);
-    void rememberCanceledHistoryRequest(quint64 request_id);
     void invalidateHistory();
     void abandonPastes(const QString& reason);
     void persistIdentity();
@@ -106,7 +105,6 @@ class LiveConnection final : public QObject {
     std::optional<quint64> outstanding_history_request_;
     std::optional<session::wire::HistoryRequest> deferred_history_;
     std::optional<session::TerminalSize> pending_resize_;
-    QSet<quint64> canceled_history_requests_;
     int attempts_{};
     bool connected_{};
     bool ready_{};

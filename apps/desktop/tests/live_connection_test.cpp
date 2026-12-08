@@ -101,6 +101,14 @@ void history_browsing_and_input_gating() {
             "History did not show the kept rows a screen back");
     const auto shown = wire::encode_snapshot(f.document.snapshot());
 
+    // A completed request's reply can still drain; it must not tear down the
+    // session or replace the page.
+    f.historyReply(peer, first.request_id, 41, historical.snapshot());
+    settle();
+    require(f.document.connectionState() == QStringLiteral("ready") &&
+                wire::encode_snapshot(f.document.snapshot()) == shown,
+            "Duplicate completed history reply changed a usable session");
+
     f.terminal.feed("newer-live");
     peer.send(wire::Kind::snapshot,
               wire::encode_snapshot_message({{f.identity, 1}, 2, f.terminal.snapshot()}));
