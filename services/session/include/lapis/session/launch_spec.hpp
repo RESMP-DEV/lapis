@@ -6,8 +6,8 @@
 #include <QStringList>
 #include <array>
 #include <cstdint>
-#include <optional>
 #include <lapis/session/terminal.hpp>
+#include <optional>
 
 namespace lapis::session {
 // Internal launch contract v1. Arguments are passed literally, never interpreted

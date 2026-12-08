@@ -2277,18 +2277,19 @@ QJsonObject Workspace::agentRecord(const AgentRecord& agent, const QString& id,
                                 agent.launch.arguments.front() == QStringLiteral("resume")
                             ? agent.launch.arguments.at(1)
                             : QString{};
-    auto serialized = QJsonObject{{"id", id},
-                                  {"title", title},
-                                  {"category", agent.category},
-                                  {"endpoint", agent.endpoint},
-                                  {"program", agent.launch.program},
-                                  {"harness", agent.harness},
-                                  {"mode", agent.launch.agent == session::AgentMode::claude
-                                               ? session::agent_mode_name(session::AgentMode::claude)
-                                               : QString()},
-                                  {"resumeThread", resume},
-                                  {"arguments", QJsonArray::fromStringList(agent.launch.arguments)},
-                                  {"directory", agent.launch.directory}};
+    auto serialized =
+        QJsonObject{{"id", id},
+                    {"title", title},
+                    {"category", agent.category},
+                    {"endpoint", agent.endpoint},
+                    {"program", agent.launch.program},
+                    {"harness", agent.harness},
+                    {"mode", agent.launch.agent == session::AgentMode::claude
+                                 ? session::agent_mode_name(session::AgentMode::claude)
+                                 : QString()},
+                    {"resumeThread", resume},
+                    {"arguments", QJsonArray::fromStringList(agent.launch.arguments)},
+                    {"directory", agent.launch.directory}};
     if (agent.named)
         serialized.insert(QStringLiteral("named"), true);
     if (agent.auto_title)

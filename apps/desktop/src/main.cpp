@@ -55,12 +55,8 @@ namespace {
 using lapis::session::AgentMode;
 // The agent modes come from the shared table: the desktop's options and the
 // session service's flags are the same names, written in one place.
-QString agent_option(AgentMode mode) {
-    return lapis::session::agent_mode_option(mode);
-}
-QString agent_flag(AgentMode mode) {
-    return lapis::session::agent_mode_flag(mode);
-}
+QString agent_option(AgentMode mode) { return lapis::session::agent_mode_option(mode); }
+QString agent_flag(AgentMode mode) { return lapis::session::agent_mode_flag(mode); }
 // The agent mode the person asked for, from the table's option names.
 AgentMode selected_agent_mode(const QCommandLineParser& parser) {
     for (const auto& identity : lapis::session::agent_mode_identities) {
@@ -139,16 +135,15 @@ bool valid_connection_options(const QCommandLineParser& parser) {
     const bool claude = parser.isSet(agent_option(AgentMode::claude));
     if (codex && claude) {
         qCritical().noquote() << QStringLiteral("%1 and %2 are mutually exclusive")
-                                      .arg(agent_flag(AgentMode::codex),
-                                           agent_flag(AgentMode::claude));
+                                     .arg(agent_flag(AgentMode::codex),
+                                          agent_flag(AgentMode::claude));
         return false;
     }
     if ((codex || claude) && parser.positionalArguments().isEmpty()) {
-        qCritical().noquote()
-            << (codex ? QStringLiteral("%1 requires a Codex executable after --")
-                            .arg(agent_flag(AgentMode::codex))
-                      : QStringLiteral("%1 requires a Claude executable after --")
-                            .arg(agent_flag(AgentMode::claude)));
+        qCritical().noquote() << (codex ? QStringLiteral("%1 requires a Codex executable after --")
+                                              .arg(agent_flag(AgentMode::codex))
+                                        : QStringLiteral("%1 requires a Claude executable after --")
+                                              .arg(agent_flag(AgentMode::claude)));
         return false;
     }
     const bool create = parser.isSet(QStringLiteral("new-session"));
@@ -176,10 +171,10 @@ bool valid_agent_launch(const QCommandLineParser& parser, bool preview) {
         (!parser.positionalArguments().isEmpty() || parser.isSet(QStringLiteral("socket")) ||
          parser.isSet(QStringLiteral("cwd")))) {
         qCritical().noquote() << QStringLiteral("Unqualified workspace launches are rejected; "
-                                                 "use %1, %2, --development-shell or --smoke-input "
-                                                 "to qualify the launch")
-                                         .arg(agent_flag(AgentMode::codex),
-                                              agent_flag(AgentMode::claude));
+                                                "use %1, %2, --development-shell or --smoke-input "
+                                                "to qualify the launch")
+                                     .arg(agent_flag(AgentMode::codex),
+                                          agent_flag(AgentMode::claude));
         return false;
     }
     return true;
@@ -191,9 +186,8 @@ bool valid_preview_agent(const QCommandLineParser& parser, bool preview) {
     for (const auto& identity : lapis::session::agent_mode_identities) {
         const auto option = QString::fromUtf8(identity.option);
         if (!option.isEmpty() && parser.isSet(option)) {
-            qCritical().noquote()
-                << QStringLiteral("%1 cannot be combined with --ui-preview")
-                       .arg(agent_flag(identity.mode));
+            qCritical().noquote() << QStringLiteral("%1 cannot be combined with --ui-preview")
+                                         .arg(agent_flag(identity.mode));
             return false;
         }
     }
