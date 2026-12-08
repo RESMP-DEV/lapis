@@ -21,7 +21,9 @@ from probe_terminal import run_process
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORTED_VERSION = "2.1.303"
 MODEL = "claude-sonnet-4-5"
-SYNTHETIC_PREFIX = "LAPIS_SYNTHETIC_MODEL_REPLY"
+# Literal text in the probe's own replies: it marks a fixture answer and
+# is not an environment switch.
+SYNTHETIC_PREFIX = "lapis-synthetic-reply"
 SYNTHETIC_TOOL_ID = "toolu_lapis_synthetic_read"
 HOOK_EVENTS = (
     "SessionStart",

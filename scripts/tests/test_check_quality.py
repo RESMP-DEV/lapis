@@ -399,6 +399,14 @@ class FocusedRunnerTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        # The clang-format row fails loudly when git cannot list the tree, so
+        # the temporary checkout has to be a repository git can enumerate.
+        subprocess.run(
+            ["git", "init", "--quiet"],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
         (self.root / "AGENTS.md").write_text("# instructions\n", encoding="utf-8")
         (self.root / ".gitignore").write_text(".sindexer/\n", encoding="utf-8")
         (self.root / "CLAUDE.md").symlink_to("AGENTS.md")
@@ -666,6 +674,187 @@ class FocusedInvocationTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 2)
         self.assertIn("does not map to an existing Python file", result.stderr)
+
+
+class GateRowTests(unittest.TestCase):
+    """The rows the gate runs over the tree: hooks, budget and format."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.report = self.root / "reports"
+
+    @staticmethod
+    def _listing(names, returncode=0, stderr=""):
+        stdout = "".join(f"{name}\0" for name in names)
+        return subprocess.CompletedProcess(
+            args=["git", "ls-files"],
+            returncode=returncode,
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    @staticmethod
+    def _capture(captured):
+        def capture(name, command, report_dir, cwd):
+            captured["name"] = name
+            captured["command"] = [str(part) for part in command]
+            return {
+                "check": name,
+                "passed": True,
+                "exit_code": 0,
+                "log": "unused.log",
+            }
+
+        return capture
+
+    @staticmethod
+    def _passing(name, command, report_dir, cwd):
+        report_dir.mkdir(parents=True, exist_ok=True)
+        (report_dir / f"{name}.log").write_text("", encoding="utf-8")
+        return {
+            "check": name,
+            "passed": True,
+            "exit_code": 0,
+            "log": f"{name}.log",
+        }
+
+    def test_debug_hooks_row_runs_the_hook_index_check(self):
+        captured = {}
+        with patch.object(
+            check_quality, "_run_guarded", side_effect=self._capture(captured)
+        ):
+            result = check_quality.debug_hooks_result(self.report)
+        self.assertTrue(result["passed"])
+        self.assertEqual(captured["name"], "debug-hooks")
+        self.assertTrue(captured["command"][1].endswith("check_debug_hooks.py"))
+        self.assertIn("--json", captured["command"])
+
+    def test_line_count_row_runs_the_tracked_budget_check(self):
+        captured = {}
+        with patch.object(
+            check_quality, "_run_guarded", side_effect=self._capture(captured)
+        ):
+            result = check_quality.loc_result(self.report)
+        self.assertTrue(result["passed"])
+        self.assertEqual(captured["name"], "line-count")
+        self.assertTrue(captured["command"][1].endswith("check_loc.py"))
+        self.assertIn("--json", captured["command"])
+
+    def test_clang_format_row_fails_when_the_git_listing_fails(self):
+        completed = self._listing(
+            [], returncode=128, stderr="fatal: not a git repository"
+        )
+        with patch.object(check_quality, "ROOT", self.root):
+            with patch.object(check_quality.subprocess, "run", return_value=completed):
+                with patch.object(check_quality, "_run_guarded") as guarded:
+                    result = check_quality.clang_format_result(
+                        self.report, "/usr/bin/git"
+                    )
+        self.assertFalse(result["passed"])
+        self.assertFalse(result.get("skipped", False))
+        self.assertIn("Unable to list the tracked C++ sources", result["diagnostic"])
+        self.assertIn("git ls-files failed", result["diagnostic"])
+        guarded.assert_not_called()
+        self.assertTrue((self.report / "clang-format.log").is_file())
+
+    def test_clang_format_row_fails_when_git_is_missing(self):
+        with patch.object(check_quality, "ROOT", self.root):
+            result = check_quality.clang_format_result(self.report, None)
+        self.assertFalse(result["passed"])
+        self.assertFalse(result.get("skipped", False))
+        self.assertIn("git is not available on PATH", result["diagnostic"])
+
+    def test_clang_format_row_skips_only_when_the_listing_has_no_sources(self):
+        for names in ([], ["README.md", "docs/architecture.md"]):
+            with self.subTest(names=names):
+                completed = self._listing(names)
+                with patch.object(check_quality, "ROOT", self.root):
+                    with patch.object(
+                        check_quality.subprocess, "run", return_value=completed
+                    ):
+                        result = check_quality.clang_format_result(
+                            self.report, "/usr/bin/git"
+                        )
+                self.assertTrue(result["passed"])
+                self.assertTrue(result["skipped"])
+
+    def test_clang_format_row_checks_the_sources_the_tree_still_holds(self):
+        (self.root / "live.cpp").write_text(
+            "int main() { return 0; }\n", encoding="utf-8"
+        )
+        completed = self._listing(["live.cpp", "deleted.cpp"])
+        captured = {}
+        with patch.object(check_quality, "ROOT", self.root):
+            with patch.object(check_quality.subprocess, "run", return_value=completed):
+                with patch.object(
+                    check_quality.check_cpp,
+                    "toolchain",
+                    return_value={"clang-format": "/usr/bin/clang-format"},
+                ):
+                    with patch.object(
+                        check_quality,
+                        "_run_guarded",
+                        side_effect=self._capture(captured),
+                    ):
+                        result = check_quality.clang_format_result(
+                            self.report, "/usr/bin/git"
+                        )
+        self.assertTrue(result["passed"])
+        self.assertIn("live.cpp", captured["command"])
+        self.assertNotIn("deleted.cpp", captured["command"])
+
+    def test_tracked_sources_drop_a_path_the_tree_no_longer_holds(self):
+        (self.root / "live.cpp").write_text(
+            "int main() { return 0; }\n", encoding="utf-8"
+        )
+        completed = self._listing(["live.cpp", "deleted.cpp"])
+        with patch.object(check_quality.subprocess, "run", return_value=completed):
+            sources = check_quality._tracked_cpp_sources("/usr/bin/git", self.root)
+        self.assertEqual(sources, ["live.cpp"])
+
+    def test_tracked_sources_raise_when_the_listing_fails(self):
+        completed = self._listing(
+            [], returncode=128, stderr="fatal: not a git repository"
+        )
+        with patch.object(check_quality.subprocess, "run", return_value=completed):
+            with self.assertRaises(check_quality.SourceListingError):
+                check_quality._tracked_cpp_sources("/usr/bin/git", self.root)
+
+    def test_the_gate_fails_when_the_format_listing_fails(self):
+        completed = self._listing(
+            [], returncode=128, stderr="fatal: not a git repository"
+        )
+        revision = {"check": "source-revision", "passed": True}
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            with patch("sys.argv", ["check_quality.py"]):
+                with patch.object(check_quality, "ROOT", self.root):
+                    with patch.object(
+                        check_quality,
+                        "find_source_revision",
+                        return_value=("a" * 40, revision),
+                    ):
+                        with patch.object(
+                            check_quality, "_run_guarded", side_effect=self._passing
+                        ):
+                            with patch.object(
+                                check_quality.subprocess, "run", return_value=completed
+                            ):
+                                exit_code = check_quality.main()
+        self.assertEqual(exit_code, 1)
+        receipt = json.loads(
+            (self.root / "build" / "reports" / "quality" / "receipt.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertFalse(receipt["passed"])
+        failed = next(
+            check for check in receipt["checks"] if check["check"] == "clang-format"
+        )
+        self.assertFalse(failed["passed"])
+        self.assertFalse(failed.get("skipped", False))
 
 
 class InvocationTests(unittest.TestCase):

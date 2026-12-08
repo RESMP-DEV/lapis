@@ -36,5 +36,13 @@ void mark_peer(Item& prompt);
 // ms since the epoch for an ISO 8601 time ("2026-11-10T20:21:33Z", with or
 // without milliseconds or an offset), or 0.
 [[nodiscard]] qint64 time_ms(const QString& stamp);
+// The API name for a model as /model reports it: "Opus 5.5 (1M context)"
+// is "claude-opus-5-5[1m]". An ID already carrying a recognized "claude-"
+// or "glm-" prefix passes through as its first word; anything else is
+// parsed, and a name that matches no known shape returns empty. A
+// provider-qualified ID such as "us.anthropic.claude-sonnet-4-6" therefore
+// returns empty, so a caller must fall back: screen_choices keeps the
+// original label, while command_output keeps the previous model.
+[[nodiscard]] QString model_id(QString shown);
 } // namespace lapis::desktop::transcript::detail
 #endif

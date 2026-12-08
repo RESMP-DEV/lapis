@@ -40,6 +40,9 @@ struct HarnessDescriptor {
 
 // Every known CLI in the pickers' order, including retired CLIs.
 [[nodiscard]] const std::vector<HarnessDescriptor>& harnesses();
+// The name of an adapter, as the catalog's own vocabulary: the CLI identity
+// a session's agent mode carries.
+[[nodiscard]] QString harness_adapter_name(HarnessAdapter adapter);
 // A known descriptor, or null for an unknown external id.
 [[nodiscard]] const HarnessDescriptor* find_harness(const QString& id);
 // The installed program of a known CLI, or empty when it is not found on this

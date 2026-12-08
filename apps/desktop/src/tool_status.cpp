@@ -246,10 +246,7 @@ QVariantList ToolStatus::rows() const {
             {QStringLiteral("id"), harness.id},
             {QStringLiteral("label"), harness.label},
             {QStringLiteral("command"), harness.command},
-            {QStringLiteral("adapter"),
-             harness.adapter == HarnessAdapter::codex    ? QStringLiteral("codex")
-             : harness.adapter == HarnessAdapter::claude ? QStringLiteral("claude")
-                                                         : QStringLiteral("terminal")},
+            {QStringLiteral("adapter"), harness_adapter_name(harness.adapter)},
             {QStringLiteral("update"), harness.updateCommand},
             {QStringLiteral("resumeOption"), harness.resumeOption},
             {QStringLiteral("offered"), harness.offered},

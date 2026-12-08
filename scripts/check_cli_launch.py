@@ -57,6 +57,10 @@ from lapis_wire import (  # noqa: E402
 
 VERSION = lapis_wire.WIRE_VERSION
 TURN_COMPLETED = 3  # attention::Activity::turn_completed
+# The agent-mode flags, mirrored from the agent_mode_identities table in
+# services/session/include/lapis/session/launch_spec.hpp; keep this mirror
+# in step when that table changes.
+AGENT_MODE_FLAGS = {"codex": "--codex", "claude": "--claude"}
 # The notify program the session service gives a local Codex agent.
 CODEX_NOTIFY = (
     'notify=["sh","-c","exec python3 -c \\"$LAPIS_HOOK_RELAY\\" codex \\"$1\\" '
@@ -462,7 +466,13 @@ class Service:
         self.log = self.log_path.open("wb")
         self.process = subprocess.Popen(
             [str(binary)]
-            + (["--codex"] if codex else ["--claude"] if claude else [])
+            + (
+                [AGENT_MODE_FLAGS["codex"]]
+                if codex
+                else [AGENT_MODE_FLAGS["claude"]]
+                if claude
+                else []
+            )
             + [str(self.endpoint), str(directory), program, *arguments],
             stdin=subprocess.DEVNULL,
             stdout=self.log,
@@ -556,7 +566,7 @@ for line in sys.stdin:
 
 def run_capture(desktop, options, artifacts, name, expect_success=True):
     options = list(options)
-    if "--ui-preview" not in options and "--codex" not in options:
+    if "--ui-preview" not in options and AGENT_MODE_FLAGS["codex"] not in options:
         options.insert(0, "--development-shell")
     if (
         expect_success
@@ -1935,7 +1945,7 @@ def main():
     )
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument(
-        "--codex",
+        AGENT_MODE_FLAGS["codex"],
         nargs="?",
         const="codex",
         help="Optional installed Codex TUI probe; submits no prompt",

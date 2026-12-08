@@ -4,6 +4,7 @@
 #include "claude_observer.hpp"
 #include "history_worker.hpp"
 #include "hook_relay.hpp"
+#include "launch_spec.hpp"
 #include "platform/posix/local_endpoint.hpp"
 #include "platform/posix/pty_process.hpp"
 #include "rewidth.hpp"
@@ -31,12 +32,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstring>
 #include <deque>
 #include <exception>
 #include <filesystem>
 #include <limits>
-#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -2317,11 +2316,10 @@ ServiceOptions parse_options(const QStringList& arguments) {
                 throw std::invalid_argument(
                     "Session epoch must be exactly 32 hexadecimal characters and nonzero");
             }
-        } else if (option == QStringLiteral("--codex") || option == QStringLiteral("--claude")) {
+        } else if (const auto agent = agent_mode_from_flag(option); agent.has_value()) {
             if (options.agent != AgentMode::terminal)
                 throw std::invalid_argument("Expected one agent mode");
-            options.agent =
-                option == QStringLiteral("--codex") ? AgentMode::codex : AgentMode::claude;
+            options.agent = *agent;
         } else if (option == QStringLiteral("--size")) {
             if (options.size)
                 throw std::invalid_argument("Expected one --size COLUMNSxROWS");
@@ -2353,9 +2351,11 @@ int main(int argc, char** argv) {
         const auto socket_index = options.socket;
         if (arguments.size() - socket_index < 3)
             throw std::invalid_argument(
-                "Usage: lapis_session_service [--session-id HEX32] [--codex | --claude] "
-                "[--session-epoch HEX32] "
-                "[--size COLUMNSxROWS] SOCKET DIRECTORY PROGRAM [ARG ...]");
+                QStringLiteral("Usage: lapis_session_service [--session-id HEX32] [%1 | %2] "
+                               "[--session-epoch HEX32] "
+                               "[--size COLUMNSxROWS] SOCKET DIRECTORY PROGRAM [ARG ...]")
+                    .arg(agent_mode_flag(AgentMode::codex), agent_mode_flag(AgentMode::claude))
+                    .toStdString());
         if (options.session_id.isEmpty())
             options.session_id = wire::new_id();
         const auto program_index = socket_index + 2;

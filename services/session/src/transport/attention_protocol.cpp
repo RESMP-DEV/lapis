@@ -17,7 +17,7 @@ constexpr quint32 max_requests = 128;
 constexpr quint32 max_metadata_bytes = 1024;
 constexpr quint32 max_summary_bytes = 4096;
 constexpr quint32 max_diagnostic_bytes = 4096;
-constexpr quint32 max_choices = 32;
+constexpr quint32 max_choices = 64;
 constexpr quint32 max_choice_bytes = 256;
 constexpr quint32 max_json_bytes = 32U * 1024U;
 

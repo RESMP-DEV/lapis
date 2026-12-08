@@ -486,6 +486,39 @@ Attention attachment identities remain separate from source epochs so delayed
 input cannot target a reused request. Codex and Claude qualification is pinned
 to the installed binary/version and request kind actually exercised.
 
+### Agent-mode identity and debug hooks
+
+The CLI identity of an agent mode, the option a person types, and the flag the
+session service reads live in one table, `agent_mode_identities` in
+`services/session/include/lapis/session/launch_spec.hpp`. The desktop and the
+service read that table; the launch qualification script mirrors the flags in
+Python, so a renamed mode has to be renamed in the table and in that mirror.
+`services/session/src/launch_spec.hpp` is a forwarding header for that table,
+never a second copy.
+
+Every debug hook is indexed in [debugging](debugging.md) and enforced by
+`scripts/check_debug_hooks.py`, which `just quality` runs: a switch added
+without an index row fails the gate, and an index row whose switch is gone
+fails it too. The check compares identifiers, not line numbers, so the file
+and line it prints are where the hook lives today.
+
+### The workspace registry is a read contract
+
+`runtime/workspace.json` is not private to this repository. An external
+companion reads it to list categories and agents, and talks to agents through
+the `lapis-peers` CLI rather than through our transport. Two rules follow.
+
+Its root is `LAPIS_HOME` when that is set, else `~/.lapis` in a packaged app
+and the checkout in a development build; a reader that hardcodes `~/.lapis`
+finds nothing in a development build. A peer message is only a peer turn when
+it carries the `lapis-peers` envelope our transcript model parses
+(`apps/desktop/src/transcript.cpp`); anything else arrives as an ordinary
+prompt. One exception: a hook wake whose reason opens with
+`lapis-peers inbox (not an error):` is a peer's message with an unknown
+sender even without an envelope, because the inbox preface alone already
+names the peer channel. That case is pinned by the transcript test, so it is
+part of the contract rather than an accident.
+
 ### Attention and keyboard ownership
 
 Only desktop focus policy assigns keyboard ownership. Agent output can request

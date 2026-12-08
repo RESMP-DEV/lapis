@@ -14,14 +14,11 @@
 // runs of this tool with each other.
 #include "app_window.hpp"
 #include "config.hpp"
-#include "terminal_surface.hpp"
-#include "workspace.hpp"
-#if __has_include("interaction_recorder.hpp")
 #include "interaction_log.hpp"
 #include "interaction_recorder.hpp"
 #include "platform_desktop.hpp"
-#define LAPIS_BENCH_INTERACTION_LOG 1
-#endif
+#include "terminal_surface.hpp"
+#include "workspace.hpp"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -525,13 +522,9 @@ Options parse(const QCoreApplication& app) {
             "at least two categories and two agents per category");
     require(options.switches > 0 && options.warmup >= 0 && options.gap >= 0,
             "positive switches with nonnegative warmup and gap");
-#ifndef LAPIS_BENCH_INTERACTION_LOG
-    require(!options.log, "this revision has no interaction log");
-#endif
     return options;
 }
 
-#ifdef LAPIS_BENCH_INTERACTION_LOG
 std::unique_ptr<lapis::desktop::InteractionRecorder> recorder(Workspace& workspace,
                                                               const QString& path) {
     auto recorder = std::make_unique<lapis::desktop::InteractionRecorder>(
@@ -545,7 +538,6 @@ std::unique_ptr<lapis::desktop::InteractionRecorder> recorder(Workspace& workspa
     recorder->setSettings(settings);
     return recorder;
 }
-#endif
 
 QJsonObject measure(const Options& options, const QTemporaryDir& home) {
     // Match the product: registry replacement churn stays below the directory
@@ -570,12 +562,10 @@ QJsonObject measure(const Options& options, const QTemporaryDir& home) {
             workspace.closeAgent(value.value<Agent*>()->agentId(), true);
         pump(500);
     });
-#ifdef LAPIS_BENCH_INTERACTION_LOG
     const auto log =
         options.log
             ? recorder(workspace, home.filePath(QStringLiteral("runtime/interaction.jsonl")))
             : nullptr;
-#endif
     lapis::desktop::AppWindow preview(
         workspace, {.source = QUrl::fromLocalFile(QStringLiteral(LAPIS_QML_SOURCE)),
                     .compact = false,
@@ -586,10 +576,8 @@ QJsonObject measure(const Options& options, const QTemporaryDir& home) {
     window->resize(1600, 1000);
     window->requestActivate();
     until([window] { return window->isActive(); }, 5000, "window active");
-#ifdef LAPIS_BENCH_INTERACTION_LOG
     if (log)
         log->watchWindow(window);
-#endif
     require(workspace.selectCategory(
                 workspace.categories().front().toMap().value(QStringLiteral("id")).toString()),
             "first category");

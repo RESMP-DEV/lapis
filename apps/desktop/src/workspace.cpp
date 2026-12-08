@@ -38,7 +38,6 @@
 #include <chrono>
 #include <iterator>
 #include <stdexcept>
-#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -200,16 +199,12 @@ session::AgentMode launchMode(const HarnessDescriptor& harness) {
     return session::AgentMode::terminal;
 }
 
+// The CLI an agent mode names, from the catalog: the shared table's name is
+// the catalog's id. A plain terminal names no CLI in the catalog, so it keeps
+// no harness id.
 QString harness_id(session::AgentMode mode) {
-    const auto& catalog = harnesses();
-    const auto found =
-        std::find_if(catalog.begin(), catalog.end(), [&](const HarnessDescriptor& harness) {
-            return (mode == session::AgentMode::codex &&
-                    harness.adapter == HarnessAdapter::codex) ||
-                   (mode == session::AgentMode::claude &&
-                    harness.adapter == HarnessAdapter::claude);
-        });
-    return found == catalog.end() ? QString() : found->id;
+    const auto* harness = find_harness(session::agent_mode_name(mode));
+    return harness == nullptr ? QString() : harness->id;
 }
 
 // Three approval modes, and the flags each CLI takes for them (checked
@@ -2281,18 +2276,19 @@ QJsonObject Workspace::agentRecord(const AgentRecord& agent, const QString& id,
                                 agent.launch.arguments.front() == QStringLiteral("resume")
                             ? agent.launch.arguments.at(1)
                             : QString{};
-    auto serialized = QJsonObject{{"id", id},
-                                  {"title", title},
-                                  {"category", agent.category},
-                                  {"endpoint", agent.endpoint},
-                                  {"program", agent.launch.program},
-                                  {"harness", agent.harness},
-                                  {"mode", agent.launch.agent == session::AgentMode::claude
-                                               ? QStringLiteral("claude")
-                                               : QString()},
-                                  {"resumeThread", resume},
-                                  {"arguments", QJsonArray::fromStringList(agent.launch.arguments)},
-                                  {"directory", agent.launch.directory}};
+    auto serialized =
+        QJsonObject{{"id", id},
+                    {"title", title},
+                    {"category", agent.category},
+                    {"endpoint", agent.endpoint},
+                    {"program", agent.launch.program},
+                    {"harness", agent.harness},
+                    {"mode", agent.launch.agent == session::AgentMode::claude
+                                 ? session::agent_mode_name(session::AgentMode::claude)
+                                 : QString()},
+                    {"resumeThread", resume},
+                    {"arguments", QJsonArray::fromStringList(agent.launch.arguments)},
+                    {"directory", agent.launch.directory}};
     if (agent.named)
         serialized.insert(QStringLiteral("named"), true);
     if (agent.auto_title)
@@ -3437,8 +3433,9 @@ Workspace::readAgent(const QJsonObject& object, const QSet<QString>& taken) cons
     const auto id = object.value(QStringLiteral("id")).toString();
     const auto title = object.value(QStringLiteral("title")).toString();
     const auto harness = object.value(QStringLiteral("harness")).toString(QStringLiteral("codex"));
-    if (!find_harness(harness) || (object.contains(QStringLiteral("harness")) &&
-                                   !object.value(QStringLiteral("harness")).isString()))
+    const auto* descriptor = find_harness(harness);
+    if (descriptor == nullptr || (object.contains(QStringLiteral("harness")) &&
+                                  !object.value(QStringLiteral("harness")).isString()))
         throw std::runtime_error("Invalid agent harness");
     AgentRecord agent{object.value(QStringLiteral("category")).toString(),
                       object.value(QStringLiteral("endpoint")).toString(),
@@ -3446,8 +3443,7 @@ Workspace::readAgent(const QJsonObject& object, const QSet<QString>& taken) cons
                        {},
                        object.value(QStringLiteral("directory")).toString(),
                        {100, 30},
-                       harness == QStringLiteral("codex") ? session::AgentMode::codex
-                                                          : session::AgentMode::terminal},
+                       launchMode(*descriptor)},
                       harness};
     const auto resume = object.value(QStringLiteral("resumeThread")).toString();
     if ((object.contains(QStringLiteral("resumeThread")) &&
@@ -3476,11 +3472,14 @@ Workspace::readAgent(const QJsonObject& object, const QSet<QString>& taken) cons
     // "account" named a retired lapis-managed plan; it is ignored and
     // dropped on the next save, and the agent uses its machine's own
     // sign-in from its next start (see prepareStart).
-    // Claude agents saved before the service adapter ran as terminals; the
-    // launch must match the one their running service was created with.
-    if (harness == QStringLiteral("claude") &&
-        object.value(QStringLiteral("mode")).toString() == QStringLiteral("claude"))
-        agent.launch.agent = session::AgentMode::claude;
+    // The catalog's adapter names the mode a CLI runs in. Claude agents
+    // saved before the service adapter ran as terminals; the launch must
+    // match the one their running service was created with, and the
+    // registry's mode field says which Claude agents the adapter owns.
+    if (agent.launch.agent == session::AgentMode::claude &&
+        object.value(QStringLiteral("mode")).toString() !=
+            session::agent_mode_name(session::AgentMode::claude))
+        agent.launch.agent = session::AgentMode::terminal;
     if (QUuid(id).isNull() || taken.contains(id) || !validName(title) ||
         std::none_of(categories_.begin(), categories_.end(),
                      [&](const auto& category) { return category.id == agent.category; }) ||
@@ -4431,10 +4430,7 @@ QJsonArray Workspace::saveClosed() const {
             {QStringLiteral("program"), launch.program},
             {QStringLiteral("arguments"), QJsonArray::fromStringList(launch.arguments)},
             {QStringLiteral("directory"), launch.directory},
-            {QStringLiteral("mode"),
-             launch.agent == session::AgentMode::claude  ? QStringLiteral("claude")
-             : launch.agent == session::AgentMode::codex ? QStringLiteral("codex")
-                                                         : QStringLiteral("terminal")},
+            {QStringLiteral("mode"), session::agent_mode_name(launch.agent)},
             {QStringLiteral("managedResume"),
              QJsonObject{{QStringLiteral("index"), closed.plan.managed_resume_index},
                          {QStringLiteral("identity"), closed.plan.managed_resume_identity}}}});
@@ -4451,14 +4447,17 @@ void Workspace::restoreClosed(const QJsonArray& closed) {
             const auto harness = object.value(QStringLiteral("harness")).toString();
             const auto title = object.value(QStringLiteral("title")).toString();
             const auto mode = object.value(QStringLiteral("mode")).toString();
+            // A saved mode is the shared table's own name; a name the table
+            // does not know means no agent, so the launch is a plain terminal.
+            session::AgentMode agent{session::AgentMode::terminal};
+            for (const auto& identity : session::agent_mode_identities)
+                if (mode == QLatin1String(identity.name))
+                    agent = identity.mode;
             session::LaunchSpec launch{object.value(QStringLiteral("program")).toString(),
                                        savedArguments(object.value(QStringLiteral("arguments"))),
                                        object.value(QStringLiteral("directory")).toString(),
                                        {100, 30},
-                                       mode == QLatin1String("claude") ? session::AgentMode::claude
-                                       : mode == QLatin1String("codex")
-                                           ? session::AgentMode::codex
-                                           : session::AgentMode::terminal};
+                                       agent};
             if (!find_harness(harness) || !validName(title) ||
                 !QFileInfo(launch.program).isAbsolute() || launch.program.size() > 4096 ||
                 launch.program.contains(QChar::Null) || !QFileInfo(launch.directory).isAbsolute() ||
