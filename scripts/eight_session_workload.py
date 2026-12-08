@@ -119,9 +119,30 @@ def display_command(command: list[str]) -> list[str]:
     return shown
 
 
-def tail(value: dict[str, Any]) -> dict[str, float]:
+def tail(value: Any) -> dict[str, float]:
     """The switch and frame percentiles one distribution carries."""
-    return {key: float(value[key]) for key in PERCENTILES}
+    if not isinstance(value, dict):
+        raise WorkloadError("benchmark distribution is not an object")
+    result: dict[str, float] = {}
+    for key in PERCENTILES:
+        raw = value.get(key)
+        if not isinstance(raw, (int, float)) or isinstance(raw, bool) or raw <= 0:
+            raise WorkloadError(f"benchmark distribution is missing {key}")
+        result[key] = float(raw)
+    return result
+
+
+_MISSING = object()
+
+
+def counter(result: dict[str, Any], key: str, default: Any = _MISSING) -> int:
+    """A nonnegative integer the benchmark reports at the top level."""
+    value = result.get(key, default)
+    if value is _MISSING:
+        raise WorkloadError(f"benchmark result has invalid {key}")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise WorkloadError(f"benchmark result has invalid {key}")
+    return value
 
 
 def measurements(result: dict[str, Any]) -> dict[str, Any]:
@@ -142,21 +163,21 @@ def measurements(result: dict[str, Any]) -> dict[str, Any]:
             "and the presenting frame swapped"
         ),
         "switch_dispatch": {
-            "agentKey": tail(result["agentKey"]["dispatch"]),
-            "categoryKey": tail(result["categoryKey"]["dispatch"]),
+            "agentKey": tail(distributions["agentKey"].get("dispatch", {})),
+            "categoryKey": tail(distributions["categoryKey"].get("dispatch", {})),
         },
         "switch_frame": {
-            "agentKey": tail(result["agentKey"]["frame"]),
-            "categoryKey": tail(result["categoryKey"]["frame"]),
+            "agentKey": tail(distributions["agentKey"].get("frame", {})),
+            "categoryKey": tail(distributions["categoryKey"].get("frame", {})),
         },
         "history": {
-            "page_frame": tail(result["historyPage"]["frame"]),
-            "return_frame": tail(result["historyReturn"]["frame"]),
+            "page_frame": tail(distributions["historyPage"].get("frame", {})),
+            "return_frame": tail(distributions["historyReturn"].get("frame", {})),
         },
         "distributions": distributions,
-        "frame_timeouts": int(result["frameTimeouts"]),
-        "unchanged_switches": int(result["unchangedKeys"]),
-        "unavailable_history_pages": int(result.get("unavailableHistoryPages", 0)),
+        "frame_timeouts": counter(result, "frameTimeouts"),
+        "unchanged_switches": counter(result, "unchangedKeys"),
+        "unavailable_history_pages": counter(result, "unavailableHistoryPages", 0),
     }
 
 

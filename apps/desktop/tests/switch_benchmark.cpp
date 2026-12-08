@@ -191,7 +191,6 @@ struct Stats {
     std::vector<double> frame;    // that frame swapped (software rasterizing included)
     int unchanged{};
     int timeouts{};
-    int unavailable{};
     void add(double delivered, double sync, double swapped) {
         dispatch.push_back(delivered);
         synced.push_back(sync);
@@ -339,7 +338,7 @@ class Bench : public QObject {
     [[nodiscard]] int frameTimeouts() const {
         return agent_keys_.timeouts + category_keys_.timeouts + clicks_.timeouts;
     }
-    [[nodiscard]] int unavailableHistoryPages() const { return history_pages_.unavailable; }
+    [[nodiscard]] int unavailableHistoryPages() const { return history_unavailable_; }
 
   private:
     // Delivered as the platform plugin delivers input, synchronously: Qt's
@@ -510,7 +509,7 @@ class Bench : public QObject {
                 break;
             }
             if (!item->historyActive() || !item->historyMessage().isEmpty()) {
-                ++history_pages_.unavailable;
+                ++history_unavailable_;
                 break;
             }
             const double received = now_ms();
@@ -532,8 +531,11 @@ class Bench : public QObject {
         const double start = now_ms();
         item->returnToLive();
         const double delivered = now_ms();
-        wait_for([this, start] { return swapped_at_.load(std::memory_order_relaxed) > start; },
-                 5000);
+        if (!wait_for([this, start] { return swapped_at_.load(std::memory_order_relaxed) > start; },
+                      5000)) {
+            ++history_returns_.timeouts;
+            return;
+        }
         history_returns_.add(delivered - start, delivered - start, now_ms() - start);
     }
 
@@ -565,6 +567,7 @@ class Bench : public QObject {
     Stats category_keys_;
     Stats history_pages_;
     Stats history_returns_;
+    int history_unavailable_{};
     Stats clicks_;
     Stats pointer_;
 };

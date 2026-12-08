@@ -119,6 +119,18 @@ class ReceiptTests(unittest.TestCase):
         with self.assertRaises(workload.WorkloadError):
             workload.measurements(result)
 
+    def test_malformed_distribution_fails_loudly(self):
+        result = benchmark_result()
+        result["agentKey"]["dispatch"] = {"p50": "not-a-number"}
+        with self.assertRaises(workload.WorkloadError):
+            workload.measurements(result)
+
+    def test_missing_top_level_counter_fails_loudly(self):
+        result = benchmark_result()
+        del result["frameTimeouts"]
+        with self.assertRaises(workload.WorkloadError):
+            workload.measurements(result)
+
     def test_failed_benchmark_unlinks_prior_output_and_raises(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
