@@ -1484,6 +1484,13 @@ QVariantList Workspace::availableHarnesses() const {
     return result;
 }
 
+QVariantList Workspace::approvalModes() const { return approvalModeChoices(); }
+
+QString Workspace::defaultApprovalMode() const {
+    // The mode an unspecified new-agent request uses, before CLI support narrows it.
+    return QString::fromLatin1(default_approval_mode);
+}
+
 QString Workspace::displayPath(const QString& directory) const {
     if (directory.isEmpty())
         return {};

@@ -9,16 +9,33 @@
 #include <QStringList>
 #include <QVariantList>
 
+#include <array>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 namespace lapis::desktop {
 
 struct AgentRequest;
 
+// One approval mode and the label its pickers show.
+struct ApprovalModeEntry {
+    const char* id;
+    const char* name;
+};
+// The mode an unspecified request starts with, before a CLI's own support.
+constexpr std::string_view default_approval_mode{"full"};
+
 // Saved launch bounds shared by remote startup defaults and registry restore.
 constexpr qsizetype max_saved_arguments = 64;
 constexpr qsizetype max_saved_argument_chars = qsizetype{64} * 1024;
+
+// The approval modes, least permissive to most. QML reads
+// approvalModeChoices() and Workspace::defaultApprovalMode, and config reads
+// validApprovalMode(), so they need no separate mode list.
+[[nodiscard]] const std::array<ApprovalModeEntry, 3>& approvalModeTable();
+[[nodiscard]] QVariantList approvalModeChoices();
+[[nodiscard]] bool validApprovalMode(const QString& mode);
 
 // One CLI's launch arguments, remote command adapters, and saved-launch
 // restoration helpers. Workspace owns agent lifecycle; these functions own

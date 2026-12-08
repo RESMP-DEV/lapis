@@ -52,6 +52,10 @@ Dialog {
     property var defaults: ({})
     // The CLIs lapis offers: [{id, name}].
     property var harnesses: []
+    // The approval modes, least permissive first: [{id, label}].
+    property var approvalModes: []
+    // The mode an unspecified new agent starts with.
+    property string defaultApprovalMode: ""
     property bool fileBacked: true
     // True when the caller wants Settings to open at the guesser's switch
     // rather than at the top of the page.
@@ -1199,14 +1203,13 @@ Dialog {
                         section: "agents"
                         label: qsTr("Approval mode")
                         help: qsTr("What an agent may do without asking. Full access when none is chosen.")
-                        keywords: "permissions edits auto full"
+                        keywords: "permissions " + settings.approvalModes.map(mode => mode.id).join(" ")
                         modified: (settings.values["newAgent.mode"] || "") !== settings.defaults["newAgent.mode"]
                         onReset: settings.settingChosen("newAgent.mode", settings.defaults["newAgent.mode"])
                         Segmented {
                             prefix: "agent-mode-"
-                            choices: [{ id: "edits", label: qsTr("Accept edits") }, { id: "auto", label: qsTr("Auto") },
-                                      { id: "full", label: qsTr("Full access") }]
-                            selected: settings.values["newAgent.mode"] || "full"
+                            choices: settings.approvalModes
+                            selected: settings.values["newAgent.mode"] || settings.defaultApprovalMode
                             onPicked: id => settings.settingChosen("newAgent.mode", id)
                         }
                     }
