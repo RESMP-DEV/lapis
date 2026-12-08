@@ -3755,9 +3755,72 @@ ApplicationWindow {
                         function onPasteRefused(reason) {
                             pasteNote.reason = reason
                             pasteNoteTimer.restart()
+                            // The paste surface carries its own words for this
+                            // refusal, so the corner note would say it twice.
+                            // An empty message says nothing, so the note stays.
+                            if (reason.length > 0
+                                    && inputRefusalNote.refusalCode === "paste-refused")
+                                inputRefusalNote.clear()
                         }
                         function onDocumentChanged() {
                             pasteNote.reason = ""
+                        }
+                    }
+                }
+
+                // A keystroke the terminal could not send says so where the
+                // person is looking: the input was not delivered, and why. The
+                // note takes no focus and no keyboard, so a refusal never
+                // interrupts the keystroke that follows it, and it goes on its
+                // own rather than waiting to be cleared.
+                Rectangle {
+                    id: inputRefusalNote
+                    objectName: "inputRefusalNote"
+                    // The machine reason the surface reported, kept apart
+                    // from the words the person reads.
+                    property string refusalCode: ""
+                    property string message: ""
+                    visible: message.length > 0 && liveTerminal.visible
+                    z: 6
+                    x: liveTerminal.x + 8
+                    y: liveTerminal.y + 8
+                    width: Math.min(liveTerminal.width - 16,
+                                    Math.min(liveTerminal.width / 2,
+                                             inputRefusalNoteLabel.implicitWidth + 16))
+                    height: inputRefusalNoteLabel.implicitHeight + 12
+                    color: window.surfaceColor
+                    border.color: window.borderColor
+                    border.width: 1
+                    radius: window.chromeRadius
+                    function clear() {
+                        refusalCode = ""
+                        message = ""
+                    }
+                    PlainLabel {
+                        id: inputRefusalNoteLabel
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        text: inputRefusalNote.message
+                        color: window.mutedTextColor
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                    Timer {
+                        id: inputRefusalNoteTimer
+                        interval: 2500
+                        // The note goes on its own; it never becomes a wall.
+                        onTriggered: inputRefusalNote.clear()
+                    }
+                    Connections {
+                        target: liveTerminal
+                        function onInputRefused(reason) {
+                            inputRefusalNote.refusalCode = reason
+                            inputRefusalNote.message = reason === "not-ready"
+                                ? qsTr("Not sent: the agent is not ready to take input.")
+                                : reason === "paste-refused"
+                                    ? qsTr("Not sent: the paste was not delivered.")
+                                    : qsTr("Not sent: the agent did not take the input.")
+                            inputRefusalNoteTimer.restart()
                         }
                     }
                 }
