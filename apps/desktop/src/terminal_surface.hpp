@@ -2,6 +2,7 @@
 #define LAPIS_DESKTOP_TERMINAL_SURFACE_HPP
 
 #include "config.hpp"
+#include "terminal_surface_paint.hpp"
 #include <lapis/session/terminal.hpp>
 
 #include <QElapsedTimer>
@@ -55,12 +56,6 @@ terminal_link_at(const session::TerminalSnapshot& snapshot, int column, int row)
 // A path as written, as an existing file or folder on this Mac: absolute,
 // under ~, or relative to `folder` (none when `folder` is empty); else empty.
 [[nodiscard]] QString resolve_terminal_path(const QString& written, const QString& folder);
-
-// Whether the cursor's row holds text from the cursor up to its last two cells,
-// as when the cursor moved back into typed text. Blanks and faint text (a CLI's
-// placeholder, such as Codex's) do not count; a hidden cursor's lone OMP
-// software-cursor glyph also does not.
-[[nodiscard]] bool text_after_cursor(const session::TerminalSnapshot& snapshot);
 
 // How an offered next prompt lays out after the cursor: the one line shown
 // (elided to the room left before the row's last two cells), whether that is
