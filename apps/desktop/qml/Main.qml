@@ -2872,7 +2872,7 @@ ApplicationWindow {
         function onFocusChanged() {
             window.keyboardOwnershipReady()
             agentTabs.revealFocused()
-            categoryList.revealActive()
+            categoryRailBinding.revealActive()
 
             if (!window.inputBlocked)
                 app.deferTerminalFocus()
@@ -2881,7 +2881,7 @@ ApplicationWindow {
             agentTabs.revealFocused()
         }
         function onCategoryChanged() {
-            categoryList.revealActive()
+            categoryRailBinding.revealActive()
             agentTabs.revealFocused()
         }
     }
@@ -3015,408 +3015,39 @@ ApplicationWindow {
 
         // The sidebar itself always keeps its full width, so its rows never
         // reflow; it slides in from the window's edge to the slot's right.
-        Rectangle {
-            id: categoryRail
-            objectName: "categoryRail"
+        Sidebar {
+            id: categoryRailBinding
             parent: sidebarSlot
             x: sidebarSlot.width - 8 - width
             width: window.railWidth
             height: sidebarSlot.height
             opacity: window.sidebarReveal
-            // Beside a thread the panel is the thread theme's recessed tone,
-            // flush with the gaps around the stage (no divider of its own).
-            color: window.chrome.panel
-            border.color: window.chrome.panelEdge
-            border.width: 1
-            radius: window.chromeRadius
 
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: Math.round(window.sidebarInset * 0.7)
-                anchors.topMargin: 0
-                spacing: 8
-
-                // The sidebar is the navigation: every category as a colour-coded
-                // group, its agents listed under it, scrolling as one list.
-                Flickable {
-                    id: categoryList
-                    objectName: "sidebarList"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    contentWidth: width
-                    contentHeight: sidebarColumn.implicitHeight
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                    // Scroll just enough to show `item`; never animated.
-                    function reveal(item) {
-                        if (!item || height <= 0)
-                            return
-                        const top = item.mapToItem(sidebarColumn, 0, 0).y
-                        const limit = Math.max(0, contentHeight - height)
-                        if (top < contentY)
-                            contentY = Math.max(0, top)
-                        else if (top + item.height > contentY + height)
-                            contentY = Math.min(limit, top + item.height - height)
-                    }
-                    function revealActive() {
-                        Qt.callLater(() => {
-                            const group = sidebarRepeater.itemAt(window.categoryIndex(workspace.activeCategoryId))
-                            if (group) {
-                                categoryList.reveal(group.header)
-                                categoryList.reveal(group.focusedRow())
-                            }
-                        })
-                    }
-
-                    Column {
-                        id: sidebarColumn
-                        width: categoryList.width
-                        spacing: 8
-
-                        Repeater {
-                            id: sidebarRepeater
-                            model: window.sidebarGroups.length
-                            delegate: Column {
-                                id: group
-                                required property int index
-                                readonly property var modelData: window.sidebarGroups[index] ?? window.emptyGroup
-                                readonly property var agents: modelData.agents
-                                readonly property bool active: modelData.id === workspace.activeCategoryId
-                                readonly property color hue: window.categoryTone(modelData.color, window.chrome)
-                                readonly property color quietHue: window.categoryQuietTone(modelData.color, window.chrome)
-                                readonly property alias header: categoryButton
-                                width: sidebarColumn.width
-                                spacing: 0
-
-                                function focusedRow() {
-                                    for (let i = 0; i < agentRows.count; ++i) {
-                                        const row = agentRows.itemAt(i)
-                                        if (row && row.marked)
-                                            return row
-                                    }
-                                    return null
-                                }
-
-                                // Categories are group labels: the name in the group's
-                                // colour, the active group's in full strength and bold with a
-                                // leading edge in that colour. No resting fill. The tooltip
-                                // gives the Command-1 to 9 shortcut that recalls it.
-                                Button {
-                                    id: categoryButton
-                                    readonly property var modelData: group.modelData
-                                    readonly property int index: group.index
-                                    objectName: "category_" + modelData.id
-                                    readonly property bool marked: group.active
-                                    readonly property string recall: window.categoryRecall(index)
-                                    width: group.width
-                                    height: window.sidebarHeaderHeight
-                                    padding: 0
-                                    focusPolicy: Qt.NoFocus
-                                    hoverEnabled: true
-                                    enabled: window.interactionArmed
-                                    onClicked: workspace.selectCategory(modelData.id)
-                                    Accessible.name: modelData.name
-                                    ToolTip.visible: hovered && recall.length > 0
-                                    ToolTip.delay: 600
-                                    ToolTip.text: window.shortcutText("category" + (index + 1))
-
-                                    background: Rectangle {
-                                        radius: window.chromeRadius
-                                        color: categoryDrop.containsDrag && categoryDrop.acceptsAgents ?
-                                                   Qt.alpha(window.chrome.accent, 0.18) :
-                                               categoryButton.hovered && !categoryButton.marked ? window.chrome.hover :
-                                                                                                   window.chrome.panel
-                                        border.width: categoryDrop.containsDrag && categoryDrop.acceptsAgents ? 1 : 0
-                                        border.color: window.chrome.accent
-                                        ColorEase on color {}
-                                        Rectangle {
-                                            objectName: "categoryMarker"
-                                            x: 0
-                                            width: 2
-                                            height: parent.height - 10
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            // Transparent in the hue's own colour, so the
-                                            // fade never passes through black.
-                                            color: categoryButton.marked ? group.hue : Qt.alpha(group.hue, 0)
-                                            ColorEase on color {}
-                                        }
-                                    }
-
-                                    contentItem: Item {
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            // The name starts a little in from the
-                                            // panel's edge, above its rows' titles.
-                                            anchors.leftMargin: window.sidebarInset - 2
-                                            anchors.rightMargin: window.sidebarInset - 2
-                                            spacing: 8
-                                            // The name carries the group's colour: full for the
-                                            // shown group (and under the pointer), quieter for
-                                            // the rest.
-                                            PlainText {
-                                                objectName: "categoryName_" + categoryButton.modelData.id
-                                                text: categoryButton.modelData.name
-                                                color: categoryButton.marked || categoryButton.hovered ? group.hue :
-                                                                                                         group.quietHue
-                                                ColorEase on color {}
-                                                font.pixelSize: window.sidebarFont
-                                                font.weight: categoryButton.marked ? Font.DemiBold : Font.Medium
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 0
-                                                verticalAlignment: Text.AlignVCenter
-                                            }
-                                        }
-                                    }
-
-                                    TapHandler {
-                                        acceptedButtons: Qt.RightButton
-                                        enabled: window.interactionArmed
-                                        onTapped: {
-                                            workspace.selectCategory(categoryButton.modelData.id)
-                                            window.popupAt(categoryMenu, categoryButton)
-                                        }
-                                    }
-                                    // Drag a category up or down the rail to reorder it.
-                                    DragHandler {
-                                        target: null
-                                        enabled: window.interactionArmed
-                                        xAxis.enabled: false
-                                        onActiveChanged: active ?
-                                            window.beginCategoryDrag(categoryButton.modelData.id, categoryButton.modelData.name,
-                                                                     centroid.scenePosition) :
-                                            window.endDrag()
-                                        onCentroidChanged: if (active)
-                                                               window.moveDragGhost(centroid.scenePosition)
-                                    }
-                                    // Agents dropped here move to this category; a category
-                                    // dropped here goes above or below this one.
-                                    DropArea {
-                                        id: categoryDrop
-                                        anchors.fill: parent
-                                        keys: ["lapis-agents", "lapis-category"]
-                                        readonly property bool acceptsAgents: window.draggedAgents.some(
-                                            id => window.agentCategory(id) !== categoryButton.modelData.id)
-                                        property bool below: false
-                                        onPositionChanged: function(drag) { below = drag.y > height / 2 }
-                                        onDropped: function(drop) {
-                                            const category = categoryButton.modelData.id
-                                            if (window.draggedCategory.length > 0) {
-                                                const at = categoryButton.index + (below ? 1 : 0)
-                                                window.queueDrop(() => window.dropCategory(at))
-                                            } else {
-                                                window.queueDrop(() => window.dropOnCategory(category))
-                                            }
-                                            drop.accept()
-                                        }
-                                    }
-                                    Rectangle {
-                                        objectName: "categoryDropMarker"
-                                        visible: categoryDrop.containsDrag && !categoryDrop.acceptsAgents
-                                                 && window.draggedCategory !== categoryButton.modelData.id
-                                        x: 4
-                                        width: parent.width - 8
-                                        height: 2
-                                        y: categoryDrop.below ? parent.height - 1 : -1
-                                        color: window.chrome.accent
-                                    }
-                                }
-
-                                // The category's agents in order. A thin line in the group's
-                                // colour runs down its rows; the agent on the stage lights its
-                                // segment and takes a faint fill of that colour.
-                                Repeater {
-                                    id: agentRows
-                                    model: group.agents.length
-                                    delegate: Item {
-                                        id: agentRow
-                                        required property int index
-                                        readonly property var agent: group.agents[index] ?? null
-                                        readonly property string agentId: agent ? agent.agentId : ""
-                                        readonly property bool marked: agent !== null && workspace.focusedAgent !== null
-                                                                       && workspace.focusedAgent.agentId === agentId
-                                        readonly property bool picked: agentId.length > 0 && window.isAgentSelected(agentId)
-                                        readonly property string title: agent ? window.agentTabTitle(agent, group.agents) : ""
-                                        objectName: "sidebarAgent_" + agentId
-                                        width: group.width
-                                        height: window.sidebarRowHeight
-                                        opacity: window.dragSource === "sidebar" && window.draggedAgents.indexOf(agentId) >= 0 ?
-                                                     0.45 : 1
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: agent ? title + ", " + agent.statusLabel : ""
-                                        Accessible.onPressAction: {
-                                            if (window.interactionArmed && workspace.selectAgent(agentRow.agentId))
-                                                app.deferTerminalFocus()
-                                        }
-
-                                        Rectangle {
-                                            objectName: "sidebarAgentFill_" + agentRow.agentId
-                                            anchors.fill: parent
-                                            radius: window.chromeRadius
-                                            // At rest, the hover tone at no strength, so an
-                                            // eased change never dips through black.
-                                            color: agentRow.marked ? Qt.alpha(group.hue, 0.16) :
-                                                   rowPress.pressed ? window.chrome.press :
-                                                   rowHover.hovered ? window.chrome.hover :
-                                                   agentRow.picked ? Qt.alpha(window.chrome.accent, 0.08) :
-                                                                     Qt.alpha(window.chrome.hover, 0)
-                                            ColorEase on color {}
-                                        }
-                                        Rectangle {
-                                            objectName: "sidebarAgentEdge_" + agentRow.agentId
-                                            x: 0
-                                            width: 2
-                                            height: parent.height
-                                            color: agentRow.marked ? group.hue : Qt.alpha(group.hue, group.active ? 0.55 : 0.38)
-                                            ColorEase on color {}
-                                        }
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            // The title starts under the group's name. Only the
-                                            // rare marks (an answer wanted, a lost connection, an
-                                            // ended agent) show, after the title; working, done and
-                                            // opening agents show the title alone.
-                                            anchors.leftMargin: window.sidebarInset
-                                            anchors.rightMargin: window.sidebarInset - 2
-                                            spacing: 10
-                                            PlainText {
-                                                id: rowTitle
-                                                objectName: "sidebarTitle_" + agentRow.agentId
-                                                text: agentRow.title
-                                                color: agentRow.marked || rowHover.hovered || group.active ? window.chrome.text :
-                                                                                                             window.chrome.muted
-                                                ColorEase on color {}
-                                                font.pixelSize: window.sidebarFont
-                                                font.weight: agentRow.marked ? Font.DemiBold : Font.Normal
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 0
-                                                verticalAlignment: Text.AlignVCenter
-                                            }
-                                            StatusMark {
-                                                id: rowMark
-                                                objectName: "sidebarStatus_" + agentRow.agentId
-                                                kind: agentRow.agent ? agentRow.agent.statusKind : "unknown"
-                                                size: window.statusMarkSize
-                                                visible: shape !== "dot" && shape !== "ring" && shape !== "box"
-                                                Layout.preferredWidth: size
-                                                Layout.preferredHeight: size
-                                                Layout.alignment: Qt.AlignVCenter
-                                            }
-                                            // A confirmed finished turn not yet looked at (never
-                                            // quiet output); a rare mark above takes its place.
-                                            Rectangle {
-                                                objectName: "sidebarDot_" + agentRow.agentId
-                                                visible: !rowMark.visible && agentRow.agent !== null &&
-                                                         agentRow.agent.dotVisible
-                                                width: 7
-                                                height: 7
-                                                radius: width / 2
-                                                color: window.chrome.accent
-                                                Layout.preferredWidth: width
-                                                Layout.preferredHeight: height
-                                                Layout.alignment: Qt.AlignVCenter
-                                            }
-                                        }
-                                        HoverHandler { id: rowHover }
-                                        ToolTip.visible: rowHover.hovered && rowTitle.truncated && !rowPress.dragging
-                                        ToolTip.delay: 600
-                                        ToolTip.text: agentRow.title
-                                        // A click shows the agent (Command- and Shift-click pick
-                                        // several, as on the strip); a drag carries it to a
-                                        // category, the + or the strip.
-                                        DragOrClick {
-                                            id: rowPress
-                                            objectName: "sidebarPress_" + agentRow.agentId
-                                            anchors.fill: parent
-                                            enabled: window.interactionArmed && agentRow.agent !== null
-                                            onTapped: function(modifiers) { window.clickAgent(agentRow.agentId, modifiers) }
-                                            onDragStarted: function(scene) {
-                                                window.beginAgentDrag(window.agentsToDrag(agentRow.agentId), "sidebar", scene)
-                                            }
-                                            onDragMoved: function(scene) { window.moveDragGhost(scene) }
-                                            onDragEnded: window.endDrag()
-                                        }
-                                        TapHandler {
-                                            acceptedButtons: Qt.RightButton
-                                            enabled: window.interactionArmed && agentRow.agent !== null
-                                            onTapped: {
-                                                if (workspace.selectAgent(agentRow.agentId))
-                                                    window.popupAt(agentMenu, agentRow)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // A quiet plus right under the last category, lined up with
-                        // the names, with its shortcut as a readout.
-                        Button {
-                            id: newCategoryButton
-                            objectName: "newCategoryButton"
-                            width: sidebarColumn.width
-                            height: window.tabHeight
-                            padding: 0
-                            focusPolicy: Qt.NoFocus
-                            hoverEnabled: true
-                            enabled: window.interactionArmed
-                            onClicked: window.openCategoryDialog("add")
-                            Accessible.name: qsTr("New category")
-                            ToolTip.visible: hovered
-                            ToolTip.delay: 600
-                            ToolTip.text: qsTr("New category")
-
-                            // Agents dropped on the + start a category of their own.
-                            DropArea {
-                                id: newCategoryDrop
-                                anchors.fill: parent
-                                keys: ["lapis-agents"]
-                                onDropped: function(drop) {
-                                    window.queueDrop(() => window.dropOnNewCategory())
-                                    drop.accept()
-                                }
-                            }
-                            background: Rectangle {
-                                radius: window.chromeRadius
-                                border.width: newCategoryDrop.containsDrag ? 1 : 0
-                                border.color: window.chrome.accent
-                                color: newCategoryDrop.containsDrag ? Qt.alpha(window.chrome.accent, 0.18) :
-                                       newCategoryButton.hovered ? window.chrome.hover : window.chrome.panel
-                                ColorEase on color {}
-                            }
-                            contentItem: Item {
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: window.sidebarInset - 2
-                                    anchors.rightMargin: 6
-                                    spacing: 8
-                                    PlainText {
-                                        text: "+"
-                                        color: newCategoryButton.hovered ? window.chrome.text : window.chrome.muted
-                                        ColorEase on color {}
-                                        font.pixelSize: window.sidebarFont
-                                        Layout.alignment: Qt.AlignVCenter
-                                    }
-                                    PlainText {
-                                        objectName: "newCategoryHint"
-                                        text: window.shortcutText("newCategory")
-                                        color: window.chrome.muted
-                                        font.family: window.monoFamily
-                                        font.pixelSize: window.sidebarReadout
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        Layout.alignment: Qt.AlignVCenter
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            chrome: window.chrome
+            chromeRadius: window.chromeRadius
+            colorMotion: window.colorMotion
+            colorDuration: window.colorDuration
+            monoFamily: window.monoFamily
+            tabHeight: window.tabHeight
+            sidebarFont: window.sidebarFont
+            sidebarReadout: window.sidebarReadout
+            sidebarHeaderHeight: window.sidebarHeaderHeight
+            sidebarRowHeight: window.sidebarRowHeight
+            sidebarInset: window.sidebarInset
+            railWidth: window.railWidth
+            statusMarkSize: window.statusMarkSize
+            sidebarReveal: window.sidebarReveal
+            interactionArmed: window.interactionArmed
+            sidebarGroups: window.sidebarGroups
+            emptyGroup: window.emptyGroup
+            draggedAgents: window.draggedAgents
+            dragSource: window.dragSource
+            draggedCategory: window.draggedCategory
+            activeCategoryId: workspace.activeCategoryId
+            focusedAgent: workspace.focusedAgent
+            windowController: window
+            workspaceModel: workspace
+            appController: app
         }
 
         ColumnLayout {
