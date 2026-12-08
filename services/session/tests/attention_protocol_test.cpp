@@ -24,7 +24,7 @@ using lapis::session::wire::AttentionSnapshot;
 
 constexpr quint32 max_metadata = 1024;
 constexpr quint32 max_summary = 4096;
-constexpr quint32 max_choices = 32;
+constexpr quint32 max_choices = 64;
 constexpr quint32 max_choice = 256;
 constexpr quint32 max_json = 32U * 1024U;
 constexpr quint32 max_requests = 128;
@@ -44,6 +44,16 @@ void rejects(Operation operation, std::source_location where = std::source_locat
         rejected = true;
     }
     require(rejected, where);
+}
+
+// A choice label at the choice byte limit. The wire counts bytes, rejects
+// duplicates and rejects invalid UTF-8, so each label is plain ASCII of the
+// limit's length ending in its own index.
+std::string choice_label(quint32 index) {
+    std::string label(max_choice, 'x');
+    const auto digits = std::to_string(index);
+    label.replace(label.size() - digits.size(), digits.size(), digits);
+    return label;
 }
 
 void put32(QByteArray& bytes, qsizetype offset, quint32 value) {
@@ -191,12 +201,29 @@ void boundaries() {
     maximum.pending.request.summary = std::string(max_summary, 's');
     maximum.pending.request.choices.clear();
     for (quint32 index = 0; index < max_choices; ++index)
-        maximum.pending.request.choices.emplace_back(max_choice, static_cast<char>('A' + index));
+        maximum.pending.request.choices.emplace_back(choice_label(index));
     const AttentionSnapshot one = snapshot({maximum});
     require(lapis::session::wire::decode_attention_snapshot(
                 lapis::session::wire::encode_attention_snapshot(one))
                 .requests.front()
                 .pending.request == maximum.pending.request);
+
+    // The wire limit is the production limit: every choice of a full request
+    // travels, and one more choice is refused.
+    AttentionItem full = request(std::string("full"), 20);
+    full.pending.request.choices.clear();
+    for (quint32 index = 0; index < max_choices; ++index)
+        full.pending.request.choices.emplace_back(choice_label(index));
+    const auto restored_full = lapis::session::wire::decode_attention_snapshot(
+        lapis::session::wire::encode_attention_snapshot(snapshot({full})));
+    require(restored_full.requests.front().pending.request.choices.size() == max_choices &&
+            restored_full.requests.front().pending.request.choices == full.pending.request.choices);
+    auto over_limit = full;
+    over_limit.pending.request.choices.emplace_back(choice_label(max_choices));
+    require(over_limit.pending.request.choices.size() == max_choices + 1);
+    rejects([&] {
+        static_cast<void>(lapis::session::wire::encode_attention_snapshot(snapshot({over_limit})));
+    });
 
     AttentionSnapshot batch = snapshot();
     for (quint32 index = 0; index < max_requests; ++index)

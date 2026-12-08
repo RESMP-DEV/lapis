@@ -18,29 +18,6 @@ namespace lapis::desktop::transcript {
 using namespace detail;
 
 namespace {
-// The API name for a model as /model reports it: "Opus 5.5 (1M context)"
-// is "claude-opus-5-5[1m]"; an API name stays as it is.
-QString model_id(QString shown) {
-    shown = without_escapes(shown).remove(QLatin1Char('`')).trimmed();
-    if (shown.startsWith(QLatin1String("claude-")) ||
-        shown.startsWith(QLatin1String("glm-"), Qt::CaseInsensitive))
-        return shown.section(QLatin1Char(' '), 0, 0);
-    static const QRegularExpression glm(QStringLiteral(R"(^GLM (\d+(?:\.\d+)?))"),
-                                        QRegularExpression::CaseInsensitiveOption);
-    if (const auto match = glm.match(shown); match.hasMatch())
-        return QStringLiteral("glm-") + match.captured(1);
-    static const QRegularExpression name(QStringLiteral(R"(^([A-Za-z]+) (\d+)(?:\.(\d+))?)"));
-    const auto match = name.match(shown);
-    if (!match.hasMatch())
-        return {};
-    auto id = QStringLiteral("claude-%1-%2").arg(match.captured(1).toLower(), match.captured(2));
-    if (match.hasCaptured(3))
-        id += QLatin1Char('-') + match.captured(3);
-    if (shown.contains(QLatin1String("1M context")))
-        id += QLatin1String("[1m]");
-    return id;
-}
-
 // The text between <tag> and </tag>, or empty.
 QString tagged(const QString& text, QStringView tag) {
     const auto open = QStringLiteral("<%1>").arg(tag);
@@ -224,7 +201,7 @@ int ClaudeReader::command_output(const QString& raw) {
         QStringLiteral(R"(^Set model to (.+?)(?: and saved| for this session|$))"));
     static const QRegularExpression effort(QStringLiteral(R"(^Set effort level to ([a-z]+))"));
     if (const auto set = model.match(first); set.hasMatch()) {
-        if (const auto id = model_id(set.captured(1)); !id.isEmpty())
+        if (const auto id = detail::model_id(set.captured(1)); !id.isEmpty())
             status_.model = id;
     } else if (const auto level = effort.match(first); level.hasMatch()) {
         status_.effort = level.captured(1);

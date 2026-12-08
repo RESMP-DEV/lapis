@@ -11,6 +11,7 @@
 #include <utility>
 
 namespace {
+using namespace lapis::session;
 void require(bool value) {
     if (!value)
         throw std::runtime_error("Launch contract expectation failed");
@@ -27,12 +28,61 @@ template <typename Operation> void rejects(Operation operation) {
     }
     throw std::runtime_error("Invalid launch was accepted");
 }
+
+// The agent-mode table is the only place the mode names, the person's
+// options and the service's flags are written. Every row, and the empty and
+// unknown cases around them.
+void agent_mode_table() {
+    require(agent_mode_name(AgentMode::codex) == QStringLiteral("codex"));
+    require(agent_mode_name(AgentMode::claude) == QStringLiteral("claude"));
+    require(agent_mode_name(AgentMode::terminal) == QStringLiteral("terminal"));
+
+    require(agent_mode_option(AgentMode::codex) == QStringLiteral("codex"));
+    require(agent_mode_option(AgentMode::claude) == QStringLiteral("claude"));
+    // A plain terminal has no option to type.
+    require(agent_mode_option(AgentMode::terminal).isEmpty());
+
+    require(agent_mode_flag(AgentMode::codex) == QStringLiteral("--codex"));
+    require(agent_mode_flag(AgentMode::claude) == QStringLiteral("--claude"));
+    // A plain terminal runs without a flag.
+    require(agent_mode_flag(AgentMode::terminal).isEmpty());
+
+    // A flag selects its mode and no other.
+    require(agent_mode_from_flag(QStringLiteral("--codex")) == AgentMode::codex);
+    require(agent_mode_from_flag(QStringLiteral("--claude")) == AgentMode::claude);
+    // The terminal has no flag, and an empty, unknown or differently cased
+    // flag names no mode.
+    require(!agent_mode_from_flag(QStringLiteral("--terminal")).has_value());
+    require(!agent_mode_from_flag(QString()).has_value());
+    require(!agent_mode_from_flag(QStringLiteral("codex")).has_value());
+    require(!agent_mode_from_flag(QStringLiteral("--unknown")).has_value());
+    require(!agent_mode_from_flag(QStringLiteral("--CODEX")).has_value());
+
+    // An option selects its mode and no other.
+    require(agent_mode_from_option(QStringLiteral("codex")) == AgentMode::codex);
+    require(agent_mode_from_option(QStringLiteral("claude")) == AgentMode::claude);
+    // The terminal has no option, and an empty, unknown or differently cased
+    // option names no mode.
+    require(!agent_mode_from_option(QStringLiteral("terminal")).has_value());
+    require(!agent_mode_from_option(QString()).has_value());
+    require(!agent_mode_from_option(QStringLiteral("--codex")).has_value());
+    require(!agent_mode_from_option(QStringLiteral("unknown")).has_value());
+    require(!agent_mode_from_option(QStringLiteral("Codex")).has_value());
+
+    // A mode the table does not know has no name, option or flag.
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknown = static_cast<AgentMode>(99);
+    require(agent_mode_name(unknown).isEmpty());
+    require(agent_mode_option(unknown).isEmpty());
+    require(agent_mode_flag(unknown).isEmpty());
+}
 } // namespace
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     using namespace lapis::session;
     try {
+        agent_mode_table();
         // Keep Unix socket fixtures short and retain the canonical path used by validation.
         const auto temporary_root = QDir(QStringLiteral("/tmp")).canonicalPath();
         if (temporary_root.isEmpty())

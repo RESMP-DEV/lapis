@@ -299,11 +299,6 @@ qint64 time_ms(const QString& stamp) {
         at = QDateTime::fromString(stamp, Qt::ISODate);
     return at.isValid() ? at.toMSecsSinceEpoch() : 0;
 }
-} // namespace detail
-
-namespace {
-using namespace detail;
-
 // The API name for a model as /model reports it: "Opus 5.5 (1M context)"
 // is "claude-opus-5-5[1m]"; an API name stays as it is.
 QString model_id(QString shown) {
@@ -327,7 +322,7 @@ QString model_id(QString shown) {
     return id;
 }
 
-} // namespace
+} // namespace detail
 
 namespace {
 // The file a media path names, when it exists and the view can show it.
@@ -1228,7 +1223,7 @@ std::vector<ScreenChoice> screen_choices(const QStringList& screen, Format forma
         switch (format) {
         case Format::claude:
             if (const auto set = claude_model.match(text); set.hasMatch()) {
-                const auto id = model_id(set.captured(1));
+                const auto id = detail::model_id(set.captured(1));
                 choice.model = id.isEmpty() ? set.captured(1).trimmed() : id;
             } else if (const auto level = claude_effort.match(text); level.hasMatch()) {
                 choice.kind = ScreenChoice::Kind::effort;
@@ -1279,7 +1274,7 @@ Choice screen_model(const QStringList& screen, Format format) {
             continue;
         if (format == Format::claude) {
             if (const auto match = claude_line.match(text); match.hasMatch())
-                if (const auto id = model_id(match.captured(1)); !id.isEmpty())
+                if (const auto id = detail::model_id(match.captured(1)); !id.isEmpty())
                     return {.model = id, .effort = {}};
         } else if (format == Format::codex) {
             if (const auto match = codex_line.match(text); match.hasMatch())

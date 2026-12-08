@@ -36,5 +36,8 @@ void mark_peer(Item& prompt);
 // ms since the epoch for an ISO 8601 time ("2026-11-10T20:21:33Z", with or
 // without milliseconds or an offset), or 0.
 [[nodiscard]] qint64 time_ms(const QString& stamp);
+// The API name for a model as /model reports it: "Opus 5.5 (1M context)"
+// is "claude-opus-5-5[1m]"; an API name stays as it is.
+[[nodiscard]] QString model_id(QString shown);
 } // namespace lapis::desktop::transcript::detail
 #endif

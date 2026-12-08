@@ -4430,10 +4430,7 @@ QJsonArray Workspace::saveClosed() const {
             {QStringLiteral("program"), launch.program},
             {QStringLiteral("arguments"), QJsonArray::fromStringList(launch.arguments)},
             {QStringLiteral("directory"), launch.directory},
-            {QStringLiteral("mode"),
-             launch.agent == session::AgentMode::claude  ? QStringLiteral("claude")
-             : launch.agent == session::AgentMode::codex ? QStringLiteral("codex")
-                                                         : QStringLiteral("terminal")},
+            {QStringLiteral("mode"), session::agent_mode_name(launch.agent)},
             {QStringLiteral("managedResume"),
              QJsonObject{{QStringLiteral("index"), closed.plan.managed_resume_index},
                          {QStringLiteral("identity"), closed.plan.managed_resume_identity}}}});
@@ -4450,14 +4447,17 @@ void Workspace::restoreClosed(const QJsonArray& closed) {
             const auto harness = object.value(QStringLiteral("harness")).toString();
             const auto title = object.value(QStringLiteral("title")).toString();
             const auto mode = object.value(QStringLiteral("mode")).toString();
+            // A saved mode is the shared table's own name; a name the table
+            // does not know means no agent, so the launch is a plain terminal.
+            session::AgentMode agent{session::AgentMode::terminal};
+            for (const auto& identity : session::agent_mode_identities)
+                if (mode == QLatin1String(identity.name))
+                    agent = identity.mode;
             session::LaunchSpec launch{object.value(QStringLiteral("program")).toString(),
                                        savedArguments(object.value(QStringLiteral("arguments"))),
                                        object.value(QStringLiteral("directory")).toString(),
                                        {100, 30},
-                                       mode == QLatin1String("claude") ? session::AgentMode::claude
-                                       : mode == QLatin1String("codex")
-                                           ? session::AgentMode::codex
-                                           : session::AgentMode::terminal};
+                                       agent};
             if (!find_harness(harness) || !validName(title) ||
                 !QFileInfo(launch.program).isAbsolute() || launch.program.size() > 4096 ||
                 launch.program.contains(QChar::Null) || !QFileInfo(launch.directory).isAbsolute() ||
