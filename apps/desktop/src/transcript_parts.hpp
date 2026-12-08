@@ -5,9 +5,14 @@
 // readers (transcript*.cpp).
 #include "transcript.hpp"
 
+#include <QJsonObject>
 #include <QJsonValue>
 
 namespace lapis::desktop::transcript::detail {
+// The text of a JSON object's `key`, or empty when it holds none.
+[[nodiscard]] inline QString text_of(const QJsonObject& object, const char* key) {
+    return object.value(QLatin1String(key)).toString();
+}
 // `text` cut to `limit` characters, with an ellipsis when cut.
 [[nodiscard]] QString clip(QString text, qsizetype limit);
 // A path under the home folder written from ~.

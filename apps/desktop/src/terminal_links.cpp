@@ -1,4 +1,4 @@
-#include "terminal_surface.hpp"
+#include "terminal_links.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -152,6 +152,28 @@ std::optional<TerminalLink> visible_link(const JoinedRows& joined) {
     return TerminalLink{TerminalLink::Kind::path, word, line, covered(joined, start, end - start)};
 }
 } // namespace
+
+RowText row_text(const session::TerminalSnapshot& snapshot, int row, bool typed) {
+    RowText result;
+    const int columns = snapshot.size.columns;
+    for (int column = 0; column < columns; ++column) {
+        const auto index = static_cast<std::size_t>(row) * static_cast<std::size_t>(columns) +
+                           static_cast<std::size_t>(column);
+        const auto kind = snapshot.cells[index].kind;
+        if (kind == session::CellKind::wide_tail || kind == session::CellKind::wrap_spacer)
+            continue;
+        const auto text = snapshot.text(index);
+        const auto& style = snapshot.cells[index].style;
+        const auto value =
+            text.empty() || style.invisible || (typed && style.faint)
+                ? QStringLiteral(" ")
+                : QString::fromUcs4(text.data(), static_cast<qsizetype>(text.size()));
+        for (qsizetype unit = 0; unit < value.size(); ++unit)
+            result.columns.append(column);
+        result.text += value;
+    }
+    return result;
+}
 
 std::optional<TerminalLink> terminal_link_at(const session::TerminalSnapshot& snapshot, int column,
                                              int row) {

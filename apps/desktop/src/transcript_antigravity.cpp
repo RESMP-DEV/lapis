@@ -15,10 +15,6 @@ namespace lapis::desktop::transcript {
 using namespace detail;
 
 namespace {
-QString text_of(const QJsonObject& object, const char* key) {
-    return object.value(QLatin1String(key)).toString();
-}
-
 // A tool argument as text. transcript_full.jsonl writes it plain;
 // transcript.jsonl writes each string as its JSON text ("\"status\"").
 QString arg_text(const QJsonObject& args, const char* key) {

@@ -2,6 +2,7 @@
 #define LAPIS_DESKTOP_TERMINAL_SURFACE_HPP
 
 #include "config.hpp"
+#include "terminal_links.hpp"
 #include "terminal_surface_paint.hpp"
 #include <lapis/session/terminal.hpp>
 
@@ -11,7 +12,6 @@
 #include <QInputMethodEvent>
 #include <QJSValue>
 #include <QKeyEvent>
-#include <QList>
 #include <QPoint>
 #include <QPointer>
 #include <QQuickItem>
@@ -21,50 +21,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <vector>
 
 Q_MOC_INCLUDE("workspace.hpp")
 
 namespace lapis::desktop {
 class Agent;
-
-// Legacy printable-key encoding; native text/IME remains Unicode.
-[[nodiscard]] QByteArray terminal_text_key(const QKeyEvent& event);
-// The http(s) URL covering a screen cell, following rows it wraps onto; empty
-// when the cell is not part of one.
-[[nodiscard]] QString terminal_url_at(const session::TerminalSnapshot& snapshot, int column,
-                                      int row);
-// A run of cells within one screen row.
-struct TerminalMatch {
-    int row{};
-    int first_column{};
-    int last_column{};
-    bool operator==(const TerminalMatch&) const = default;
-};
-// What a cell is part of that Command-click opens: an OSC 8 destination, a
-// visible http(s)/www link, or text
-// that may name a file or folder (checked with resolve_terminal_path), with
-// the cells it covers on each row it wraps over.
-struct TerminalLink {
-    enum class Kind : std::uint8_t { url, path };
-    Kind kind{Kind::url};
-    QString text; // the URL, or the path as written without its :line
-    int line{};   // a path's line (file.cpp:12 or file.cpp:12:3), else 0
-    std::vector<TerminalMatch> cells;
-};
-[[nodiscard]] std::optional<TerminalLink>
-terminal_link_at(const session::TerminalSnapshot& snapshot, int column, int row);
-// A path as written, as an existing file or folder on this Mac: absolute,
-// under ~, or relative to `folder` (none when `folder` is empty); else empty.
-[[nodiscard]] QString resolve_terminal_path(const QString& written, const QString& folder);
-
-// One screen row as text, with the column where each character starts.
-struct RowText {
-    QString text;
-    QList<int> columns;
-};
-[[nodiscard]] RowText row_text(const session::TerminalSnapshot& snapshot, int row,
-                               bool typed = false);
 
 // How an offered next prompt lays out after the cursor: the one line shown
 // (elided to the room left before the row's last two cells), whether that is

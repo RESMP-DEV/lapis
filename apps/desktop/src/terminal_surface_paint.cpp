@@ -1,6 +1,7 @@
 #include "terminal_surface_paint.hpp"
 
 #include "cell_shapes.hpp"
+#include "terminal_links.hpp"
 #include "terminal_surface.hpp"
 
 #include <QFontDatabase>
