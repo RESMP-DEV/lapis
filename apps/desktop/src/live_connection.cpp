@@ -206,15 +206,15 @@ void Agent::completeHistoryRequest(quint64 page_id, session::TerminalSnapshot sn
 void Agent::showStrip() {
     if (!strip_)
         return;
-    // Rows no page holds wait for their page; a service that cannot fetch
-    // by row shows them blank.
-    // A page fetched ahead that is still out comes first; its arrival shows
-    // the strip again.
+    // A row no page holds waits for its page; a page fetched ahead comes first.
     if (const auto row = strip_->missing(); row && history_scrubbable_) {
         if (!history_request_pending_ && !history_prefetching_ && live_)
             live_->requestHistory(wire::HistoryDirection::at, *row);
-        if (history_request_pending_ || history_prefetching_)
+        if (history_request_pending_ || history_prefetching_) {
+            // Still coming: QML hears the move now, not when the page lands.
+            emit historyChanged();
             return;
+        }
     }
     snapshot_ = strip_->view();
     emit historyChanged();
