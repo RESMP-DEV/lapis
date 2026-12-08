@@ -1,11 +1,11 @@
 #include "clipboard_backup.hpp"
-#include "session_descriptor.hpp"
-#include "transport/local_protocol.hpp"
-#include "wire_fixture.hpp"
-
 #include "link_receiver.hpp"
 #include "platform/window_activation.hpp"
+#include "session_descriptor.hpp"
+#include "terminal_links.hpp"
 #include "terminal_surface.hpp"
+#include "transport/local_protocol.hpp"
+#include "wire_fixture.hpp"
 #include "workspace.hpp"
 #include <QClipboard>
 #include <QDataStream>

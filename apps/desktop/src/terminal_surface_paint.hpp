@@ -1,6 +1,8 @@
 #ifndef LAPIS_DESKTOP_TERMINAL_SURFACE_PAINT_HPP
 #define LAPIS_DESKTOP_TERMINAL_SURFACE_PAINT_HPP
 
+#include "terminal_links.hpp"
+
 #include <lapis/session/terminal.hpp>
 
 #include <QColor>
@@ -22,9 +24,6 @@
 #include <vector>
 
 namespace lapis::desktop {
-
-// Defined in terminal_surface.hpp.
-struct TerminalMatch;
 
 // Whether the cursor's row holds text from the cursor up to its last two cells,
 // as when the cursor moved back into typed text. Blanks and faint text (a CLI's

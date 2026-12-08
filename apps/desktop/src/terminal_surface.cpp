@@ -3,6 +3,7 @@
 #include "cell_shapes.hpp"
 #include "interaction_recorder.hpp"
 #include "platform/published_task.hpp"
+#include "terminal_links.hpp"
 #include "terminal_surface_paint.hpp"
 #include "workspace.hpp"
 #include <QScopeGuard>
@@ -1094,27 +1095,6 @@ bool TerminalSurface::copySelection(const QKeyEvent& event) {
         interaction::copy(this, selection_text_, "key");
     }
     return true;
-}
-RowText row_text(const session::TerminalSnapshot& snapshot, int row, bool typed) {
-    RowText result;
-    const int columns = snapshot.size.columns;
-    for (int column = 0; column < columns; ++column) {
-        const auto index = static_cast<std::size_t>(row) * static_cast<std::size_t>(columns) +
-                           static_cast<std::size_t>(column);
-        const auto kind = snapshot.cells[index].kind;
-        if (kind == session::CellKind::wide_tail || kind == session::CellKind::wrap_spacer)
-            continue;
-        const auto text = snapshot.text(index);
-        const auto& style = snapshot.cells[index].style;
-        const auto value =
-            text.empty() || style.invisible || (typed && style.faint)
-                ? QStringLiteral(" ")
-                : QString::fromUcs4(text.data(), static_cast<qsizetype>(text.size()));
-        for (qsizetype unit = 0; unit < value.size(); ++unit)
-            result.columns.append(column);
-        result.text += value;
-    }
-    return result;
 }
 
 namespace {

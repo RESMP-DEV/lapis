@@ -16,10 +16,6 @@ namespace lapis::desktop::transcript {
 using namespace detail;
 
 namespace {
-QString text_of(const QJsonObject& object, const char* key) {
-    return object.value(QLatin1String(key)).toString();
-}
-
 qint64 number_of(const QJsonObject& object, const char* key) {
     return static_cast<qint64>(object.value(QLatin1String(key)).toDouble());
 }
