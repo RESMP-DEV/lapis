@@ -236,7 +236,10 @@ if(BUILD_TESTING)
     add_executable(lapis_next_prompt_tests tests/next_prompt_test.cpp)
     target_link_libraries(lapis_next_prompt_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME next-prompt COMMAND lapis_next_prompt_tests)
-    set_tests_properties(next-prompt PROPERTIES TIMEOUT 30)
+    # TSan runs this suite in 110-116 s (measured 2026-12-08, direct binary
+    # timing); 30 s only fits the uninstrumented build. Three times the
+    # TSan floor plus ctest overhead.
+    set_tests_properties(next-prompt PROPERTIES TIMEOUT 360)
     add_executable(lapis_tab_ranker_tests tests/tab_ranker_test.cpp)
     target_link_libraries(lapis_tab_ranker_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME tab-ranker COMMAND lapis_tab_ranker_tests)
@@ -395,6 +398,8 @@ if(BUILD_TESTING)
     add_executable(lapis_terminal_input_tests tests/terminal_input_test.cpp tests/link_receiver.hpp)
     target_link_libraries(lapis_terminal_input_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME terminal-input COMMAND lapis_terminal_input_tests ${lapis_gui_test_mode})
+    # TSan runs this fixture in 17.0 s (measured 2026-12-08, direct ctest);
+    # 45 s keeps 2.6x that floor.
     set_tests_properties(terminal-input PROPERTIES TIMEOUT 45 RESOURCE_LOCK "qt_gui" ENVIRONMENT
         "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
     add_executable(lapis_terminal_render_tests tests/terminal_render_test.cpp)
