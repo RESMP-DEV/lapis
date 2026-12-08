@@ -93,6 +93,64 @@ repairs cannot claim candidate readiness until they run against the assembled
 package from step 1. A merged PR, source test, or worker self-report is not a
 release qualification receipt.
 
+The [priority triage](#priority-triage) ranks the remaining work by difficulty
+and release relevance; it does not change the order above.
+
+## Priority triage
+
+The remaining work is ranked by difficulty and release relevance, not by date.
+Difficulty uses the [task sizing](../CONTRIBUTING.md#task-sizing-and-independent-prs)
+scale: D1 mechanical or explanatory, D2 bounded behavior, D3 coupled change, D4
+architectural or qualification uncertainty. Release relevance keeps the same
+three values the contributor guide names, and the tiers below are those values:
+blocks the current release is release blocker, relevant next is parallel polish,
+and deferred is deferred feature. A dependency names a concrete contract,
+source baseline, credential set, or measurement, never a person or a wish to
+finish everything else.
+
+No item below carries a date or a horizon. A horizon guesses when; this
+ordering is decided by what an item needs. An item changes tier when its
+dependency closes, and its difficulty is rescored when investigation finds a
+new owner, a side effect, or a missing oracle.
+
+The [production delivery order](#production-delivery-order) still decides what
+the release contains; this section decides what is worked next and what waits.
+A tier is not a schedule: an item in the first tier can wait on a credential
+or a measurement that no amount of work produces, and an item in the third tier
+is unpromoted rather than forbidden. [Deferred work](#deferred-work) carries
+the capabilities this plan does not pursue, and its entries keep their own
+gate.
+
+### Blocks the current release
+
+| Item | Difficulty | Release relevance | Dependencies |
+| --- | --- | --- | --- |
+| Windowless workspace CTest enabled on macOS, and the line-count ratchet tightened | D2 | release blocker | A measured wall clock for the CTest timeout; the screen-labelled workspace cases keep running only on request, and the ratchet tightens only to a count the measured run fits |
+| The four recorded baseline sanitizer failures cleared: `backpressure` and `snapshot-limit` under ASan, `next-prompt` and `terminal-input` under TSan | D3 | release blocker | The failing cases pinned to one named case each, so a repair is measured against the failure it closes rather than against the suite |
+| Developer ID signing restored, and the release and update chain qualified | D4 | release blocker | The signing host's account identity and notarytool profile, which live outside this repository; the R4 external candidate receipts bind them |
+| Native macOS input, Vulkan presentation, and the live CLI routes qualified | D4 | release blocker | Serialized interactive time and Accessibility permission; native evidence does not run beside itself |
+| The eight-session workload built and measured, and the switch and frame budgets promoted from it | D3 | release blocker | The measurement itself: a budget is promoted from a named workload and its tails, never asserted ahead of it |
+
+### Relevant next
+
+| Item | Difficulty | Release relevance | Dependencies |
+| --- | --- | --- | --- |
+| The measured frame, switch, and history-decode hotspots optimized, then thirty-two session scale qualified | D3 | parallel polish | The eight-session measurement and the budgets it promotes, as the baseline any optimization is measured against |
+| A ratcheted QML static gate added, and the remaining monoliths decomposed | D2 to D3 | parallel polish | The line-count ratchet and the debug-hook index as the shape a static gate takes; the decomposition is bounded by the ratchet it tightens |
+| Opt-in per-session native CLI hooks adopted | D3 to D4 | parallel polish | The [Codex native hooks open choice](#open-choices): turn starts and approval requests need a live relay-loss and trust receipt, and lapis never installs global hooks |
+| Remote sessions and threads graduated to multi-host | D4 | parallel polish | The [remote threads](#remote-threads) contract and its one-host evidence; every further host is qualified on its own |
+| The headless browser slice delivered | D4 | parallel polish | The release and native items above: the headless slice begins only after R1 and R4 close |
+
+### Deferred
+
+| Item | Difficulty | Release relevance | Dependencies |
+| --- | --- | --- | --- |
+| The rest of the browser ladder | D4 | deferred feature | The headless slice and each checkpoint's own named receipt; the later checkpoints stay behind the first |
+| The extension system beyond its schema and fixtures | D4 | deferred feature | The [extension transport open choice](#open-choices) and the extension ladder's own phase gates |
+| A third CLI adapter | D4 | deferred feature | The two qualified adapters; a new CLI is qualified against its own installed binary, version, and request kinds |
+| The phone companion | D4 | deferred feature | The [workspace registry read contract](#the-workspace-registry-is-a-read-contract) and the phone gateway's own qualification |
+| A Linux desktop target | D4 | deferred feature | A named distro, toolkit backend, display server, and workload; the portable boundaries stay, and no Linux claim exists yet |
+
 ## Native browser utilization
 
 The next web objective is a native, service-owned browser surface: agents use
@@ -437,6 +495,29 @@ becomes an advertised capability through this plan.
 Optional prediction features remain off the critical path.
 Their provider calls, account identity, logs, and input behavior need separate
 reviewed contracts before they are enabled by default.
+
+The [priority triage](#priority-triage) gives the deferred tier its difficulty
+and dependency: the rest of the browser ladder, the extension system beyond
+its schema and fixtures, a third CLI adapter, the phone companion, and a Linux
+desktop target. That tier ranks work this plan does not schedule, and it adds
+nothing to the list above. The opt-in per-session native hook and the headless
+browser slice are ranked in the triage's relevant-next tier and stay behind the
+open choice and the release gates they name, so a web view and a native hook
+route still wait for their own gate before anything is advertised.
+
+Explicitly not yet, and named here so that no second list grows elsewhere: a
+generated CLI metadata manifest, which would replace the mirrored tables the
+harness parity test keeps in agreement; Studio shims or private APIs;
+in-process plugins and third-party QML; the browser, which waits for the
+release and native items it depends on; the retired supervisor path that would
+have restarted a crashed session service, removed rather than left half
+supported, so a crashed service is still not restarted and its agent keeps the
+last screen; desktop-routed approval responses, because every agent still takes
+its answers in its own terminal; and capacity claims made ahead of the
+measured workload. The routing framework, the multiple windows, and the
+suggestions that would become default-on are already named above and stay
+named there. Each item needs its own reviewed contract before it becomes an
+advertised capability.
 
 ## Verification discipline
 
