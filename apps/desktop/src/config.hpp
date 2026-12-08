@@ -3,6 +3,7 @@
 
 #include "interaction_log.hpp"
 #include "next_prompt.hpp"
+#include "shortcut_registry.hpp"
 #include "tab_ranker.hpp"
 #include <QFileSystemWatcher>
 #include <QHash>
@@ -15,9 +16,11 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+
 #include <QVariantMap>
 
 #include <array>
+#include <vector>
 
 #include <cstdint>
 #include <functional>
@@ -91,7 +94,9 @@ struct AgentDefaults {
 // lapis.json at the project root. Missing or malformed input falls back to
 // built-in defaults, so a bad edit degrades rather than bricking the window.
 // Every action maps to a list of Qt key sequences, which QML binds through
-// Shortcut.
+// Shortcut. Only a window action can be configured: a config that names a
+// terminal or thread action, or an action lapis does not know, is refused
+// with a diagnostic and the built-in keys stand.
 class Config final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString themeName READ themeName NOTIFY changed)
@@ -104,6 +109,11 @@ class Config final : public QObject {
     Q_PROPERTY(QString diagnostic READ diagnostic NOTIFY diagnosticChanged)
     Q_PROPERTY(QString sourcePath READ sourcePath NOTIFY changed)
     Q_PROPERTY(QVariantMap shortcutBindings READ shortcutBindings NOTIFY changed)
+    // Every action's keyboard metadata: the name, a label, the scope that
+    // owns it, the default keys and the keys in force. The window's
+    // shortcuts, the Commands palette and the Settings page all read this,
+    // so a shortcut is written down once.
+    Q_PROPERTY(QVariantList shortcutActions READ shortcutActions NOTIFY changed)
     // Empty means the platform's fixed-width system font. Availability is
     // resolved by the GUI surface; the config only validates and persists.
     Q_PROPERTY(QString terminalFontFamily READ terminalFontFamily NOTIFY changed)
@@ -162,6 +172,10 @@ class Config final : public QObject {
 
     [[nodiscard]] QStringList sequences(const QString& action) const;
     [[nodiscard]] QVariantMap shortcutBindings() const;
+    // The registry as QML reads it: one entry per action, with the keys in
+    // force beside the built-in ones. The terminal's and the thread's keys
+    // are the program's own and cannot be configured.
+    [[nodiscard]] QVariantList shortcutActions() const;
     Q_INVOKABLE [[nodiscard]] QStringList actionSequences(const QString& action) const {
         return sequences(action);
     }

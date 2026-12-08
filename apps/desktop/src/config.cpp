@@ -432,82 +432,15 @@ QString Config::default_source_path() {
 }
 
 void Config::apply_defaults() {
-#ifdef Q_OS_MACOS
-    const QString modifier = QStringLiteral("Meta+");
-#else
-    const QString modifier = QStringLiteral("Ctrl+Shift+");
-#endif
-    // As in a browser, Command-W closes what is in front (the side terminal's
-    // panel, else the focused agent) and the window only when the category has
-    // no agent left; Command-Shift-W closes the window. On the Mac a closed
-    // window only hides and lapis keeps running. Command-M minimizes. Command-T
-    // opens an agent and Command-N a category. Categories answer to both the
-    // original Command-Option-left/right and the vertical Command-Shift-up/down.
-    bindings_ = {
-        {QStringLiteral("quit"), {modifier + QStringLiteral("Q")}},
-        {QStringLiteral("category1"), {modifier + QStringLiteral("1")}},
-        {QStringLiteral("category2"), {modifier + QStringLiteral("2")}},
-        {QStringLiteral("category3"), {modifier + QStringLiteral("3")}},
-        {QStringLiteral("category4"), {modifier + QStringLiteral("4")}},
-        {QStringLiteral("category5"), {modifier + QStringLiteral("5")}},
-        {QStringLiteral("category6"), {modifier + QStringLiteral("6")}},
-        {QStringLiteral("category7"), {modifier + QStringLiteral("7")}},
-        {QStringLiteral("category8"), {modifier + QStringLiteral("8")}},
-        {QStringLiteral("category9"), {modifier + QStringLiteral("9")}},
-        {QStringLiteral("openSettings"), default_settings_shortcuts()},
-        {QStringLiteral("reloadConfig"), {modifier + QStringLiteral("R")}},
-        {QStringLiteral("newAgent"), {modifier + QStringLiteral("T")}},
-        {QStringLiteral("newCategory"), {modifier + QStringLiteral("N")}},
-        {QStringLiteral("toggleSidebar"), {modifier + QStringLiteral("B")}},
-        // Text size.
-        {QStringLiteral("textBigger"),
-         {modifier + QStringLiteral("="), modifier + QStringLiteral("+")}},
-        {QStringLiteral("textSmaller"), {modifier + QStringLiteral("-")}},
-        {QStringLiteral("textReset"), {modifier + QStringLiteral("0")}},
-        // A past Claude or Codex conversation, as a new agent.
-        {QStringLiteral("resumeConversation"), {modifier + QStringLiteral("O")}},
-    };
-#ifdef Q_OS_MACOS
-    bindings_.insert(QStringLiteral("reopenAgent"), {QStringLiteral("Meta+Shift+T")});
-    bindings_.insert(QStringLiteral("closeAgent"), {QStringLiteral("Meta+W")});
-    bindings_.insert(QStringLiteral("closeWindow"), {QStringLiteral("Meta+Shift+W")});
-    bindings_.insert(QStringLiteral("minimizeWindow"), {QStringLiteral("Meta+M")});
-    // The side terminal: Command-` (and Control-`, as in VS Code) shows or hides
-    // it, Command-~ picks its machine.
-    bindings_.insert(QStringLiteral("toggleTerminal"),
-                     {QStringLiteral("Meta+`"), QStringLiteral("Ctrl+`")});
-    bindings_.insert(QStringLiteral("chooseTerminal"),
-                     {QStringLiteral("Meta+Shift+`"), QStringLiteral("Meta+~")});
-#else
-    bindings_.insert(QStringLiteral("reopenAgent"), {QStringLiteral("Ctrl+Alt+Shift+T")});
-    // Without a dock to bring a closed window back, closing it stays unbound.
-    bindings_.insert(QStringLiteral("closeAgent"), {modifier + QStringLiteral("W")});
-    bindings_.insert(QStringLiteral("toggleTerminal"), {QStringLiteral("Ctrl+`")});
-    bindings_.insert(QStringLiteral("chooseTerminal"),
-                     {QStringLiteral("Ctrl+Shift+~"), QStringLiteral("Ctrl+~")});
-#endif
-#ifdef Q_OS_MACOS
-    // Command-[ and ] walk the category rail up and down, beside
-    // Command-Shift-[ and ] for the agents across; Command-Shift-J/K do the
-    // same from the home row, as in vi.
-    bindings_.insert(QStringLiteral("nextCategory"),
-                     {QStringLiteral("Meta+]"), QStringLiteral("Meta+Alt+Right"),
-                      QStringLiteral("Meta+Shift+Down"), QStringLiteral("Meta+Shift+J")});
-    bindings_.insert(QStringLiteral("previousCategory"),
-                     {QStringLiteral("Meta+["), QStringLiteral("Meta+Alt+Left"),
-                      QStringLiteral("Meta+Shift+Up"), QStringLiteral("Meta+Shift+K")});
-    bindings_.insert(QStringLiteral("nextWindow"), {QStringLiteral("Meta+Shift+]")});
-    bindings_.insert(QStringLiteral("previousWindow"), {QStringLiteral("Meta+Shift+[")});
-    bindings_.insert(QStringLiteral("openCommands"), {QStringLiteral("Meta+Shift+P")});
-#else
-    bindings_.insert(QStringLiteral("nextCategory"),
-                     {modifier + QStringLiteral("Alt+Right"), modifier + QStringLiteral("Down")});
-    bindings_.insert(QStringLiteral("previousCategory"),
-                     {modifier + QStringLiteral("Alt+Left"), modifier + QStringLiteral("Up")});
-    bindings_.insert(QStringLiteral("nextWindow"), {QStringLiteral("Ctrl+Shift+]")});
-    bindings_.insert(QStringLiteral("previousWindow"), {QStringLiteral("Ctrl+Shift+[")});
-    bindings_.insert(QStringLiteral("openCommands"), {QStringLiteral("Ctrl+Shift+P")});
-#endif
+    // The registry holds every default key: the window's own actions, in the
+    // order the window lists them. A lapis.json replaces them, action by
+    // action, in load().
+    bindings_.clear();
+    for (const auto& action : shortcut_registry()) {
+        if (action.scope != ShortcutScope::Window || action.sequences.isEmpty())
+            continue;
+        bindings_.insert(action.action, action.sequences);
+    }
     sidebar_visible_ = true;
     previews_visible_ = false;
     finish_sound_ = true;
@@ -586,10 +519,30 @@ bool Config::load() {
     scroll_to_bottom_on_typing_ = root.value(QStringLiteral("scrollToBottomOnTyping")).toBool(true);
     const QJsonObject keys = root.value(QStringLiteral("keybindings")).toObject();
     int applied = 0;
+    const auto& registry = shortcut_registry();
     for (auto it = keys.begin(); it != keys.end() && applied < kMaximumActions; ++it, ++applied) {
-        const QStringList sequences = normalise(it.value(), &diagnostic_, it.key());
+        // The registry owns the names: only a window action can be
+        // configured, and a name lapis does not know is refused rather than
+        // kept, so the two exported views of a shortcut always agree.
+        const QString id = it.key();
+        const auto action =
+            std::find_if(registry.cbegin(), registry.cend(),
+                         [&id](const ShortcutAction& entry) { return entry.action == id; });
+        if (action == registry.cend()) {
+            append_diagnostic(
+                &diagnostic_,
+                QStringLiteral("%1: not a shortcut lapis knows; ignoring it").arg(id));
+            continue;
+        }
+        if (action->scope != ShortcutScope::Window) {
+            append_diagnostic(&diagnostic_,
+                              QStringLiteral("%1: %2 keys are fixed; ignoring the configured keys")
+                                  .arg(id, shortcut_scope_name(action->scope)));
+            continue;
+        }
+        const QStringList sequences = normalise(it.value(), &diagnostic_, id);
         if (!sequences.isEmpty())
-            bindings_.insert(it.key(), sequences);
+            bindings_.insert(id, sequences);
     }
     const QString requested_theme = root.value(QStringLiteral("theme")).toString();
     if (requested_theme.isEmpty()) {
@@ -1190,6 +1143,26 @@ QVariantMap Config::shortcutBindings() const {
     QVariantMap result;
     for (auto it = bindings_.begin(); it != bindings_.end(); ++it)
         result.insert(it.key(), it.value());
+    return result;
+}
+
+QVariantList Config::shortcutActions() const {
+    QVariantList result;
+    for (const auto& action : shortcut_registry()) {
+        const bool configurable = action.scope == ShortcutScope::Window;
+        QVariantMap entry;
+        entry.insert(QStringLiteral("action"), action.action);
+        entry.insert(QStringLiteral("label"), action.label);
+        entry.insert(QStringLiteral("scope"), shortcut_scope_name(action.scope));
+        entry.insert(QStringLiteral("configurable"), configurable);
+        entry.insert(QStringLiteral("defaults"), action.sequences);
+        // The keys in force: what lapis.json replaced the defaults with. The
+        // terminal's and the thread's own keys are fixed.
+        entry.insert(QStringLiteral("active"),
+                     configurable ? bindings_.value(action.action, action.sequences)
+                                  : action.sequences);
+        result.append(entry);
+    }
     return result;
 }
 

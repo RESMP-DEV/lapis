@@ -40,6 +40,7 @@ add_library(lapis_desktop_core STATIC
     src/harness_models.cpp src/harness_models.hpp
     src/attention_view.cpp
     src/config.cpp src/config.hpp
+    src/shortcut_registry.cpp src/shortcut_registry.hpp
     src/interaction_log.cpp src/interaction_log.hpp
     src/interaction_recorder.cpp src/interaction_recorder.hpp
     src/live_connection.cpp src/live_connection.hpp
@@ -110,7 +111,7 @@ if(APPLE)
     target_link_libraries(lapis_desktop PRIVATE "-framework AppKit")
 endif()
 target_link_libraries(lapis_desktop PRIVATE lapis_project_options lapis_desktop_core Qt6::QuickControls2)
-qt_add_resources(lapis_desktop desktop_qml PREFIX "/" FILES qml/Main.qml qml/Sidebar.qml qml/Settings.qml qml/AttentionDialog.qml qml/Commands.qml qml/AgentMark.qml qml/Resume.qml qml/Tools.qml qml/Transcript.qml qml/TranscriptMedia.qml qml/MediaPlayback.qml qml/SettingsPreview.qml qml/ViewKnob.qml)
+qt_add_resources(lapis_desktop desktop_qml PREFIX "/" FILES qml/Main.qml qml/Sidebar.qml qml/Settings.qml qml/KeysPage.qml qml/AttentionDialog.qml qml/Commands.qml qml/AgentMark.qml qml/Resume.qml qml/Tools.qml qml/Transcript.qml qml/TranscriptMedia.qml qml/MediaPlayback.qml qml/SettingsPreview.qml qml/ViewKnob.qml)
 # A development bundle has its own identity, so macOS never mistakes it for
 # the installed app: `open` would otherwise bring the installed lapis forward,
 # and the two would share notification and preference state.
@@ -329,6 +330,14 @@ if(BUILD_TESTING)
     target_link_libraries(lapis_config_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME config COMMAND lapis_config_tests)
     set_tests_properties(config PROPERTIES TIMEOUT 20)
+    # The shortcut registry and the config's contract with it: one table of
+    # keys, and only the window's own actions configurable.
+    add_executable(lapis_shortcut_registry_tests tests/shortcut_registry_test.cpp)
+    target_link_libraries(lapis_shortcut_registry_tests PRIVATE lapis_project_options
+        lapis_desktop_core)
+    add_test(NAME shortcut-registry COMMAND lapis_shortcut_registry_tests)
+    set_tests_properties(shortcut-registry PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # The production window's visual view, always offscreen and software: the
     # sidebar with no bottom block and agent links, a new session opening on

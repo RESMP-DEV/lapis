@@ -115,8 +115,8 @@ void selection_persists() {
     require(config.load(), "default config should load");
     config.setSourcePathForTesting(path);
     require(config.load(), "explicit config should load");
-    // "layout" is left from the retired session layouts; it loads silently.
-    require(config.diagnostic().isEmpty(), "a legacy layout key should load without complaint");
+    require(config.diagnostic().contains(QStringLiteral("cycleLayout")),
+            "the retired layout action is named; the layout key loads silently");
 
     require(config.setTheme(QStringLiteral("graphite")), "graphite theme should apply");
     require(config.themeName() == QStringLiteral("graphite"), "theme should be remembered");
@@ -369,7 +369,7 @@ void retired_actions_load_silently() {
     Config config;
     config.setSourcePathForTesting(path);
     require(config.load(), "a config binding retired actions loads");
-    require(config.diagnostic().isEmpty(), "retired names load without complaint");
+    require(config.diagnostic().contains(QStringLiteral("find")), "a retired name is named");
     require(config.setTheme(QStringLiteral("graphite")), "an appearance change saves");
     require(read_config(path).value(QStringLiteral("editor")).toString() == QStringLiteral("Zed"),
             "saving leaves a retired setting as written");

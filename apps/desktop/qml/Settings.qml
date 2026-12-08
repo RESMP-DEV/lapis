@@ -1215,46 +1215,19 @@ Dialog {
 
                     // Keys ---------------------------------------------------
                     SectionHeading { id: keysHeading; section: "keys" }
-                    PlainLabel {
-                        visible: settings.query.length === 0 && settings.currentSection === "keys"
-                        Layout.fillWidth: true
-                        text: qsTr("To change a key, add the action's name and up to four keys under \"keybindings\" in lapis.json (Advanced), for example \"toggleTerminal\": [\"Meta+`\"].")
-                        color: settings.paletteMuted
-                        font.pixelSize: settings.helpFont
-                        wrapMode: Text.WordWrap
-                    }
-                    // One row per action with a key, searchable like the rest.
-                    Repeater {
-                        objectName: "shortcutList"
-                        model: settings.shortcutRows
-                        delegate: RowLayout {
-                            id: keyRow
-                            required property var modelData
-                            readonly property bool isSettingRow: true
-                            readonly property string section: "keys"
-                            readonly property bool shown: settings.query.length === 0
-                                                          ? settings.currentSection === "keys"
-                                                          : settings.matches(modelData.label + " " + modelData.keys + " shortcut key")
-                            readonly property bool available: true
-                            readonly property bool modified: false
-                            function reset() {}
-                            objectName: "key-" + modelData.label
-                            visible: shown
-                            Layout.fillWidth: true
-                            spacing: 12
-                            PlainLabel {
-                                Layout.fillWidth: true
-                                text: keyRow.modelData.label
-                                color: settings.paletteText
-                                elide: Text.ElideRight
-                            }
-                            PlainLabel {
-                                text: keyRow.modelData.keys
-                                color: settings.paletteMuted
-                                font.family: settings.resolvedFontFamily
-                                font.pixelSize: settings.readoutFont
-                            }
-                        }
+                    // The Keys page: every action with a key, scope by
+                    // scope, and the search that finds one.
+                    KeysPage {
+                        objectName: "keysPage"
+                        rows: settings.shortcutRows
+                        matches: function(text) { return settings.matches(text) }
+                        searching: settings.query.length > 0
+                        current: settings.currentSection === "keys"
+                        textColor: settings.paletteText
+                        mutedColor: settings.paletteMuted
+                        monoFamily: settings.resolvedFontFamily
+                        readoutFont: settings.readoutFont
+                        helpFont: settings.helpFont
                     }
 
                     // Advanced -----------------------------------------------
