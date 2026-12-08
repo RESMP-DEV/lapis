@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -168,7 +169,11 @@ def _resolve_selector(root, selector, kind):
 
 
 def focused_scope(test_modules, source_paths):
-    parts = ["Focused quality run; not full-suite coverage."]
+    parts = [
+        "Focused quality run; not full-suite coverage.",
+        "The tracked line-count budget and the clang-format check cover the "
+        "whole tree.",
+    ]
     if source_paths:
         parts.append("Ruff check/format scoped to " + ", ".join(source_paths) + ".")
     else:
@@ -187,6 +192,76 @@ def debug_hooks_result(report_dir):
         [sys.executable, str(ROOT / "scripts" / "check_debug_hooks.py"), "--json"],
         report_dir,
         ROOT,
+    )
+
+
+def loc_result(report_dir):
+    """Run the line-count ratchet; tracked sources stay inside their budget."""
+    return _run_guarded(
+        "line-count",
+        [sys.executable, str(ROOT / "scripts" / "check_loc.py"), "--json"],
+        report_dir,
+        ROOT,
+    )
+
+
+def clang_format_result(report_dir, git_executable=None):
+    """Format-check the tracked C++ sources, the way just check does."""
+    sources = _tracked_cpp_sources(git_executable, ROOT)
+    if not sources:
+        return _skipped_result(
+            "clang-format",
+            "No tracked C++ sources to format here, so the clang-format check "
+            "did not run.",
+        )
+    try:
+        tools = check_cpp.toolchain(("clang-format",))
+    except (OSError, RuntimeError) as error:
+        return _command_error(
+            "clang-format",
+            ["clang-format", "--dry-run", "--Werror"],
+            report_dir,
+            f"Missing clang-format for the format check: {error}",
+            ROOT,
+        )
+    return _run_guarded(
+        "clang-format",
+        [tools["clang-format"], "--dry-run", "--Werror", *sources],
+        report_dir,
+        ROOT,
+    )
+
+
+def _tracked_cpp_sources(git_executable, root):
+    """The tracked C++ sources, with the file selection check_cpp.py uses."""
+    if not git_executable:
+        return []
+    try:
+        result = subprocess.run(
+            [
+                git_executable,
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    return sorted(
+        {
+            name
+            for name in result.stdout.split("\0")
+            if name and Path(name).suffix in check_cpp.CPP_SUFFIXES
+        }
     )
 
 
@@ -417,6 +492,7 @@ def write_receipt(
     skipped = []
     for result in results:
         skipped.extend(result.get("skipped_tests", []))
+    skipped_checks = [result for result in results if result.get("skipped")]
     receipt = {
         "schema_version": RECEIPT_SCHEMA_VERSION,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
@@ -426,6 +502,13 @@ def write_receipt(
         "scope": scope,
         "passed": bool(results) and all(result["passed"] for result in results),
         "skipped_tests": {"count": len(skipped), "tests": skipped},
+        "skipped_checks": {
+            "count": len(skipped_checks),
+            "checks": [
+                {"check": result["check"], "diagnostic": result["diagnostic"]}
+                for result in skipped_checks
+            ],
+        },
         "checks": results,
     }
     if selection is not None:
@@ -492,6 +575,8 @@ def main():
             revision_result,
             source_status,
             debug_hooks_result(report_dir),
+            loc_result(report_dir),
+            clang_format_result(report_dir, tools["git"]),
             *run_quality_checks(ROOT, report_dir, tools, arguments.jobs),
         ]
         receipt = write_receipt(
@@ -499,7 +584,9 @@ def main():
             source_revision,
             results,
             "Non-GUI quality gate: repository contracts, the debug hook index, "
-            "diff hygiene, Python lint and format, and script unit tests.",
+            "the tracked line-count budget, clang-format over the tracked C++ "
+            "sources, diff hygiene, Python lint and format, and script unit "
+            "tests.",
             source_dirty=source_dirty,
         )
         print(
@@ -561,6 +648,8 @@ def _run_focused(parser, arguments):
             revision_result,
             source_status,
             debug_hooks_result(report_dir),
+            loc_result(report_dir),
+            clang_format_result(report_dir, tools["git"]),
             *run_quality_checks(
                 ROOT,
                 report_dir,
@@ -645,6 +734,20 @@ def _write_failure_receipt(path, scope, selection, error, *, diagnostic=None):
     except OSError:
         # The original startup error is still reported on stderr.
         pass
+
+
+def _skipped_result(name, diagnostic):
+    """A check with nothing to check, named so it cannot read as a pass."""
+    return {
+        "check": name,
+        "kind": "command",
+        "passed": True,
+        "skipped": True,
+        "exit_code": None,
+        "command": [],
+        "diagnostic": diagnostic,
+        "log": None,
+    }
 
 
 def _contract_result(name, passed, diagnostic):
