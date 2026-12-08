@@ -602,12 +602,10 @@ LiveConnection::LiveConnection(Agent& document, QString endpoint, const session:
     connect(&history_timeout_, &QTimer::timeout, this, [this] {
         if (!outstanding_history_request_)
             return;
-        const auto request_id = *outstanding_history_request_;
         outstanding_history_request_.reset();
         deferred_history_.reset();
         document_.setHistoryRequestId(0);
         document_.failHistoryRequest(QStringLiteral("History request timed out."));
-        rememberCanceledHistoryRequest(request_id);
     });
     QTimer::singleShot(0, this, [this, mode] { begin(mode); });
 }
@@ -681,25 +679,14 @@ void LiveConnection::begin(wire::AttachMode mode) {
 
 void LiveConnection::invalidateHistory() {
     deferred_history_.reset();
-    if (outstanding_history_request_)
-        rememberCanceledHistoryRequest(*outstanding_history_request_);
     history_timeout_.stop();
     outstanding_history_request_.reset();
     document_.cancelHistoryRequests();
 }
 
-void LiveConnection::rememberCanceledHistoryRequest(quint64 request_id) {
-    canceled_history_requests_.insert(request_id);
-    while (canceled_history_requests_.size() > 128)
-        canceled_history_requests_.remove(*canceled_history_requests_.begin());
-}
-
 void LiveConnection::cancelHistoryRequest() {
     deferred_history_.reset();
-    if (outstanding_history_request_) {
-        rememberCanceledHistoryRequest(*outstanding_history_request_);
-        outstanding_history_request_.reset();
-    }
+    outstanding_history_request_.reset();
     history_timeout_.stop();
     document_.cancelHistoryRequests();
 }
@@ -1024,14 +1011,20 @@ void LiveConnection::acceptHistoryReply(wire::HistoryReply reply) {
             cancelHistoryRequest();
         throw std::runtime_error("Mismatched history reply");
     }
-    if (canceled_history_requests_.contains(reply.request_id))
-        return;
-    if (!outstanding_history_request_ || *outstanding_history_request_ != reply.request_id)
+    if (!outstanding_history_request_ || *outstanding_history_request_ != reply.request_id) {
+        // The service drains one history queue, so a reply for a request this
+        // connection already completed, canceled or superseded can arrive
+        // after the next request was issued. Ids are monotonic per
+        // connection, so an id below the next one was ours; drop the stale
+        // page instead of tearing down a healthy session. An id at or above
+        // the next one was never issued and remains a protocol error.
+        if (reply.request_id != 0 && reply.request_id < next_history_request_id_)
+            return;
         throw std::runtime_error("Unexpected history reply");
+    }
     history_timeout_.stop();
     outstanding_history_request_.reset();
     document_.setHistoryRequestId(0);
-    rememberCanceledHistoryRequest(reply.request_id);
     if (reply.page_id == 0) {
         document_.failHistoryRequest(reply.message.isEmpty()
                                          ? QStringLiteral("No history page is available.")
