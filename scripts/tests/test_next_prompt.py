@@ -13,8 +13,6 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,6 +44,71 @@ class FakeResponse:
 
     def read(self, amount):
         return self.payload
+
+
+class FakeSocket:
+    """The socket a fake connection carries: it records the timeouts set on
+    it."""
+
+    def __init__(self):
+        self.timeouts = []
+
+    def settimeout(self, value):
+        self.timeouts.append(value)
+
+
+class FakeHTTPResponse:
+    """What http.client hands back: a status, a reason, headers and a body."""
+
+    def __init__(self, status=200, body=b"", reason="OK", read_error=None):
+        self.status = status
+        self.reason = reason
+        self.headers = {}
+        self.body = body
+        self.read_error = read_error
+
+    def read(self, amount):
+        if self.read_error is not None:
+            raise self.read_error
+        return self.body
+
+
+class FakeConnection:
+    """What the provider transport opens: it records the connect timeout,
+    the socket's timeouts and the request, and answers with its response."""
+
+    def __init__(self, host="one.test", port=None, timeout=None, **options):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.options = options
+        self.sock = FakeSocket()
+        self.method = None
+        self.path = None
+        self.body = None
+        self.headers = None
+        self.closed = False
+        self.response = FakeHTTPResponse(200, answer_bytes())
+        self.connect_error = None
+        self.response_error = None
+
+    def connect(self):
+        if self.connect_error is not None:
+            raise self.connect_error
+
+    def request(self, method, path, body=None, headers=None):
+        self.method = method
+        self.path = path
+        self.body = body
+        self.headers = headers
+
+    def getresponse(self):
+        if self.response_error is not None:
+            raise self.response_error
+        return self.response
+
+    def close(self):
+        self.closed = True
 
 
 def write_lines(path, entries):
@@ -1498,6 +1561,24 @@ class ProviderTests(unittest.TestCase):
 
     answer = ANSWER
 
+    def fake_transport(self, connections):
+        """Make the provider transport open these connections in order."""
+        made = []
+
+        def factory(host, port=None, timeout=None, **options):
+            connection = connections[min(len(made), len(connections) - 1)]
+            connection.host = host
+            connection.port = port
+            connection.timeout = timeout
+            made.append(connection)
+            return connection
+
+        for name in ("HTTPConnection", "HTTPSConnection"):
+            patcher = patch.object(next_prompt.http.client, name, factory)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return made
+
     def test_the_first_provider_that_answers_is_used(self):
         seen = []
         down, down_thread = endpoint_server(500, "unavailable", seen)
@@ -1649,13 +1730,52 @@ class ProviderTests(unittest.TestCase):
             "a fractional setting is rounded, not truncated to the minimum",
         )
 
-    def test_an_unreadable_answer_is_asked_again_on_the_same_provider(self):
-        answers = [b"not json at all", answer_bytes()]
-        calls = []
+    def test_the_new_deadline_fields_are_cleaned_and_clamped(self):
+        cleaned = next_prompt.clean_providers(
+            [{"url": "https://example.test/v1", "model": "m"}]
+        )[0]
+        self.assertEqual(
+            (cleaned["connectTimeoutSeconds"], cleaned["firstByteTimeoutSeconds"]),
+            (10, 10),
+            "both deadlines default to ten seconds",
+        )
+        bounded = next_prompt.clean_providers(
+            [
+                {
+                    "url": "https://example.test/v1",
+                    "model": "m",
+                    "timeoutSeconds": 5,
+                    "connectTimeoutSeconds": 30,
+                    "firstByteTimeoutSeconds": 0,
+                }
+            ]
+        )[0]
+        self.assertEqual(
+            (bounded["connectTimeoutSeconds"], bounded["firstByteTimeoutSeconds"]),
+            (5, 1),
+            "neither deadline outlasts the entry's own time",
+        )
+        rounded = next_prompt.clean_providers(
+            [
+                {
+                    "url": "https://example.test/v1",
+                    "model": "m",
+                    "connectTimeoutSeconds": 3.6,
+                    "firstByteTimeoutSeconds": 2.4,
+                }
+            ]
+        )[0]
+        self.assertEqual(
+            (rounded["connectTimeoutSeconds"], rounded["firstByteTimeoutSeconds"]),
+            (4, 2),
+            "a fractional deadline is rounded, not truncated",
+        )
 
-        def open_request(request, timeout=None):
-            calls.append(request)
-            return FakeResponse(answers[min(len(calls) - 1, len(answers) - 1)])
+    def test_an_unreadable_answer_is_asked_again_on_the_same_provider(self):
+        broken = FakeConnection()
+        broken.response = FakeHTTPResponse(200, b"not json at all")
+        good = FakeConnection()
+        calls = self.fake_transport([broken, good])
 
         providers = [
             {
@@ -1665,21 +1785,19 @@ class ProviderTests(unittest.TestCase):
                 "timeoutSeconds": 5,
             }
         ]
-        with patch.object(next_prompt.urllib.request, "urlopen", open_request):
-            result = next_prompt.predict(
-                {}, "unused", "", "unused", providers=providers
-            )
+        result = next_prompt.predict({}, "unused", "", "unused", providers=providers)
         self.assertEqual(result.get("provider"), "primary")
         self.assertEqual(len(calls), 2, "the unreadable answer was asked once more")
 
     def test_a_truncated_body_moves_to_the_next_provider(self):
-        seen = []
-
-        def open_request(request, timeout=None):
-            seen.append(request.full_url)
-            if len(seen) == 1:
-                raise http.client.IncompleteRead(b'{"choices": [')
-            return FakeResponse(answer_bytes())
+        truncated = FakeConnection()
+        truncated.response = FakeHTTPResponse(
+            200,
+            b'{"choices": [',
+            read_error=http.client.IncompleteRead(b'{"choices": ['),
+        )
+        good = FakeConnection()
+        seen = self.fake_transport([truncated, good])
 
         providers = [
             {
@@ -1695,19 +1813,14 @@ class ProviderTests(unittest.TestCase):
                 "timeoutSeconds": 5,
             },
         ]
-        with patch.object(next_prompt.urllib.request, "urlopen", open_request):
-            result = next_prompt.predict(
-                {}, "unused", "", "unused", providers=providers
-            )
+        result = next_prompt.predict({}, "unused", "", "unused", providers=providers)
         self.assertEqual(result.get("provider"), "backup")
         self.assertEqual(len(seen), 2)
 
     def test_the_bearer_token_is_not_forwarded_to_a_redirect(self):
-        seen = []
-
-        def open_request(request, timeout=None):
-            seen.append(request)
-            raise urllib.error.URLError("no network in this test")
+        moved = FakeConnection()
+        moved.response = FakeHTTPResponse(302, b"", reason="Found")
+        seen = self.fake_transport([moved])
 
         providers = [
             {
@@ -1718,43 +1831,30 @@ class ProviderTests(unittest.TestCase):
             }
         ]
         with patch.dict(os.environ, {"TEST_PROVIDER_KEY": "test-key"}):
-            with patch.object(next_prompt.urllib.request, "urlopen", open_request):
-                result = next_prompt.predict(
-                    {}, "unused", "", "unused", providers=providers
-                )
+            result = next_prompt.predict(
+                {}, "unused", "", "unused", providers=providers
+            )
         self.assertIn("error", result)
+        self.assertEqual(len(seen), 1, "a redirect is not a second request")
         request = seen[0]
         self.assertEqual(
-            request.unredirected_hdrs.get("Authorization"),
+            request.headers.get("Authorization"),
             "Bearer test-key",
             "the key is sent to the endpoint it is configured for",
         )
-        self.assertNotIn("Authorization", request.headers)
-        redirected = urllib.request.HTTPRedirectHandler().redirect_request(
-            request,
-            None,
-            302,
-            "Found",
-            {},
-            "https://elsewhere.test/chat/completions",
-        )
-        self.assertNotIn(
-            "Authorization",
-            redirected.headers,
-            "a redirect does not carry the key to the new host",
+        self.assertEqual(
+            request.path,
+            "/v1/chat/completions",
+            "the request goes to the endpoint it is configured for",
         )
 
     def test_a_provider_failure_is_redacted(self):
         secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
-
-        def open_request(request, timeout=None):
-            raise urllib.error.HTTPError(
-                request.full_url,
-                500,
-                "token %s for user@example.com" % secret,
-                {},
-                None,
-            )
+        failed = FakeConnection()
+        failed.response = FakeHTTPResponse(
+            500, b"", reason="token %s for user@example.com" % secret
+        )
+        self.fake_transport([failed])
 
         providers = [
             {
@@ -1764,23 +1864,21 @@ class ProviderTests(unittest.TestCase):
                 "timeoutSeconds": 5,
             }
         ]
-        with patch.object(next_prompt.urllib.request, "urlopen", open_request):
-            result = next_prompt.predict(
-                {}, "unused", "", "unused", providers=providers
-            )
+        result = next_prompt.predict({}, "unused", "", "unused", providers=providers)
         self.assertIn("error", result)
         self.assertNotIn(secret, result["error"])
         self.assertNotIn("example.com", result["error"])
         self.assertIn("<redacted>", result["error"])
 
     def test_the_chain_stops_at_its_budget(self):
-        timeouts = []
+        slow = FakeConnection()
 
-        def open_request(request, timeout=None):
-            timeouts.append(timeout)
-            time.sleep(timeout)
+        def stall():
+            time.sleep(1.2)
             raise socket.timeout("timed out")
 
+        slow.getresponse = stall
+        self.fake_transport([slow])
         providers = [
             {
                 "name": "slow",
@@ -1790,15 +1888,16 @@ class ProviderTests(unittest.TestCase):
             }
         ]
         started = time.time()
-        with patch.object(next_prompt.urllib.request, "urlopen", open_request):
-            result = next_prompt.predict(
-                {}, "unused", "", "unused", providers=providers, budget=1
-            )
+        result = next_prompt.predict(
+            {}, "unused", "", "unused", providers=providers, budget=1
+        )
         elapsed = time.time() - started
         self.assertIn("error", result)
         self.assertEqual(result.get("kind"), "timeout")
         self.assertLess(elapsed, 2.5, "the chain stopped at its own budget")
-        self.assertLessEqual(timeouts[0], 1.5, "one attempt fits in what is left")
+        self.assertLessEqual(
+            slow.sock.timeouts[0], 1.5, "one attempt fits in what is left"
+        )
 
     def test_a_key_is_refused_over_plain_http_off_this_machine(self):
         providers = [
@@ -1811,8 +1910,8 @@ class ProviderTests(unittest.TestCase):
         ]
         with patch.dict(os.environ, {"LAPIS_TEST_KEY": "secret"}):
             with patch.object(
-                next_prompt.urllib.request,
-                "urlopen",
+                next_prompt.http.client,
+                "HTTPConnection",
                 side_effect=AssertionError("sent"),
             ) as opened:
                 result = next_prompt.predict(
@@ -1837,40 +1936,192 @@ class ProviderTests(unittest.TestCase):
                     **extra,
                 }
             ]
-            seen = {}
-
-            class Reply:
-                def __enter__(self):
-                    return self
-
-                def __exit__(self, *args):
-                    return False
-
-                def read(self, limit):
-                    return json.dumps(
-                        {
-                            "choices": [
-                                {
-                                    "message": {
-                                        "content": '{"candidates": [{"text": "ok", "p": 0.9}]}'
-                                    }
-                                }
-                            ]
-                        }
-                    ).encode()
-
-            def open_request(request, timeout=None):
-                seen["url"] = request.full_url
-                seen["auth"] = request.get_header("Authorization")
-                return Reply()
+            connection = FakeConnection()
+            seen = self.fake_transport([connection])
 
             with patch.dict(os.environ, {"LAPIS_TEST_KEY": "secret"}):
+                result = next_prompt.predict(
+                    {}, "unused", "", "unused", providers=providers
+                )
+            self.assertNotIn("error", result, url)
+            self.assertEqual(seen[0].headers.get("Authorization"), "Bearer secret", url)
+
+    def test_the_connect_deadline_and_the_first_byte_deadline_are_separate(self):
+        connection = FakeConnection()
+        made = self.fake_transport([connection])
+        providers = [
+            {
+                "name": "primary",
+                "url": "https://one.test/v1",
+                "model": "m",
+                "timeoutSeconds": 30,
+                "connectTimeoutSeconds": 4,
+                "firstByteTimeoutSeconds": 6,
+            }
+        ]
+        result = next_prompt.predict({}, "unused", "", "unused", providers=providers)
+        self.assertNotIn("error", result)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(
+            made[0].timeout,
+            4,
+            "the connect deadline covers the connect and the handshake",
+        )
+        self.assertEqual(
+            made[0].sock.timeouts[0],
+            6,
+            "the first byte has its own deadline, from the connection being up",
+        )
+        self.assertLessEqual(
+            made[0].sock.timeouts[1], 30, "the body is read within what is left"
+        )
+        self.assertGreater(made[0].sock.timeouts[1], 0)
+
+    def test_a_connect_timeout_and_a_first_byte_timeout_are_told_apart(self):
+        connecting = FakeConnection()
+        connecting.connect_error = socket.timeout("timed out")
+        waiting = FakeConnection()
+        waiting.response_error = socket.timeout("timed out")
+        made = self.fake_transport([connecting, waiting])
+        providers = [
+            {
+                "name": "one",
+                "url": "https://one.test/v1",
+                "model": "m",
+                "timeoutSeconds": 5,
+            },
+            {
+                "name": "two",
+                "url": "https://two.test/v1",
+                "model": "m",
+                "timeoutSeconds": 5,
+            },
+        ]
+        result = next_prompt.predict({}, "unused", "", "unused", providers=providers)
+        self.assertIn("error", result)
+        self.assertEqual(len(made), 2, "both entries were tried once")
+        self.assertIn("connecting", result["error"])
+        self.assertIn("first byte", result["error"])
+        self.assertEqual(result.get("kind"), "timeout")
+
+    def test_the_deadlines_never_outlast_the_entry_own_time(self):
+        connection = FakeConnection()
+        made = self.fake_transport([connection])
+        providers = [
+            {
+                "name": "one",
+                "url": "https://one.test/v1",
+                "model": "m",
+                "timeoutSeconds": 5,
+                "connectTimeoutSeconds": 30,
+                "firstByteTimeoutSeconds": 30,
+            }
+        ]
+        result = next_prompt.predict({}, "unused", "", "unused", providers=providers)
+        self.assertNotIn("error", result)
+        self.assertLessEqual(
+            made[0].timeout, 5, "the connect deadline is inside the entry's slot"
+        )
+        self.assertLessEqual(
+            made[0].sock.timeouts[0], 5, "the first byte is inside the entry's slot"
+        )
+        self.assertLessEqual(made[0].sock.timeouts[1], 5)
+
+    def test_a_proxied_endpoint_keeps_urllib(self):
+        seen = []
+
+        def open_request(request, timeout=None):
+            seen.append((request, timeout))
+            return FakeResponse(answer_bytes())
+
+        providers = [
+            {
+                "name": "one",
+                "url": "https://one.test/v1",
+                "model": "m",
+                "timeoutSeconds": 7,
+            }
+        ]
+        with patch.object(
+            next_prompt.urllib.request,
+            "getproxies",
+            return_value={"https": "http://proxy.test:8080"},
+        ):
+            with patch.object(
+                next_prompt.urllib.request, "proxy_bypass", return_value=False
+            ):
                 with patch.object(next_prompt.urllib.request, "urlopen", open_request):
                     result = next_prompt.predict(
                         {}, "unused", "", "unused", providers=providers
                     )
-            self.assertNotIn("error", result, url)
-            self.assertEqual(seen.get("auth"), "Bearer secret", url)
+        self.assertNotIn("error", result)
+        self.assertEqual(len(seen), 1)
+        self.assertLessEqual(
+            seen[0][1], 7, "a proxied entry runs with its own slot as one deadline"
+        )
+
+    def test_the_retryable_predicate_covers_only_its_kinds(self):
+        self.assertEqual(next_prompt.RETRYABLE_KINDS, ("malformed",))
+        self.assertTrue(next_prompt.retryable("malformed"))
+        for kind in (
+            "limit",
+            "auth",
+            "timeout",
+            "network",
+            "overloaded",
+            "hook",
+            "budget",
+            "other",
+        ):
+            self.assertFalse(next_prompt.retryable(kind), kind)
+
+    def test_a_limit_is_never_asked_again_on_the_same_provider(self):
+        limited = FakeConnection()
+        limited.response = FakeHTTPResponse(429, b"", reason="Too Many Requests")
+        good = FakeConnection()
+        made = self.fake_transport([limited, good])
+        providers = [
+            {
+                "name": "limited",
+                "url": "https://one.test/v1",
+                "model": "m",
+                "timeoutSeconds": 5,
+            },
+            {
+                "name": "backup",
+                "url": "https://two.test/v1",
+                "model": "m",
+                "timeoutSeconds": 5,
+            },
+        ]
+        result = next_prompt.predict({}, "unused", "", "unused", providers=providers)
+        self.assertEqual(result.get("provider"), "backup")
+        self.assertEqual(len(made), 2, "a limited call is not repeated")
+        self.assertEqual(result["failures"][0]["kind"], "limit")
+
+    def test_an_auth_failure_is_asked_once(self):
+        denied = FakeConnection()
+        denied.response = FakeHTTPResponse(401, b"", reason="Unauthorized")
+        good = FakeConnection()
+        made = self.fake_transport([denied, good])
+        providers = [
+            {
+                "name": "denied",
+                "url": "https://one.test/v1",
+                "model": "m",
+                "timeoutSeconds": 5,
+            },
+            {
+                "name": "backup",
+                "url": "https://two.test/v1",
+                "model": "m",
+                "timeoutSeconds": 5,
+            },
+        ]
+        result = next_prompt.predict({}, "unused", "", "unused", providers=providers)
+        self.assertEqual(result.get("provider"), "backup")
+        self.assertEqual(len(made), 2, "a refused key is not repeated")
+        self.assertEqual(result["failures"][0]["kind"], "auth")
 
     def test_a_lapis_config_supplies_the_order(self):
         folder = Path(tempfile.mkdtemp(prefix="lapis-providers-"))

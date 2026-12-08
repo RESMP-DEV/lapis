@@ -42,6 +42,9 @@ constexpr int kEndpointSeconds = 30;
 constexpr int kEndpointSecondsMax = 60;
 constexpr int kCliSeconds = 75;
 constexpr int kCliSecondsMax = 120;
+// An endpoint's connect and first-byte deadlines, ten seconds by default
+// (next_prompt.py's PROVIDER_CONNECT_TIMEOUT_DEFAULT).
+constexpr int kDeadlineSeconds = 10;
 constexpr qint64 kHourMs = qint64{60} * 60 * 1000;
 constexpr int kScreenChars = 6000;
 constexpr qsizetype kCompared = 2000;
@@ -114,9 +117,15 @@ QString quoted(const QString& word) {
 QByteArray line(const QJsonObject& object) {
     return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
 }
+// An entry's own seconds under a named key: the configured value, rounded,
+// between 1 and the most, else the default, which is inside the same bound.
+int bounded_seconds(const QJsonObject& entry, const QString& key, int fallback, int most) {
+    const auto seconds = entry.value(key);
+    const auto value = seconds.isDouble() ? qRound(seconds.toDouble()) : fallback;
+    return std::clamp(value, 1, most);
+}
 int bounded_seconds(const QJsonObject& entry, int fallback, int most) {
-    const auto seconds = entry.value(QStringLiteral("timeoutSeconds"));
-    return seconds.isDouble() ? std::clamp(qRound(seconds.toDouble()), 1, most) : fallback;
+    return bounded_seconds(entry, QStringLiteral("timeoutSeconds"), fallback, most);
 }
 
 // The label an entry shows on its guesses: its own, else its model's.
@@ -194,12 +203,20 @@ std::optional<QJsonObject> clean_provider(const QJsonObject& provider, const QSt
     if ((!url.startsWith(QLatin1String("http://")) && !url.startsWith(QLatin1String("https://"))) ||
         url.isEmpty() || model.isEmpty())
         return std::nullopt;
+    const auto timeout = bounded_seconds(provider, kEndpointSeconds, kEndpointSecondsMax);
+    // The connect and first-byte deadlines live inside the entry's own slot,
+    // so neither one outlasts it (next_prompt.py's clean_providers).
     QJsonObject clean{{QStringLiteral("url"), url.left(300)},
                       {QStringLiteral("model"), model.left(100)},
                       {QStringLiteral("name"),
                        provider.value(QStringLiteral("name")).toString().trimmed().left(40)},
-                      {QStringLiteral("timeoutSeconds"),
-                       bounded_seconds(provider, kEndpointSeconds, kEndpointSecondsMax)},
+                      {QStringLiteral("timeoutSeconds"), timeout},
+                      {QStringLiteral("connectTimeoutSeconds"),
+                       bounded_seconds(provider, QStringLiteral("connectTimeoutSeconds"),
+                                       kDeadlineSeconds, timeout)},
+                      {QStringLiteral("firstByteTimeoutSeconds"),
+                       bounded_seconds(provider, QStringLiteral("firstByteTimeoutSeconds"),
+                                       kDeadlineSeconds, timeout)},
                       {QStringLiteral("maxTokens"), 4096},
                       {QStringLiteral("temperature"), 0.0}};
     if (clean.value(QStringLiteral("name")).toString().isEmpty())

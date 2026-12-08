@@ -136,6 +136,16 @@ unreachable host moves to the next entry at once, and a limited call is never
 repeated at once; an unreadable or empty answer is asked once more on the same
 entry, and two move on. If all fail, the guess records each entry's failure.
 
+An endpoint entry also has two deadlines of its own, inside that time:
+`connectTimeoutSeconds` and `firstByteTimeoutSeconds`, 10 seconds each by
+default. The connect deadline covers opening the connection and the TLS
+handshake; the first-byte deadline starts once the connection is up and covers
+the answer's first byte, and the body is then read with what is left of the
+entry's time. `timeoutSeconds` stays the entry's whole slot: a deadline above
+it is clamped to it, so neither one can outlast the entry. An endpoint reached
+through the system's proxy runs with the whole slot as one deadline, since the
+proxy carries the request itself.
+
 A guess's model time is its entries' timeouts added up (the two slowest pool
 entries, since either may be drawn, and every ordered entry), at most 150
 seconds; the app stops the helper 30 seconds after that, at most 180 as

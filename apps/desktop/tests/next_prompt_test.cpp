@@ -137,12 +137,15 @@ void settingsReadFromTheConfig() {
     const auto chain = lapis::desktop::parse_next_prompt(QJsonDocument::fromJson(R"({"providers": [
             {"url": "https://one.test/v1", "model": "deepseek", "name": "one",
              "apiKeyEnv": "KEY", "timeoutSeconds": 0, "maxTokens": 1,
-             "temperature": 9},
+             "temperature": 9, "connectTimeoutSeconds": 4,
+             "firstByteTimeoutSeconds": 9},
             {"url": "file:///etc/passwd", "model": "bad"},
             {"url": "https://two.test/v1", "model": "two"},
             {"url": "https://three.test/v1", "model": "three",
-             "timeoutSeconds": 30.5, "maxTokens": 4096.5},
-            {"url": "https://four.test/v1", "model": "four", "timeoutSeconds": 999},
+             "timeoutSeconds": 30.5, "maxTokens": 4096.5,
+             "connectTimeoutSeconds": 7},
+            {"url": "https://four.test/v1", "model": "four", "timeoutSeconds": 999,
+             "firstByteTimeoutSeconds": 120},
             {"url": "http://lan.test/v1", "model": "lan", "apiKeyEnv": "K",
              "allowInsecureHttp": true}
         ]})")
@@ -165,6 +168,18 @@ void settingsReadFromTheConfig() {
             chain.providers.at(4).toObject().value(QStringLiteral("allowInsecureHttp")).toBool() ==
                 true,
         "providers are validated, clamped and named after their model");
+    // The connect and first-byte deadlines reach the helper with the chain.
+    const auto at = [](const QJsonArray& entries, qsizetype index, const char* key) {
+        return entries.at(index).toObject().value(QLatin1String(key));
+    };
+    require(at(chain.providers, 2, "connectTimeoutSeconds").toInt() == 7 &&
+                at(chain.providers, 1, "connectTimeoutSeconds").toInt() == 10 &&
+                at(chain.providers, 1, "firstByteTimeoutSeconds").toInt() == 10 &&
+                at(chain.providers, 3, "firstByteTimeoutSeconds").toInt() == 60 &&
+                at(chain.providers, 0, "connectTimeoutSeconds").toInt() == 1 &&
+                at(chain.providers, 0, "firstByteTimeoutSeconds").toInt() == 1,
+            "the deadlines: a configured value is forwarded, a missing one is ten "
+            "seconds, and one above the entry's own time is clamped to it");
 }
 
 void screensReadAsText() {

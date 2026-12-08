@@ -21,6 +21,8 @@ import random
 import re
 import secrets
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -171,6 +173,8 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # high effort may think for tens of seconds.
 PROVIDER_TIMEOUT_DEFAULT = 30
 PROVIDER_TIMEOUT_SECONDS = 60
+PROVIDER_CONNECT_TIMEOUT_DEFAULT = 10
+PROVIDER_FIRST_BYTE_TIMEOUT_DEFAULT = 10
 CLI_TIMEOUT_DEFAULT = 75
 CLI_TIMEOUT_SECONDS = 120
 # The whole guess's model time: the sum of the planned entries' timeouts, at
@@ -1408,6 +1412,8 @@ def clean_providers(value, hook=None):
             "model": model,
             "name": str(entry.get("name") or model).strip()[:40],
             "timeoutSeconds": PROVIDER_TIMEOUT_DEFAULT,
+            "connectTimeoutSeconds": PROVIDER_CONNECT_TIMEOUT_DEFAULT,
+            "firstByteTimeoutSeconds": PROVIDER_FIRST_BYTE_TIMEOUT_DEFAULT,
             "maxTokens": PROVIDER_MAX_TOKENS,
             "temperature": 0.0,
         }
@@ -1428,6 +1434,16 @@ def clean_providers(value, hook=None):
                 # Rounded, not truncated, so a fractional setting means the
                 # same thing here as in the desktop's own parsing.
                 provider[key] = max(low, min(high, int(number + 0.5)))
+        for key in ("connectTimeoutSeconds", "firstByteTimeoutSeconds"):
+            # Both deadlines live inside the entry's own slot, so neither one
+            # can outlast it.
+            number = entry.get(key)
+            if isinstance(number, (int, float)) and not isinstance(number, bool):
+                provider[key] = max(
+                    1, min(provider["timeoutSeconds"], int(number + 0.5))
+                )
+            else:
+                provider[key] = min(provider[key], provider["timeoutSeconds"])
         temperature = entry.get("temperature")
         if isinstance(temperature, (int, float)) and not isinstance(temperature, bool):
             provider["temperature"] = max(0.0, min(2.0, float(temperature)))
@@ -1498,6 +1514,142 @@ def require_secure_key_transport(provider):
         raise RuntimeError("refusing to send the key over plain http")
 
 
+def entry_deadline(provider, key, default):
+    """One of an entry's own deadlines: the configured seconds, or the
+    default, bounded by the time the entry has in all."""
+    number = provider.get(key, default)
+    if isinstance(number, (int, float)) and not isinstance(number, bool):
+        seconds = float(number)
+    else:
+        seconds = float(default)
+    return max(1.0, min(seconds, entry_seconds(provider)))
+
+
+def proxied_url(url):
+    """True when the system's proxy covers this endpoint. urllib carries the
+    proxy and the direct transport does not, so such an endpoint keeps
+    urllib. A loopback endpoint is never proxied."""
+    if is_loopback_url(url):
+        return False
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if not host:
+        return False
+    if not urllib.request.getproxies().get(parts.scheme):
+        return False
+    try:
+        return not urllib.request.proxy_bypass(host)
+    except OSError:
+        return True
+
+
+def socket_request(url, data, headers, provider, slot):
+    """The provider's answer over a socket with the entry's own deadlines.
+
+    The connect deadline covers the TCP connect and the TLS handshake. The
+    first-byte deadline starts when the connection is up and covers the
+    answer's first byte. The body is read with what is left of the slot.
+    """
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if not host:
+        raise RuntimeError("the endpoint names no host")
+    secure = parts.scheme == "https"
+    port = parts.port or (443 if secure else 80)
+    path = parts.path or "/"
+    if parts.query:
+        path += "?" + parts.query
+    deadline = time.monotonic() + slot
+    connect_deadline = min(
+        entry_deadline(
+            provider, "connectTimeoutSeconds", PROVIDER_CONNECT_TIMEOUT_DEFAULT
+        ),
+        slot,
+    )
+    if secure:
+        connection = http.client.HTTPSConnection(
+            host,
+            port,
+            timeout=connect_deadline,
+            context=ssl.create_default_context(),
+        )
+    else:
+        connection = http.client.HTTPConnection(host, port, timeout=connect_deadline)
+    try:
+        try:
+            connection.connect()
+        except socket.timeout as error:
+            raise RuntimeError("timed out connecting to the provider") from error
+        sock = connection.sock
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RuntimeError("timed out waiting for the provider's first byte")
+        sock.settimeout(
+            min(
+                entry_deadline(
+                    provider,
+                    "firstByteTimeoutSeconds",
+                    PROVIDER_FIRST_BYTE_TIMEOUT_DEFAULT,
+                ),
+                left,
+            )
+        )
+        connection.request("POST", path, body=data, headers=headers)
+        try:
+            response = connection.getresponse()
+        except socket.timeout as error:
+            raise RuntimeError(
+                "timed out waiting for the provider's first byte"
+            ) from error
+        if response.status >= 300:
+            # A redirect is a failure, not a second request: the bearer token
+            # stays with the host it is configured for.
+            raise urllib.error.HTTPError(
+                url, response.status, response.reason, response.headers, None
+            )
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RuntimeError("timed out reading the provider's answer")
+        try:
+            sock.settimeout(left)
+        except OSError:
+            # The server closed the connection after its head: the first
+            # byte's deadline still bounds the body.
+            pass
+        return response.read(1 << 20)
+    finally:
+        connection.close()
+
+
+def proxied_request(url, data, key, slot):
+    """The provider's answer through the system's proxy, which only urllib
+    carries. urllib cannot split the deadlines, so this entry runs with its
+    whole slot as one deadline."""
+    request = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"}
+    )
+    if key:
+        # Unredirected: a 301, 302 or 303 would otherwise carry the bearer
+        # token to the redirect's host.
+        request.add_unredirected_header("Authorization", "Bearer " + key)
+    with urllib.request.urlopen(request, timeout=slot) as response:
+        return response.read(1 << 20)
+
+
+def provider_request(provider, body, key, slot):
+    """One request to a provider's chat-completions endpoint, within the
+    entry's own slot."""
+    url = provider["url"].rstrip("/") + "/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if key:
+        require_secure_key_transport(provider)
+        headers["Authorization"] = "Bearer " + key
+    data = json.dumps(body).encode()
+    if proxied_url(url):
+        return proxied_request(url, data, key, slot)
+    return socket_request(url, data, headers, provider, slot)
+
+
 def ask_provider(provider, system, prompt, timeout=None):
     """One answer from a configured OpenAI-compatible provider."""
     key = provider_key(provider)
@@ -1512,20 +1664,9 @@ def ask_provider(provider, system, prompt, timeout=None):
         "temperature": provider.get("temperature", 0.0),
         "max_tokens": provider.get("maxTokens", PROVIDER_MAX_TOKENS),
     }
-    request = urllib.request.Request(
-        provider["url"].rstrip("/") + "/chat/completions",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    if key:
-        require_secure_key_transport(provider)
-        # Unredirected: a 301, 302 or 303 would otherwise carry the bearer
-        # token to the redirect's host.
-        request.add_unredirected_header("Authorization", "Bearer " + key)
     if timeout is None:
         timeout = provider.get("timeoutSeconds", PROVIDER_TIMEOUT_SECONDS)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        payload = json.loads(response.read(1 << 20))
+    payload = json.loads(provider_request(provider, body, key, float(timeout)))
     choices = payload.get("choices") if isinstance(payload, dict) else None
     if not isinstance(choices, list) or not choices:
         raise ValueError("malformed response: no choices")
@@ -1657,20 +1798,48 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 HOME_PATH = re.compile(r"/(?:Users|home)/[^/\s]+")
 
 
+def classify(error, text=None):
+    """What a failure was: a hook failure and a timeout are their own kinds,
+    and the rest is told by the message."""
+    if isinstance(error, HookError):
+        return "hook"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "timeout"
+    if text is None:
+        text = str(error)
+    return next(
+        (name for name, pattern in FAILURE_KINDS if pattern.search(text)), "other"
+    )
+
+
 def failure(error):
     """{"error": a cleaned first line, at most 160 characters, "kind"}."""
     lines = [line.strip() for line in str(error).splitlines() if line.strip()]
     text = lines[0] if lines else type(error).__name__
     text = HOME_PATH.sub("~", EMAIL.sub("<email>", SECRETISH.sub("<redacted>", text)))
-    if isinstance(error, HookError):
-        kind = "hook"
-    elif isinstance(error, subprocess.TimeoutExpired):
-        kind = "timeout"
-    else:
-        kind = next(
-            (name for name, pattern in FAILURE_KINDS if pattern.search(text)), "other"
-        )
-    return {"error": text[:160], "kind": kind}
+    return {"error": text[:160], "kind": classify(error, text)}
+
+
+# Which failures are asked again on the same entry instead of the chain
+# moving on. A malformed answer is worth one repair attempt; a limit, a
+# sign-in failure, a timeout, a transport failure and an overloaded service
+# are not, because repeating them at once spends the entry's time and, for a
+# limit, the quota.
+RETRYABLE_KINDS = ("malformed",)
+
+
+def retryable(kind):
+    """True when the same entry is asked again instead of the chain moving
+    on."""
+    return kind in RETRYABLE_KINDS
+
+
+def entry_kind(error):
+    """The kind of an entry's failure: a malformed answer is malformed
+    whatever its message says, and the rest are told by the message."""
+    if isinstance(error, ValueError):
+        return "malformed"
+    return failure(error)["kind"]
 
 
 def ask(
@@ -2040,24 +2209,23 @@ def predict_providers(
                 text, cost = ask_entry(
                     provider, system, prompt, remaining, programs, folder
                 )
-            except HookError as error:
-                last, kind = error, "hook"
-                break
-            except ValueError as error:
-                # Malformed JSON or an empty completion: one repair attempt on
-                # this entry before the plan moves on.
-                last, kind = error, "malformed"
-                continue
             except (
+                HookError,
+                ValueError,
                 OSError,
                 KeyError,
                 RuntimeError,
                 http.client.HTTPException,
                 subprocess.SubprocessError,
             ) as error:
-                # Timeouts, transport, sign-in, limit and service failures move
-                # on at once: a rate-limited call is never repeated at once.
-                last, kind = error, None
+                # The kind decides, not the exception: a malformed answer is
+                # asked once more on this entry, and a timeout, a transport,
+                # sign-in, limit or service failure moves the chain on at
+                # once, because a rate-limited call is never repeated.
+                last = error
+                kind = entry_kind(error)
+                if retryable(kind):
+                    continue
                 break
             try:
                 result = parse(text, limit=5 if arm == "wide" else 3)
@@ -2065,7 +2233,9 @@ def predict_providers(
                     raise ValueError("no candidates in provider response")
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 last, kind = error, "malformed"
-                continue
+                if retryable(kind):
+                    continue
+                break
             result["ms"] = int((time.time() - started) * 1000)
             result["cost"] = cost
             result["context_arm"] = arm
