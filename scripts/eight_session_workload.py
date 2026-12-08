@@ -90,7 +90,9 @@ def source_state(exclude: Path | None = None) -> tuple[str | None, bool | None]:
             check=True,
         ).stdout
         try:
-            excluded = "" if exclude is None else str(exclude.relative_to(ROOT))
+            excluded = (
+                "" if exclude is None else str(exclude.resolve().relative_to(ROOT))
+            )
         except ValueError:
             excluded = ""
         dirty = any(line[3:] != excluded for line in status.splitlines())
