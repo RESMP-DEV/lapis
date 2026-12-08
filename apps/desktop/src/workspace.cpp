@@ -588,6 +588,14 @@ void Agent::clearFixtureRequests() {
     requests_.clear();
     emit attentionChanged();
 }
+// A history page the person asked for can be blocked behind a prefetch that
+// is already in flight: the strip moved, but the page is still missing. The
+// view is not settled until that page arrives, so report it as pending.
+bool Agent::historyRequestPending() const {
+    return history_request_pending_ ||
+           (history_active_ && history_scrubbable_ && history_prefetching_ && strip_ &&
+            strip_->missing().has_value());
+}
 Agent* Workspace::agent(const QString& id) const {
     for (const auto& item : items_)
         if (item->agentId() == id)

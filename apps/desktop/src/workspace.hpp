@@ -249,7 +249,7 @@ class Agent final : public QObject {
     void clearFixtureRequests();
     [[nodiscard]] bool liveSnapshotReady() const { return live_snapshot_ready_; }
     [[nodiscard]] bool historyActive() const { return history_active_; }
-    [[nodiscard]] bool historyRequestPending() const { return history_request_pending_; }
+    [[nodiscard]] bool historyRequestPending() const;
     [[nodiscard]] const QString& historyMessage() const { return history_message_; }
     [[nodiscard]] bool historyScrubbable() const { return history_scrubbable_; }
     [[nodiscard]] qreal historyPosition() const;
