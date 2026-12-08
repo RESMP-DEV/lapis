@@ -18,6 +18,7 @@
 #include <QVariantMap>
 
 #include <array>
+#include <vector>
 
 #include <cstdint>
 #include <functional>
@@ -58,6 +59,30 @@ struct Theme {
     bool mono_chrome{};
     double heading_tracking{1.0};
 };
+
+// Where a shortcut lives: the window's own chords, the terminal surface's,
+// or the thread (visual view)'s. The terminal's and the thread's keys belong
+// to the program, not to the window, and cannot be configured.
+enum class ShortcutScope : std::uint8_t { Window, Terminal, Thread };
+
+// One action's keyboard metadata: the name lapis.json uses for a window
+// action (a scope-qualified name for the terminal's and the thread's own
+// keys, which no config names), a plain label, the scope that owns it, and
+// the keys it has by default. The registry is the one place a shortcut is
+// written down: the window binds it, the Commands palette shows it, and
+// Settings lists it.
+struct ShortcutAction {
+    QString action;
+    QString label;
+    ShortcutScope scope{ShortcutScope::Window};
+    QStringList sequences;
+};
+
+// Every action's metadata: the window's own actions first, then the
+// terminal's and the thread's fixed keys.
+[[nodiscard]] const std::vector<ShortcutAction>& shortcut_registry();
+// The scope's name, as the window and Settings speak it.
+[[nodiscard]] QString shortcut_scope_name(ShortcutScope scope);
 
 // Built-in colour schemes, indexed by ThemeName. Kept in one table so the
 // settings dialog, the QML tokens, and the config file all agree.
@@ -104,6 +129,11 @@ class Config final : public QObject {
     Q_PROPERTY(QString diagnostic READ diagnostic NOTIFY diagnosticChanged)
     Q_PROPERTY(QString sourcePath READ sourcePath NOTIFY changed)
     Q_PROPERTY(QVariantMap shortcutBindings READ shortcutBindings NOTIFY changed)
+    // Every action's keyboard metadata: the name, a label, the scope that
+    // owns it, the default keys and the keys in force. The window's
+    // shortcuts, the Commands palette and the Settings page all read this,
+    // so a shortcut is written down once.
+    Q_PROPERTY(QVariantList shortcutActions READ shortcutActions NOTIFY changed)
     // Empty means the platform's fixed-width system font. Availability is
     // resolved by the GUI surface; the config only validates and persists.
     Q_PROPERTY(QString terminalFontFamily READ terminalFontFamily NOTIFY changed)
@@ -162,6 +192,9 @@ class Config final : public QObject {
 
     [[nodiscard]] QStringList sequences(const QString& action) const;
     [[nodiscard]] QVariantMap shortcutBindings() const;
+    // The registry as QML reads it: one entry per action, with the keys in
+    // force beside the built-in ones.
+    [[nodiscard]] QVariantList shortcutActions() const;
     Q_INVOKABLE [[nodiscard]] QStringList actionSequences(const QString& action) const {
         return sequences(action);
     }

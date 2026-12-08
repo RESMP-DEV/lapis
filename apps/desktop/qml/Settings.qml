@@ -411,6 +411,74 @@ Dialog {
         Layout.topMargin: 8
     }
 
+    // The rows of one scope: the window's own actions, or the terminal's
+    // and the thread's fixed keys. Every action in the registry reaches the
+    // Keys page, so a key is answered here.
+    function scopeRows(scope) {
+        return shortcutRows.filter(row => row.scope === scope)
+    }
+    function scopeMatches(scope) {
+        return shortcutRows.some(row => row.scope === scope
+                 && matches(row.label + " " + (row.configurable ? row.action : "") + " " + row.keys + " " + (row.rawKeys || "") + " shortcut key"))
+    }
+
+    // One row per action with a key: its label, the name lapis.json uses,
+    // and the keys in force.
+    component KeyRow: RowLayout {
+        id: keyRow
+        required property var modelData
+        readonly property bool isSettingRow: true
+        readonly property string section: "keys"
+        readonly property bool shown: settings.query.length === 0
+                                      ? settings.currentSection === "keys"
+                                      : settings.matches(modelData.label + " " + (modelData.configurable ? modelData.action : "")
+                                                         + " " + modelData.keys + " " + (modelData.rawKeys || "") + " shortcut key")
+        readonly property bool available: true
+        readonly property bool modified: false
+        function reset() {}
+        objectName: "key-" + modelData.label
+        visible: shown
+        Layout.fillWidth: true
+        spacing: 8
+        PlainLabel {
+            Layout.maximumWidth: Math.max(120, body.width * 0.45)
+            text: keyRow.modelData.label
+            color: settings.paletteText
+            elide: Text.ElideRight
+        }
+        PlainLabel {
+            visible: keyRow.modelData.configurable === true
+            text: keyRow.modelData.action
+            color: settings.paletteMuted
+            font.family: settings.resolvedFontFamily
+            font.pixelSize: settings.readoutFont
+        }
+        Item { Layout.fillWidth: true }
+        PlainLabel {
+            text: keyRow.modelData.keys.length > 0 ? keyRow.modelData.keys : qsTr("No key")
+            color: settings.paletteMuted
+            font.family: settings.resolvedFontFamily
+            font.pixelSize: settings.readoutFont
+        }
+    }
+
+    // The heading over a scope's rows.
+    component ScopeHeading: PlainLabel {
+        id: heading
+        required property string scope
+        required property string title
+        visible: settings.scopeRows(scope).length > 0
+                 && (settings.query.length === 0 ? settings.currentSection === "keys"
+                                                 : settings.scopeMatches(scope))
+        Layout.fillWidth: true
+        Layout.topMargin: heading.scope === "window" ? 0 : 8
+        text: heading.title
+        color: settings.paletteMuted
+        font.pixelSize: settings.helpFont
+        font.bold: true
+        font.capitalization: Font.AllUppercase
+    }
+
     // Window or thread themes as small swatches.
     component ThemeGrid: GridLayout {
         id: grid
@@ -1218,43 +1286,30 @@ Dialog {
                     PlainLabel {
                         visible: settings.query.length === 0 && settings.currentSection === "keys"
                         Layout.fillWidth: true
-                        text: qsTr("To change a key, add the action's name and up to four keys under \"keybindings\" in lapis.json (Advanced), for example \"toggleTerminal\": [\"Meta+`\"].")
+                        text: qsTr("To change a key, add the action's name and up to four keys under \"keybindings\" in lapis.json (Advanced), for example \"toggleTerminal\": [\"Meta+`\"]. Each action's name is shown beside its label. The terminal's and the thread's own keys are fixed.")
                         color: settings.paletteMuted
                         font.pixelSize: settings.helpFont
                         wrapMode: Text.WordWrap
                     }
-                    // One row per action with a key, searchable like the rest.
+                    // The window's own actions, then the terminal's and the
+                    // thread's fixed keys.
+                    ScopeHeading { objectName: "windowShortcutHeading"; scope: "window"; title: qsTr("Window keys") }
                     Repeater {
-                        objectName: "shortcutList"
-                        model: settings.shortcutRows
-                        delegate: RowLayout {
-                            id: keyRow
-                            required property var modelData
-                            readonly property bool isSettingRow: true
-                            readonly property string section: "keys"
-                            readonly property bool shown: settings.query.length === 0
-                                                          ? settings.currentSection === "keys"
-                                                          : settings.matches(modelData.label + " " + modelData.keys + " shortcut key")
-                            readonly property bool available: true
-                            readonly property bool modified: false
-                            function reset() {}
-                            objectName: "key-" + modelData.label
-                            visible: shown
-                            Layout.fillWidth: true
-                            spacing: 12
-                            PlainLabel {
-                                Layout.fillWidth: true
-                                text: keyRow.modelData.label
-                                color: settings.paletteText
-                                elide: Text.ElideRight
-                            }
-                            PlainLabel {
-                                text: keyRow.modelData.keys
-                                color: settings.paletteMuted
-                                font.family: settings.resolvedFontFamily
-                                font.pixelSize: settings.readoutFont
-                            }
-                        }
+                        objectName: "windowShortcutList"
+                        model: settings.scopeRows("window")
+                        delegate: KeyRow { }
+                    }
+                    ScopeHeading { objectName: "terminalShortcutHeading"; scope: "terminal"; title: qsTr("Terminal keys") }
+                    Repeater {
+                        objectName: "terminalShortcutList"
+                        model: settings.scopeRows("terminal")
+                        delegate: KeyRow { }
+                    }
+                    ScopeHeading { objectName: "threadShortcutHeading"; scope: "thread"; title: qsTr("Thread keys") }
+                    Repeater {
+                        objectName: "threadShortcutList"
+                        model: settings.scopeRows("thread")
+                        delegate: KeyRow { }
                     }
 
                     // Advanced -----------------------------------------------

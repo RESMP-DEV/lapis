@@ -302,69 +302,38 @@ ApplicationWindow {
 
     signal keyboardOwnershipReady()
 
+    // Every action's keyboard metadata, as the config exports it: the name
+    // lapis.json uses, a label, the scope that owns it, and its keys. The
+    // window's shortcuts, the Commands palette and the Settings page all read
+    // this, so a shortcut is written down once.
+    readonly property var shortcutActions: config.shortcutActions
+    // The registry's entry for a window action, or null for an action lapis
+    // does not have.
+    function actionEntry(action) {
+        for (const entry of window.shortcutActions)
+            if (entry.action === action && entry.scope === "window")
+                return entry
+        return null
+    }
+    // The keys in force for an action: what lapis.json replaced the
+    // registry's own keys with.
     function bindings(action) {
+        const entry = window.actionEntry(action)
+        if (entry)
+            return entry.active
         const configured = config.shortcutBindings[action]
-        if (configured && configured.length > 0)
-            return configured
-        return fallbackSequences(action)
+        return configured && configured.length > 0 ? configured : []
     }
-
-    function fallbackSequences(action) {
-        const mac = Qt.platform.os === "osx"
-        const mod = mac ? "Meta+" : "Ctrl+Shift+"
-        if (action === "quit")
-            return [mod + "Q"]
-        if (action === "closeAgent")
-            return [mod + "W"]
-        if (action === "closeWindow")
-            return mac ? ["Meta+Shift+W"] : []
-        if (action === "minimizeWindow")
-            return mac ? ["Meta+M"] : []
-        if (action === "nextCategory")
-            return [mod + "Alt+Right", mod + (mac ? "Shift+Down" : "Down")]
-        if (action === "previousCategory")
-            return [mod + "Alt+Left", mod + (mac ? "Shift+Up" : "Up")]
-        const numbered = /^category([1-9])$/.exec(action)
-        if (numbered)
-            return [mod + numbered[1]]
-        if (action === "openSettings")
-            return app.settingsShortcuts
-        if (action === "toggleSidebar")
-            return [mod + "B"]
-        if (action === "openCommands")
-            return [mac ? "Meta+Shift+P" : "Ctrl+Shift+P"]
-        if (action === "newAgent")
-            return [mod + "T"]
-        if (action === "reloadConfig")
-            return [mod + "R"]
-        if (action === "nextWindow")
-            return [mac ? "Meta+Shift+]" : "Ctrl+Shift+]"]
-        if (action === "previousWindow")
-            return [mac ? "Meta+Shift+[" : "Ctrl+Shift+["]
-        if (action === "newCategory")
-            return [mod + "N"]
-        if (action === "textBigger")
-            return [mod + "=", mod + "+"]
-        if (action === "textSmaller")
-            return [mod + "-"]
-        if (action === "textReset")
-            return [mod + "0"]
-        if (action === "reopenAgent")
-            return [mac ? "Meta+Shift+T" : "Ctrl+Alt+Shift+T"]
-        if (action === "resumeConversation")
-            return [mod + "O"]
-        if (action === "toggleTerminal")
-            return mac ? ["Meta+`", "Ctrl+`"] : ["Ctrl+`"]
-        if (action === "chooseTerminal")
-            return mac ? ["Meta+Shift+`", "Meta+~"] : ["Ctrl+Shift+~", "Ctrl+~"]
-        return []
-    }
-
-    function shortcutText(action) {
-        return bindings(action).map(sequence => Qt.platform.os === "osx" ?
+    // A key sequence as the window shows it: Command as its symbol on the Mac.
+    function sequenceText(sequences) {
+        return sequences.map(sequence => Qt.platform.os === "osx" ?
             sequence.replace(/Meta\+/g, "⌘").replace(/Ctrl\+/g, "⌃").replace(/Alt\+/g, "⌥").replace(/Shift\+/g, "⇧")
                     .replace(/Left/g, "←").replace(/Right/g, "→").replace(/Up/g, "↑").replace(/Down/g, "↓")
-                    .replace(/Return/g, "↩") : sequence).join(" / ")
+                    .replace(/Return/g, "↩").replace(/Escape/g, "⎋").replace(/Tab/g, "⇥")
+                    .replace(/Backspace/g, "⌫").replace(/Delete/g, "⌦") : sequence).join(" / ")
+    }
+    function shortcutText(action) {
+        return window.sequenceText(window.bindings(action))
     }
     function projectName(path) {
         return path.replace(/\/+$/, "").split("/").pop() || "/"
@@ -572,7 +541,7 @@ ApplicationWindow {
         add("newCategory", qsTr("New category"), "newCategory", true, "", () => window.openCategoryDialog("add"))
         add("openTools", qsTr("Tools"), "", toolsAvailable, qsTr("The tools pane is not available here"), () => window.openToolsDialog())
         add("toggleSidebar", sidebarExpanded ? qsTr("Hide sidebar") : qsTr("Show sidebar"), "toggleSidebar", true, "", () => window.toggleSidebar())
-        add("togglePreviews", previewsEnabled ? qsTr("Hide agent previews") : qsTr("Show agent previews"), "togglePreviews", true, "", () => window.togglePreviews())
+        add("togglePreviews", previewsEnabled ? qsTr("Hide agent previews") : qsTr("Show agent previews"), "", true, "", () => window.togglePreviews())
         // In the sidebar's order, into the next category after a category's last agent.
         const another = workspace.agents.length > (hasAgent ? 1 : 0)
         add("nextWindow", qsTr("Next agent"), "nextWindow", another, qsTr("Open another agent first"), () => workspace.nextAgentAcrossCategories(1))
@@ -1545,14 +1514,6 @@ ApplicationWindow {
         onActivated: window.openCommandsDialog()
     }
     Shortcut {
-        objectName: "previewsShortcut"
-        sequences: window.bindings("togglePreviews")
-        context: Qt.WindowShortcut
-        enabled: window.shortcutsArmed
-        autoRepeat: false
-        onActivated: window.togglePreviews()
-    }
-    Shortcut {
         objectName: "sidebarShortcut"
         sequences: window.bindings("toggleSidebar")
         context: Qt.WindowShortcut
@@ -2086,8 +2047,16 @@ ApplicationWindow {
         loginAvailable: window.desktopAvailable && desktop.launchAtLoginAvailable
         launchAtLogin: window.desktopAvailable && desktop.launchAtLogin
         updatesAvailable: window.desktopAvailable && desktop.updatesAvailable
-        shortcutRows: visible ? window.commandEntries().filter(entry => entry.shortcut.length > 0)
-                                         .map(entry => ({label: entry.label, keys: entry.shortcut})) : []
+        // The Keys page: every action in the registry, with the name
+        // lapis.json uses beside the label and the keys in force.
+        shortcutRows: visible ? window.shortcutActions.map(entry => ({
+            label: entry.label,
+            action: entry.action,
+            keys: window.sequenceText(entry.active),
+            rawKeys: entry.active.join(" "),
+            scope: entry.scope,
+            configurable: entry.configurable
+        })) : []
         visualThemes: visualView.themes.map(theme => visualView.colorsOf(theme))
         visualFonts: visualView.readingFonts
         visualCodeFonts: visualView.codeFonts

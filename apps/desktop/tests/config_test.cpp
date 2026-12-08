@@ -61,6 +61,250 @@ void require(bool value, const char* message) {
     return document.object();
 }
 
+// The registry is where every shortcut is written down: the window binds it,
+// the Commands palette shows it, and the Settings page lists it. Each action
+// must export its own name and its built-in keys, and every action in the
+// registry must reach the Keys page.
+[[nodiscard]] QString repository_file(const QString& relative) {
+    const auto find = [relative](QDir directory) {
+        for (int level = 0; level < 8; ++level) {
+            const QString candidate = directory.filePath(relative);
+            if (QFileInfo::exists(candidate))
+                return candidate;
+            if (!directory.cdUp())
+                break;
+        }
+        return QString{};
+    };
+    // The test's own source sits in apps/desktop/tests; the checkout's files
+    // are above it.
+    QString from_source = find(QDir(QFileInfo(QString::fromLocal8Bit(__FILE__)).absolutePath()));
+    if (!from_source.isEmpty())
+        return from_source;
+    return find(QDir(QDir::currentPath()));
+}
+
+[[nodiscard]] QString read_text(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        throw std::runtime_error("could not read " + path.toStdString());
+    return QString::fromUtf8(file.readAll());
+}
+
+void shortcut_registry_is_the_one_source() {
+    const auto& registry = lapis::desktop::shortcut_registry();
+    require(!registry.empty(), "the registry holds every action with a key");
+    Config config;
+    const auto exported = config.shortcutActions();
+    require(static_cast<int>(exported.size()) == static_cast<int>(registry.size()),
+            "the registry exports every action to the window");
+
+#ifdef Q_OS_MACOS
+    const QString modifier = QStringLiteral("Meta+");
+    const QStringList reopen_agent{QStringLiteral("Meta+Shift+T")};
+    const QStringList close_agent{QStringLiteral("Meta+W")};
+    const QStringList close_window{QStringLiteral("Meta+Shift+W")};
+    const QStringList minimize_window{QStringLiteral("Meta+M")};
+    const QStringList toggle_terminal{QStringLiteral("Meta+`"), QStringLiteral("Ctrl+`")};
+    const QStringList choose_terminal{QStringLiteral("Meta+Shift+`"), QStringLiteral("Meta+~")};
+    const QStringList next_category{QStringLiteral("Meta+]"), QStringLiteral("Meta+Alt+Right"),
+                                    QStringLiteral("Meta+Shift+Down"),
+                                    QStringLiteral("Meta+Shift+J")};
+    const QStringList previous_category{QStringLiteral("Meta+["), QStringLiteral("Meta+Alt+Left"),
+                                        QStringLiteral("Meta+Shift+Up"),
+                                        QStringLiteral("Meta+Shift+K")};
+    const QStringList next_window{QStringLiteral("Meta+Shift+]")};
+    const QStringList previous_window{QStringLiteral("Meta+Shift+[")};
+    const QStringList open_commands{QStringLiteral("Meta+Shift+P")};
+#else
+    const QString modifier = QStringLiteral("Ctrl+Shift+");
+    const QStringList reopen_agent{QStringLiteral("Ctrl+Alt+Shift+T")};
+    const QStringList close_agent{modifier + QStringLiteral("W")};
+    const QStringList close_window;
+    const QStringList minimize_window;
+    const QStringList toggle_terminal{QStringLiteral("Ctrl+`")};
+    const QStringList choose_terminal{QStringLiteral("Ctrl+Shift+~"), QStringLiteral("Ctrl+~")};
+    const QStringList next_category{modifier + QStringLiteral("Alt+Right"),
+                                    modifier + QStringLiteral("Down")};
+    const QStringList previous_category{modifier + QStringLiteral("Alt+Left"),
+                                        modifier + QStringLiteral("Up")};
+    const QStringList next_window{modifier + QStringLiteral("]")};
+    const QStringList previous_window{modifier + QStringLiteral("[")};
+    const QStringList open_commands{modifier + QStringLiteral("P")};
+#endif
+    struct ExpectedWindowAction {
+        QString action;
+        QStringList sequences;
+    };
+    std::vector<ExpectedWindowAction> expected_window{
+        {QStringLiteral("newAgent"), {modifier + QStringLiteral("T")}},
+        {QStringLiteral("newCategory"), {modifier + QStringLiteral("N")}},
+        {QStringLiteral("reopenAgent"), reopen_agent},
+        {QStringLiteral("closeAgent"), close_agent},
+        {QStringLiteral("resumeConversation"), {modifier + QStringLiteral("O")}},
+        {QStringLiteral("nextCategory"), next_category},
+        {QStringLiteral("previousCategory"), previous_category},
+        {QStringLiteral("nextWindow"), next_window},
+        {QStringLiteral("previousWindow"), previous_window},
+        {QStringLiteral("toggleTerminal"), toggle_terminal},
+        {QStringLiteral("chooseTerminal"), choose_terminal},
+        {QStringLiteral("toggleSidebar"), {modifier + QStringLiteral("B")}},
+        {QStringLiteral("textBigger"),
+         {modifier + QStringLiteral("="), modifier + QStringLiteral("+")}},
+        {QStringLiteral("textSmaller"), {modifier + QStringLiteral("-")}},
+        {QStringLiteral("textReset"), {modifier + QStringLiteral("0")}},
+        {QStringLiteral("openCommands"), open_commands},
+        {QStringLiteral("openSettings"), default_settings_shortcuts()},
+        {QStringLiteral("reloadConfig"), {modifier + QStringLiteral("R")}},
+        {QStringLiteral("minimizeWindow"), minimize_window},
+        {QStringLiteral("closeWindow"), close_window},
+        {QStringLiteral("detachWindow"), {}},
+        {QStringLiteral("quit"), {modifier + QStringLiteral("Q")}},
+    };
+    for (int number = 1; number <= 9; ++number) {
+        expected_window.push_back(
+            {QStringLiteral("category%1").arg(number), {modifier + QString::number(number)}});
+    }
+
+    QStringList actions;
+    QStringList labels;
+    QStringList exported_window_actions;
+    int terminal_actions = 0;
+    int thread_actions = 0;
+    for (const auto& action : registry) {
+        require(!action.action.isEmpty() && !action.label.isEmpty(),
+                "every action has a name and a label");
+        require(!actions.contains(action.action), "every action has its own name");
+        require(!labels.contains(action.label), "every action has its own label");
+        actions.append(action.action);
+        labels.append(action.label);
+        const auto found =
+            std::find_if(exported.cbegin(), exported.cend(), [&](const QVariant& value) {
+                return value.toMap().value(QStringLiteral("action")).toString() == action.action;
+            });
+        require(found != exported.cend(), "every action in the registry is exported");
+        const QVariantMap entry = found->toMap();
+        require(entry.value(QStringLiteral("action")).toString() == action.action,
+                "the exported action id is the registry's");
+        require(entry.value(QStringLiteral("label")).toString() == action.label,
+                "the exported label is the registry's");
+        require(entry.value(QStringLiteral("defaults")).toStringList() == action.sequences,
+                "the exported default keys are the registry's");
+        switch (action.scope) {
+        case lapis::desktop::ShortcutScope::Window:
+            exported_window_actions.append(action.action);
+            require(entry.value(QStringLiteral("configurable")).toBool(),
+                    "a window action is configurable");
+            require(entry.value(QStringLiteral("active")).toStringList() ==
+                        config.sequences(action.action),
+                    "the keys in force are the ones the config holds");
+            break;
+        case lapis::desktop::ShortcutScope::Terminal:
+            ++terminal_actions;
+            require(!entry.value(QStringLiteral("configurable")).toBool(),
+                    "the terminal's own keys are fixed");
+            require(entry.value(QStringLiteral("active")).toStringList() == action.sequences,
+                    "the terminal's own keys are the registry's");
+            break;
+        case lapis::desktop::ShortcutScope::Thread:
+            ++thread_actions;
+            require(!entry.value(QStringLiteral("configurable")).toBool(),
+                    "the thread's own keys are fixed");
+            require(entry.value(QStringLiteral("active")).toStringList() == action.sequences,
+                    "the thread's own keys are the registry's");
+            break;
+        }
+    }
+    require(exported_window_actions.size() == static_cast<qsizetype>(expected_window.size()),
+            "every window action is accounted for in the registry");
+    for (const auto& expected : expected_window) {
+        const auto found =
+            std::find_if(exported.cbegin(), exported.cend(), [&](const QVariant& value) {
+                return value.toMap().value(QStringLiteral("action")).toString() == expected.action;
+            });
+        require(found != exported.cend(), "every expected window action is exported");
+        const QVariantMap entry = found->toMap();
+        require(entry.value(QStringLiteral("scope")).toString() == QStringLiteral("window"),
+                "every window action exports the window scope");
+        require(entry.value(QStringLiteral("defaults")).toStringList() == expected.sequences,
+                "every window action exports its exact default sequences");
+    }
+    require(terminal_actions == 8 && thread_actions == 16,
+            "the registry holds all 8 terminal chords and all 16 thread chords");
+    require(lapis::desktop::shortcut_scope_name(lapis::desktop::ShortcutScope::Window) ==
+                    QStringLiteral("window") &&
+                lapis::desktop::shortcut_scope_name(lapis::desktop::ShortcutScope::Terminal) ==
+                    QStringLiteral("terminal") &&
+                lapis::desktop::shortcut_scope_name(lapis::desktop::ShortcutScope::Thread) ==
+                    QStringLiteral("thread"),
+            "the scopes are named as the page groups them");
+
+    // Configured bindings replace active keys for window actions without
+    // changing defaults, and fixed terminal/thread keys stay untouched.
+    QTemporaryDir directory;
+    require(directory.isValid(), "temporary directory for registry override");
+    const QString path = write_config(
+        QDir(directory.path()),
+        QByteArrayLiteral(
+            R"({"keybindings":{"toggleTerminal":["Ctrl+Alt+`"],"terminal.copy":["Ctrl+Alt+C"]}})"));
+    Config customized;
+    customized.setSourcePathForTesting(path);
+    require(customized.load(), "custom registry fixture should load");
+    for (const auto& value : customized.shortcutActions()) {
+        const QVariantMap entry = value.toMap();
+        const QString id = entry.value(QStringLiteral("action")).toString();
+        if (id == QStringLiteral("toggleTerminal")) {
+            require(entry.value(QStringLiteral("active")).toStringList() ==
+                        QStringList{QStringLiteral("Ctrl+Alt+`")},
+                    "configured window action exports active sequences");
+            require(entry.value(QStringLiteral("defaults")).toStringList() == toggle_terminal,
+                    "configured window action preserves built-in defaults");
+        } else if (id == QStringLiteral("terminal.copy")) {
+            require(entry.value(QStringLiteral("active")).toStringList() ==
+                        entry.value(QStringLiteral("defaults")).toStringList(),
+                    "read-only terminal chords ignore keybindings overrides");
+        }
+    }
+}
+
+// The Keys page lists the rows the window gives it, scope by scope, so no
+// action in the registry is missing from it.
+void settings_keys_lists_the_registry() {
+    const QString page_path = repository_file(QStringLiteral("apps/desktop/qml/Settings.qml"));
+    require(!page_path.isEmpty(), "the Settings page is in the checkout");
+    const QString page = read_text(page_path);
+    require(page.contains(QStringLiteral("shortcutRows")),
+            "the Keys page lists the rows the window gives it");
+    require(page.contains(QStringLiteral("keyRow.modelData.action")),
+            "the Keys page shows the lapis.json action id beside the label");
+    for (const auto* scope : {"window", "terminal", "thread"}) {
+        require(page.contains(QStringLiteral("scopeRows(\"%1\")").arg(QString::fromLatin1(scope))),
+                "the Keys page lists the scope's rows");
+    }
+    // The window builds those rows directly from the exported registry, with
+    // no duplicate shortcut table or dead togglePreviews binding.
+    const QString window_path = repository_file(QStringLiteral("apps/desktop/qml/Main.qml"));
+    require(!window_path.isEmpty(), "the window is in the checkout");
+    const QString window = read_text(window_path);
+    require(window.contains(QStringLiteral("config.shortcutActions")),
+            "the window builds the Keys rows from the registry");
+    require(window.contains(QStringLiteral("shortcutRows: visible ? window.shortcutActions.map(")),
+            "the window exports the whole registry to Settings Keys without filtering");
+    require(!window.contains(QStringLiteral("fallbackSequences")),
+            "the duplicate QML fallback shortcut table is gone");
+    require(!window.contains(QStringLiteral("previewsShortcut")),
+            "the empty togglePreviews Shortcut binding is gone");
+    // Every action the registry holds is one of the three scopes the page
+    // asks for, so the groups together are the whole registry.
+    Config config;
+    for (const auto& value : config.shortcutActions()) {
+        const QString scope = value.toMap().value(QStringLiteral("scope")).toString();
+        require(scope == QStringLiteral("window") || scope == QStringLiteral("terminal") ||
+                    scope == QStringLiteral("thread"),
+                "every action belongs to a scope the page shows");
+    }
+}
+
 // The theme table is what the dialog renders and what C++ resolves names
 // against, so every entry must carry a complete, distinct palette.
 void themes_are_complete() {
@@ -1512,6 +1756,8 @@ int main(int argc, char** argv) {
         zero_byte_file_initializes();
         nonregular_config_paths_are_rejected();
         default_settings_chords_are_shared();
+        shortcut_registry_is_the_one_source();
+        settings_keys_lists_the_registry();
         navigation_defaults_preserve_terminal_editing();
         retired_actions_load_silently();
         configured_shortcuts_are_validated();
