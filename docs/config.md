@@ -286,7 +286,10 @@ longer read or written.
   single Claude Code call; `nextPrompt.providers` (ordered) and
   `nextPrompt.random` (a pool drawn from first) replace it with coding-plan
   CLIs (`claude`, `codex`, `agy`) and OpenAI-compatible endpoints, each with
-  its own `timeoutSeconds` and the `label` shown on its guesses; see
+  its own `timeoutSeconds` and the `label` shown on its guesses; an endpoint
+  entry also has its own `connectTimeoutSeconds` and
+  `firstByteTimeoutSeconds` deadlines, 10 seconds each by default, each
+  inside that `timeoutSeconds`, which stays the entry's whole slot; see
   [several models](suggestions.md#several-models). `nextPrompt.sessionHook`
   (a list of 1 to 8 arguments, none by default) is a command your account
   setup needs before a headless call, for example to register the session
