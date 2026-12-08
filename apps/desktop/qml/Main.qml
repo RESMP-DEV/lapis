@@ -541,7 +541,7 @@ ApplicationWindow {
         add("newCategory", qsTr("New category"), "newCategory", true, "", () => window.openCategoryDialog("add"))
         add("openTools", qsTr("Tools"), "", toolsAvailable, qsTr("The tools pane is not available here"), () => window.openToolsDialog())
         add("toggleSidebar", sidebarExpanded ? qsTr("Hide sidebar") : qsTr("Show sidebar"), "toggleSidebar", true, "", () => window.toggleSidebar())
-        add("togglePreviews", previewsEnabled ? qsTr("Hide agent previews") : qsTr("Show agent previews"), "", true, "", () => window.togglePreviews())
+        add("togglePreviews", previewsEnabled ? qsTr("Hide agent previews") : qsTr("Show agent previews"), "togglePreviews", true, "", () => window.togglePreviews())
         // In the sidebar's order, into the next category after a category's last agent.
         const another = workspace.agents.length > (hasAgent ? 1 : 0)
         add("nextWindow", qsTr("Next agent"), "nextWindow", another, qsTr("Open another agent first"), () => workspace.nextAgentAcrossCategories(1))
@@ -1512,6 +1512,14 @@ ApplicationWindow {
         enabled: window.shortcutsArmed
         autoRepeat: false
         onActivated: window.openCommandsDialog()
+    }
+    Shortcut {
+        objectName: "previewsShortcut"
+        sequences: window.bindings("togglePreviews")
+        context: Qt.WindowShortcut
+        enabled: window.shortcutsArmed
+        autoRepeat: false
+        onActivated: window.togglePreviews()
     }
     Shortcut {
         objectName: "sidebarShortcut"
