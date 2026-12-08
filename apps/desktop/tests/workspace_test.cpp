@@ -8189,33 +8189,28 @@ int main(int argc, char** argv) {
     QCoreApplication::setApplicationName(QStringLiteral("lapis"));
     try {
         if (argc > 1) {
+            const auto selected = argc == 3 ? QString::fromLocal8Bit(argv[2]) : QString();
+            const char* const cases[] = {
+                "adapter-status",   "remote-options", "remote-hooks", "local-codex",
+                "retired-plans",    "reload",         "updater",      "updates-off",
+                "startup-defaults", "launch-policy",  "omp-overlay",  "chimes",
+                "attention",        "sidebar",        "agent-links",  "agent-view",
+                "stage-size",       "visual-files",   "closing",      "host",
+            };
+            const bool valid_case =
+                std::any_of(std::begin(cases), std::end(cases), [&selected](const char* name) {
+                    return selected == QLatin1StringView(name);
+                });
+            std::string usage = "Usage: lapis_workspace_tests [--case ";
+            for (std::size_t at = 0; at < std::size(cases); ++at) {
+                if (at)
+                    usage += '|';
+                usage += cases[at];
+            }
+            usage += ']';
             require(argc == 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--case") &&
-                        (QString::fromLocal8Bit(argv[2]) == QStringLiteral("adapter-status") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("remote-options") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("remote-hooks") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("local-codex") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("retired-plans") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("startup-defaults") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("launch-policy") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("reload") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("updater") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("updates-off") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("omp-overlay") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("chimes") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("attention") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("sidebar") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("agent-links") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("agent-view") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("stage-size") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("visual-files") ||
-                         QString::fromLocal8Bit(argv[2]) == QStringLiteral("closing")),
-                    "Usage: lapis_workspace_tests [--case "
-                    "adapter-status|remote-options|remote-hooks|local-codex|retired-plans|reload|"
-                    "updater|"
-                    "updates-off|startup-defaults|launch-policy|omp-overlay|chimes|attention|"
-                    "sidebar|agent-links|agent-view|"
-                    "stage-size|visual-files|closing]");
-            const auto selected = QString::fromLocal8Bit(argv[2]);
+                        valid_case,
+                    usage.c_str());
             if (selected == QStringLiteral("adapter-status")) {
                 claudeAgentsUseServiceAdapter();
             } else if (selected == QStringLiteral("retired-plans")) {
@@ -8285,10 +8280,15 @@ int main(int argc, char** argv) {
                 agentLinksNameOpenAgents();
             } else if (selected == QStringLiteral("agent-view")) {
                 agentViewChoicesPersist();
-            } else {
+            } else if (selected == QStringLiteral("host")) {
+                windowTakesTheWorkspaceFromTheHost();
+            } else if (selected == QStringLiteral("reload")) {
                 reloadStartsAgentsAgain();
                 reloadFailuresRemainRetryable();
                 batchReloadRetainsEarlierFailures();
+            } else {
+                // A name added to `cases` without a branch fails loudly here.
+                throw std::runtime_error("the case has no branch: " + selected.toStdString());
             }
             std::cout << "selected workspace cases passed\n";
             return 0;
@@ -8387,7 +8387,7 @@ int main(int argc, char** argv) {
         ompGetsItsResizeOverlay();
         historyJumpsToTheStart();
         unseenAgentsDecodeNothing();
-        windowTakesTheWorkspaceFromTheHost();
+        // Runs via --case host; omitted here so the default run stays windowless.
         alertsChimeWhileAnAgentWaits();
         chimesPlayChosenFiles();
         attentionLogStaysPrivateAndRotates();

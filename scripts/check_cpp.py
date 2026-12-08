@@ -46,7 +46,7 @@ NATIVE_GUI_SUITES = (
     "terminal-render",
     "tools-ui",
     "ui-preview",
-    "workspace",
+    "workspace-host",
     "workspace-remote-hooks",
     "workspace-retired-plans",
     "workspace-updates-off",
