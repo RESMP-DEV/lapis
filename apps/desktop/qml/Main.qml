@@ -469,6 +469,16 @@ ApplicationWindow {
     readonly property bool terminalsAvailable: terminals !== null
     property bool sideTerminalOpen: false
     property string lastTerminalMachine: ""
+    // The side terminal's own state, as far as the surface reports it: the
+    // error the service gave, or the plain truth that no shell is running.
+    readonly property bool sideTerminalFailed: terminalsAvailable && terminals.error.length > 0
+    readonly property string sideTerminalStatus: {
+        if (!terminalsAvailable)
+            return qsTr("Terminals are not available here.")
+        if (terminals.error.length > 0)
+            return terminals.error
+        return qsTr("No shell is running.")
+    }
     function toggleTerminal() {
         if (!terminalsAvailable || terminalBusy)
             return
@@ -819,6 +829,17 @@ ApplicationWindow {
         }
         settingsDialog.open()
         settingsDialog.forceActiveFocus()
+    }
+
+    // The Tab guesser: a banner that says the guesses failed opens Settings
+    // at the control that turns guessing off, not at the top of the page.
+    function openSettingsAtNextPrompt() {
+        if (settingsDialog.visible) {
+            settingsDialog.revealNextPrompt()
+            return
+        }
+        settingsDialog.openAtNextPrompt = true
+        openSettingsDialog()
     }
 
     function openAttentionDialog() {
@@ -1496,6 +1517,19 @@ ApplicationWindow {
         return session && session.live && !session.inputReady
                 && session.connectionState !== "connecting"
                 && session.connectionState !== "synchronizing"
+    }
+
+    // The selected agent is not taking input because its session ended or
+    // its connection dropped: the two states a banner can offer a way back
+    // from, and the only two the workspace knows how to restart.
+    readonly property bool focusedAgentEnded: {
+        const session = workspace.focusedAgent
+        return session !== null && session.live && session.connectionState === "ended"
+    }
+    readonly property bool focusedAgentStopped: {
+        const session = workspace.focusedAgent
+        return session !== null && session.live
+               && (session.connectionState === "ended" || session.connectionState === "disconnected")
     }
 
     onActiveChanged: if (active)
@@ -3142,6 +3176,23 @@ ApplicationWindow {
                         color: window.textColor
                         wrapMode: Text.WordWrap
                     }
+                    // A workspace error names its way out in words ("Reconnect
+                    // agent from Commands"); put that action on the banner
+                    // itself, where the error is read.
+                    CommandButton {
+                        objectName: "recoverWorkspaceError"
+                        visible: window.focusedAgentEnded || window.recoveryAvailable()
+                        text: window.focusedAgentEnded ? qsTr("Restart agent") : qsTr("Reconnect agent")
+                        onClicked: {
+                            const agent = workspace.focusedAgent
+                            if (!agent)
+                                return
+                            if (window.focusedAgentEnded)
+                                workspace.restartAgent(agent.agentId)
+                            else
+                                agent.reconnect()
+                        }
+                    }
                     CommandButton {
                         objectName: "dismissWorkspaceError"
                         text: qsTr("Dismiss")
@@ -3589,7 +3640,8 @@ ApplicationWindow {
 
                 // Tab's guesses failing in a row (a usage limit, sign-in, the
                 // network) show in the terminal's corner until one succeeds,
-                // rather than Tab quietly offering nothing.
+                // rather than Tab quietly offering nothing. The way out is
+                // one click away: Settings opens at the guesser's switch.
                 Rectangle {
                     id: tabFailureNote
                     objectName: "tabFailureNote"
@@ -3598,35 +3650,57 @@ ApplicationWindow {
                     z: 6
                     x: liveTerminal.x + 8
                     y: liveTerminal.y + liveTerminal.height - height - 8
-                    width: Math.min(liveTerminal.width / 2, tabFailureLabel.implicitWidth + 16)
-                    height: tabFailureLabel.height + 10
+                    width: Math.min(liveTerminal.width / 2,
+                                    Math.max(tabFailureLabel.implicitWidth, tabFailureAction.implicitWidth) + 16)
+                    height: tabFailureRow.implicitHeight + 10
                     color: window.surfaceColor
                     border.color: window.faultColor
                     border.width: 1
                     radius: window.chromeRadius
-                    PlainLabel {
-                        id: tabFailureLabel
+                    Row {
+                        id: tabFailureRow
                         anchors.centerIn: parent
-                        width: parent.width - 16
-                        text: tabFailureNote.visible
-                              ? qsTr("Tab: the last %1 guesses failed (%2)")
-                                .arg(tabFailureNote.streak).arg(nextPrompt.lastFailure)
-                              : ""
-                        color: window.mutedTextColor
-                        elide: Text.ElideRight
+                        spacing: 8
+                        PlainLabel {
+                            id: tabFailureLabel
+                            width: Math.max(0, Math.min(tabFailureLabel.implicitWidth,
+                                                        tabFailureNote.width - 16 - tabFailureAction.width - 8))
+                            text: tabFailureNote.visible
+                                  ? qsTr("Tab: the last %1 guesses failed (%2)")
+                                    .arg(tabFailureNote.streak).arg(nextPrompt.lastFailure)
+                                  : ""
+                            color: window.mutedTextColor
+                            elide: Text.ElideRight
+                        }
+                        CommandButton {
+                            id: tabFailureAction
+                            objectName: "tabFailureSettings"
+                            text: qsTr("Turn off")
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Turn off Tab's guesses in Settings")
+                            ToolTip.delay: 250
+                            onClicked: window.openSettingsAtNextPrompt()
+                        }
                     }
                 }
 
                 // A paste lapis could not send says why, over the bottom of the
-                // terminal, for a few seconds.
+                // terminal, for a few seconds. When the agent, not the paste,
+                // is what stopped it, the note carries the way back and stays
+                // until it is used or dismissed.
                 Rectangle {
                     id: pasteNote
                     objectName: "pasteNote"
                     property string reason: ""
+                    readonly property bool recoverable: window.focusedAgentEnded
+                                                         || window.recoveryAvailable()
                     visible: reason.length > 0 && liveTerminal.visible
                     z: 6
-                    width: Math.min(liveTerminal.width - 16, pasteNoteLabel.implicitWidth + 16)
+                    width: Math.min(liveTerminal.width - 16,
+                                    Math.max(pasteNoteLabel.implicitWidth,
+                                             recoverable ? pasteNoteActions.implicitWidth : 0) + 16)
                     height: pasteNoteLabel.height + 12
+                           + (recoverable ? pasteNoteActions.height + 8 : 0)
                     x: liveTerminal.x + (liveTerminal.width - width) / 2
                     y: liveTerminal.y + liveTerminal.height - height - 8
                     color: window.surfaceColor
@@ -3635,22 +3709,58 @@ ApplicationWindow {
                     radius: window.chromeRadius
                     PlainLabel {
                         id: pasteNoteLabel
-                        anchors.centerIn: parent
-                        width: parent.width - 16
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.margins: 6
                         text: pasteNote.reason
                         color: window.textColor
                         wrapMode: Text.WordWrap
                     }
+                    Row {
+                        id: pasteNoteActions
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 6
+                        spacing: 8
+                        visible: pasteNote.recoverable
+                        CommandButton {
+                            objectName: "recoverPasteRefusal"
+                            text: window.focusedAgentEnded ? qsTr("Restart agent") : qsTr("Reconnect agent")
+                            onClicked: {
+                                const agent = workspace.focusedAgent
+                                if (!agent)
+                                    return
+                                if (window.focusedAgentEnded)
+                                    workspace.restartAgent(agent.agentId)
+                                else
+                                    agent.reconnect()
+                            }
+                        }
+                        CommandButton {
+                            objectName: "dismissPasteRefusal"
+                            text: qsTr("Dismiss")
+                            onClicked: pasteNote.reason = ""
+                        }
+                    }
                     Timer {
                         id: pasteNoteTimer
                         interval: 8000
-                        onTriggered: pasteNote.reason = ""
+                        // A note with a way out waits for it; a plain reason
+                        // goes on its own.
+                        onTriggered: if (!pasteNote.recoverable) pasteNote.reason = ""
                     }
                     Connections {
                         target: liveTerminal
                         function onPasteRefused(reason) {
                             pasteNote.reason = reason
                             pasteNoteTimer.restart()
+                            // The paste surface carries its own words for this
+                            // refusal, so the corner note would say it twice.
+                            // An empty message says nothing, so the note stays.
+                            if (reason.length > 0
+                                    && inputRefusalNote.refusalCode === "paste-refused")
+                                inputRefusalNote.clear()
                         }
                         function onDocumentChanged() {
                             pasteNote.reason = ""
@@ -3658,8 +3768,67 @@ ApplicationWindow {
                     }
                 }
 
+                // A keystroke the terminal could not send says so where the
+                // person is looking: the input was not delivered, and why. The
+                // note takes no focus and no keyboard, so a refusal never
+                // interrupts the keystroke that follows it, and it goes on its
+                // own rather than waiting to be cleared.
+                Rectangle {
+                    id: inputRefusalNote
+                    objectName: "inputRefusalNote"
+                    // The machine reason the surface reported, kept apart
+                    // from the words the person reads.
+                    property string refusalCode: ""
+                    property string message: ""
+                    visible: message.length > 0 && liveTerminal.visible
+                    z: 6
+                    x: liveTerminal.x + 8
+                    y: liveTerminal.y + 8
+                    width: Math.min(liveTerminal.width - 16,
+                                    Math.min(liveTerminal.width / 2,
+                                             inputRefusalNoteLabel.implicitWidth + 16))
+                    height: inputRefusalNoteLabel.implicitHeight + 12
+                    color: window.surfaceColor
+                    border.color: window.borderColor
+                    border.width: 1
+                    radius: window.chromeRadius
+                    function clear() {
+                        refusalCode = ""
+                        message = ""
+                    }
+                    PlainLabel {
+                        id: inputRefusalNoteLabel
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        text: inputRefusalNote.message
+                        color: window.mutedTextColor
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                    Timer {
+                        id: inputRefusalNoteTimer
+                        interval: 2500
+                        // The note goes on its own; it never becomes a wall.
+                        onTriggered: inputRefusalNote.clear()
+                    }
+                    Connections {
+                        target: liveTerminal
+                        function onInputRefused(reason) {
+                            inputRefusalNote.refusalCode = reason
+                            inputRefusalNote.message = reason === "not-ready"
+                                ? qsTr("Not sent: the agent is not ready to take input.")
+                                : reason === "paste-refused"
+                                    ? qsTr("Not sent: the paste was not delivered.")
+                                    : qsTr("Not sent: the agent did not take the input.")
+                            inputRefusalNoteTimer.restart()
+                        }
+                    }
+                }
+
                 // An ended or unreachable agent keeps its last screen; say so on the
-                // stage instead of leaving a cursor that looks live.
+                // stage instead of leaving a cursor that looks live, and put the
+                // two ways back on the bar itself: reattach to the session that
+                // is still there, or start the agent again.
                 Rectangle {
                     id: endedBar
                     objectName: "sessionEndedBar"
@@ -3670,29 +3839,52 @@ ApplicationWindow {
                     anchors.right: liveTerminal.right
                     anchors.bottom: liveTerminal.bottom
                     anchors.margins: 2
-                    height: endedText.implicitHeight + 14
+                    height: endedRow.implicitHeight + 14
                     radius: window.chromeRadius
                     color: window.surfaceColor
                     border.width: 1
                     border.color: connection === "ended" ? window.borderColor : window.faultColor
-                    PlainText {
-                        id: endedText
-                        objectName: "sessionEndedText"
+                    RowLayout {
+                        id: endedRow
                         anchors.fill: parent
                         anchors.margins: 7
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                        font.family: window.monoFamily
-                        font.pixelSize: window.readoutFont
-                        color: endedBar.connection === "ended" ? window.mutedTextColor : window.faultColor
-                        text: {
-                            if (!endedBar.visible) return ""
-                            const reason = endedBar.session.activity
-                            const close = window.shortcutText("closeAgent")
-                            const head = endedBar.connection === "ended" ? qsTr("Agent ended") : qsTr("Agent unreachable")
-                            return head + (reason.length > 0 ? " · " + reason : "")
-                                + " · " + qsTr("Restart agent in Commands resumes it")
-                                + (close.length > 0 ? " · " + qsTr("%1 closes it").arg(close) : "")
+                        spacing: 8
+                        PlainText {
+                            id: endedText
+                            objectName: "sessionEndedText"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            font.family: window.monoFamily
+                            font.pixelSize: window.readoutFont
+                            color: endedBar.connection === "ended" ? window.mutedTextColor : window.faultColor
+                            text: {
+                                if (!endedBar.visible) return ""
+                                const reason = endedBar.session.activity
+                                const close = window.shortcutText("closeAgent")
+                                const head = endedBar.connection === "ended" ? qsTr("Agent ended") : qsTr("Agent unreachable")
+                                return head + (reason.length > 0 ? " · " + reason : "")
+                                    + (close.length > 0 ? " · " + qsTr("%1 closes it").arg(close) : "")
+                            }
+                        }
+                        CommandButton {
+                            objectName: "restartEndedAgent"
+                            text: qsTr("Restart agent")
+                            enabled: window.focusedAgentStopped
+                            onClicked: {
+                                if (endedBar.session)
+                                    workspace.restartAgent(endedBar.session.agentId)
+                            }
+                        }
+                        CommandButton {
+                            objectName: "reconnectEndedAgent"
+                            text: qsTr("Reconnect agent")
+                            enabled: window.recoveryAvailable()
+                            onClicked: {
+                                if (endedBar.session)
+                                    endedBar.session.reconnect()
+                            }
                         }
                     }
                 }
@@ -4172,15 +4364,32 @@ ApplicationWindow {
                              (document.inputReady || document.historyActive)
                 focus: visible && window.visible && !window.inputBlocked
             }
-            PlainLabel {
+            // No shell to show: say what is true, and offer to start one. The
+            // error, when there is one, is the service's own words.
+            ColumnLayout {
+                id: sideStatus
+                objectName: "sideTerminalStatus"
                 visible: !sideSurface.visible
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                wrapMode: Text.WordWrap
-                color: window.mutedTextColor
-                text: window.terminalsAvailable && terminals.error.length > 0 ? terminals.error : qsTr("Starting a shell…")
+                spacing: 8
+                PlainLabel {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.WordWrap
+                    color: window.sideTerminalFailed ? window.faultColor : window.mutedTextColor
+                    text: window.sideTerminalStatus
+                }
+                CommandButton {
+                    objectName: "startSideTerminal"
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.bottomMargin: 8
+                    visible: window.terminalsAvailable
+                    text: qsTr("Start shell")
+                    onClicked: window.openTerminalOn(window.lastTerminalMachine)
+                }
             }
             PlainLabel {
                 objectName: "sidePasteRefusal"
