@@ -253,6 +253,11 @@ if(BUILD_TESTING)
     target_compile_definitions(lapis_workspace_tests PRIVATE
         LAPIS_DESKTOP_PATH="$<TARGET_FILE:lapis_desktop>")
     add_test(NAME workspace COMMAND lapis_workspace_tests)
+    set_tests_properties(workspace PROPERTIES TIMEOUT 300
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # Launches the real desktop host (--serve) and hands over the workspace.
+    add_test(NAME workspace-host COMMAND lapis_workspace_tests --case host)
+    set_tests_properties(workspace-host PROPERTIES TIMEOUT 30)
     add_test(NAME workspace-remote-hooks COMMAND lapis_workspace_tests --case remote-hooks)
     set_tests_properties(workspace-remote-hooks PROPERTIES TIMEOUT 90)
     add_test(NAME workspace-adapter-status COMMAND lapis_workspace_tests --case adapter-status)
@@ -305,7 +310,7 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_STYLE=Basic")
     # These launch the real desktop host or QML windows. On a Mac someone is
     # using they would show windows, so they run only on request.
-    set_tests_properties(workspace workspace-remote-hooks workspace-retired-plans
+    set_tests_properties(workspace-host workspace-remote-hooks workspace-retired-plans
                          workspace-updates-off PROPERTIES LABELS "screen")
     if(APPLE)
         add_executable(lapis_sound_decode_tests tests/sound_decode_test.mm)
@@ -313,7 +318,6 @@ if(BUILD_TESTING)
         add_test(NAME sound-decode COMMAND lapis_sound_decode_tests)
         set_tests_properties(sound-decode PROPERTIES TIMEOUT 20)
     endif()
-    set_tests_properties(workspace PROPERTIES TIMEOUT 120)
     add_executable(lapis_live_connection_tests tests/live_connection_test.cpp)
     target_link_libraries(lapis_live_connection_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME live-connection COMMAND lapis_live_connection_tests)
@@ -415,7 +419,7 @@ if(BUILD_TESTING)
         # NSApplication activation). Tests labeled "screen" open windows, the
         # desktop host or an NSApplication, so a Mac runs them only on request.
         if(NOT LAPIS_NATIVE_GUI_TESTS)
-            set_tests_properties(workspace workspace-remote-hooks workspace-retired-plans
+            set_tests_properties(workspace-host workspace-remote-hooks workspace-retired-plans
                                  workspace-updates-off tools-ui ui-preview appearance-input
                                  terminal-keys-mac PROPERTIES DISABLED TRUE)
         endif()

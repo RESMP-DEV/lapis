@@ -1095,7 +1095,8 @@ and `native GUI only` means it is registered only with
 | `next-prompt` | Desktop-enabled | Predicting the next prompt for an agent that finished a turn: reading the conversation, concurrent contexts, provider routes and saved entries |
 | `tab-ranker` | Desktop-enabled | Ranking agents for the tab key: waiting agents first, the choice log and its folder |
 | `agent-state` | Desktop-enabled | Publishing each agent's state for other local readers: owner-only, atomic, rate-limited and only on change |
-| `workspace` | Desktop-enabled | Category registry (private atomic writes, rollback on failure), agent create/close/reopen, per-category selection, unseen marks, status sources and parent-session marker removal |
+| `workspace` | Desktop-enabled, offscreen | Category registry (private atomic writes, rollback on failure), agent create/close/reopen, per-category selection, unseen marks, status sources and parent-session marker removal (windowless; omits the desktop-host handover case) |
+| `workspace-host` | Desktop-enabled | Desktop host serving the control socket until a window takes over the workspace and the host exits |
 | `workspace-remote-hooks` | Desktop-enabled | The workspace's remote-hook case against the real service and a remote agent |
 | `workspace-adapter-status` | Desktop-enabled, offscreen | Adapter status reporting through the real service |
 | `workspace-retired-plans` | Desktop-enabled | Retired plans leave saved agents startable |
@@ -1315,9 +1316,10 @@ OFF (the default), terminal-input, ui-preview and appearance-input get
 virtual screen (`build/desktop/apps/desktop/virtual_screen.json`), which checks
 geometry but not native window-manager placement. Tests that still open windows,
 the desktop host or an NSApplication carry the `screen` label and are disabled on
-macOS: workspace*, tools-ui, ui-preview, appearance-input and terminal-keys-mac;
-terminal-render is not registered. A new test that creates a QWindow,
-NSApplication or desktop process gets the `screen` label. Configure with
+macOS: workspace-host, workspace-remote-hooks, workspace-retired-plans,
+workspace-updates-off, tools-ui, ui-preview, appearance-input and
+terminal-keys-mac; terminal-render is not registered. A new test that creates a
+QWindow, NSApplication or desktop process gets the `screen` label. Configure with
 `-DLAPIS_NATIVE_GUI_TESTS=ON` only for an authorized native run.
 
 Build the current desktop first. Run these checks serially with other GUI work:
