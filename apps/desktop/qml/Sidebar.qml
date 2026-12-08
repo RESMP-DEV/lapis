@@ -146,10 +146,7 @@ Rectangle {
             ColorEase on color {}
         }
     }
-            parent: sidebarSlot
-            x: sidebarSlot.width - 8 - width
             width: root.railWidth
-            height: sidebarSlot.height
             opacity: root.sidebarReveal
             // Beside a thread the panel is the thread theme's recessed tone,
             // flush with the gaps around the stage (no divider of its own).
