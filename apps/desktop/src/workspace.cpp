@@ -166,7 +166,6 @@ constexpr std::string_view kPreviewPalette =
     "\x1b]4;3;rgb:df/bb/7b\x1b\\\x1b]4;5;rgb:ba/a4/e8\x1b\\"
     "\x1b]4;8;rgb:75/83/98\x1b\\";
 
-constexpr qint64 updater_output_tail_bytes = 8192;
 } // namespace
 
 Workspace::~Workspace() {
@@ -177,8 +176,8 @@ Workspace::~Workspace() {
     for (const auto& update : std::as_const(cli_updates_))
         processes << update.process;
     cli_updates_.clear();
-    updater_output_.clear();
-    updater_stopping_.clear();
+    if (cli_updater_)
+        cli_updater_->clear();
     for (const auto& process : processes) {
         if (process.isNull())
             continue;
@@ -3118,53 +3117,15 @@ bool Workspace::deferForUpdate(const QString& id) {
         item->setUpdating(QStringLiteral("Updating %1…").arg(selected->label));
     if (running)
         return true;
-    update.process = newUpdater(entry->launch.program, {selected->updateCommand},
-                                [this, harness](QProcess* stopped, const QString& outcome, bool) {
-                                    finishCliUpdate(harness, stopped, outcome);
-                                });
+    if (!cli_updater_)
+        cli_updater_ = new CliUpdater(update_timeout_ms_, this);
+    update.process =
+        cli_updater_->start(entry->launch.program, {selected->updateCommand},
+                            [this, harness](QProcess* stopped, const QString& outcome, bool) {
+                                finishCliUpdate(harness, stopped, outcome);
+                            });
     update.process->start();
     return true;
-}
-
-QProcess*
-Workspace::newUpdater(const QString& program, const QStringList& arguments,
-                      const std::function<void(QProcess*, const QString&, bool)>& finished) {
-    auto* process = new UpdaterProcess(this);
-    process->setProgram(program);
-    process->setArguments(arguments);
-    process->setStandardInputFile(QProcess::nullDevice());
-    process->setProcessChannelMode(QProcess::MergedChannels);
-    updater_output_.insert(process, {});
-    connect(process, &QProcess::readyRead, this, [this, process] { drainUpdater(process); });
-    connect(process, &QProcess::finished, this,
-            [this, process, finished](int code, QProcess::ExitStatus status) {
-                const auto stopping = updater_stopping_.take(process);
-                const auto outcome = stopping ? QStringLiteral("stopped after timeout")
-                                     : status == QProcess::NormalExit
-                                         ? QStringLiteral("exit %1").arg(code)
-                                         : QStringLiteral("crashed");
-                const bool succeeded = !stopping && status == QProcess::NormalExit && code == 0;
-                process->whenStopped([process, finished, outcome, succeeded] {
-                    finished(process, outcome, succeeded);
-                });
-            });
-    connect(process, &QProcess::errorOccurred, this,
-            [process, finished](QProcess::ProcessError error) {
-                if (error == QProcess::FailedToStart)
-                    process->whenStopped([process, finished] {
-                        finished(process, QStringLiteral("could not start"), false);
-                    });
-            });
-    // A stuck update must not keep its agents waiting.
-    QTimer::singleShot(update_timeout_ms_, process, [this, process] {
-        if (process->state() == QProcess::NotRunning)
-            return;
-        updater_stopping_.insert(process, true);
-        process->stopGroup();
-        // Only finished() releases waiting agents. Posting a signal is not a
-        // process-exit acknowledgment; no fixed grace sleep substitutes for it.
-    });
-    return process;
 }
 
 void Workspace::finishCliUpdate(const QString& harness, QProcess* process, const QString& outcome) {
@@ -3172,9 +3133,8 @@ void Workspace::finishCliUpdate(const QString& harness, QProcess* process, const
     if (found == cli_updates_.cend() || found->process != process)
         return;
     const auto update = cli_updates_.take(harness);
-    drainUpdater(process);
-    const auto output = QString::fromUtf8(updater_output_.take(process)).simplified().right(600);
-    updater_stopping_.remove(process);
+    cli_updater_->drain(process);
+    const auto output = cli_updater_->takeOutput(process);
     process->deleteLater();
     logUpdate(QStringLiteral("%1 %2 update: %3. %4")
                   .arg(QDateTime::currentDateTime().toString(Qt::ISODate), update.harness, outcome,
@@ -3182,16 +3142,6 @@ void Workspace::finishCliUpdate(const QString& harness, QProcess* process, const
     harness_checked_ms_.insert(update.harness, QDateTime::currentMSecsSinceEpoch());
     // Waiting agents start with the installed CLI even after an update fails.
     startUpdatedAgents(update.starts);
-}
-
-void Workspace::drainUpdater(QProcess* process) {
-    auto& tail = updater_output_[process];
-    while (process->bytesAvailable() > 0) {
-        const auto chunk = process->read(updater_output_tail_bytes);
-        if (chunk.isEmpty())
-            break;
-        tail = (tail + chunk).right(updater_output_tail_bytes);
-    }
 }
 
 void Workspace::startUpdatedAgents(const QStringList& ids) {
