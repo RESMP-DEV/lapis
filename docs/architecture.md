@@ -490,10 +490,11 @@ to the installed binary/version and request kind actually exercised.
 
 The CLI identity of an agent mode, the option a person types, and the flag the
 session service reads live in one table, `agent_mode_identities` in
-`services/session/include/lapis/session/launch_spec.hpp`. The desktop, the
-service, and the launch qualification script all read it, so a renamed mode
-cannot drift between them. `services/session/src/launch_spec.hpp` is a
-forwarding header for that table, never a second copy.
+`services/session/include/lapis/session/launch_spec.hpp`. The desktop and the
+service read that table; the launch qualification script mirrors the flags in
+Python, so a renamed mode has to be renamed in the table and in that mirror.
+`services/session/src/launch_spec.hpp` is a forwarding header for that table,
+never a second copy.
 
 Every debug hook is indexed in [debugging](debugging.md) and enforced by
 `scripts/check_debug_hooks.py`, which `just quality` runs: a switch added
@@ -511,7 +512,7 @@ Its root is `LAPIS_HOME` when that is set, else `~/.lapis` in a packaged app
 and the checkout in a development build; a reader that hardcodes `~/.lapis`
 finds nothing in a development build. A peer message is only a peer turn when
 it carries the `lapis-peers` envelope our transcript model parses
-(`apps/desktop/src/next_prompt.py`); anything else arrives as an ordinary
+(`apps/desktop/src/transcript.cpp`); anything else arrives as an ordinary
 prompt.
 
 ### Attention and keyboard ownership

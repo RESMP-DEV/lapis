@@ -43,6 +43,19 @@ sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
 """
 
 
+GIT_LISTING_ARGUMENTS = (
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "-z",
+)
+
+
+class SourceListingError(RuntimeError):
+    """The tracked source listing could not be produced."""
+
+
 class SelectionError(ValueError):
     """A focused test or source selector does not name a repository path."""
 
@@ -207,7 +220,18 @@ def loc_result(report_dir):
 
 def clang_format_result(report_dir, git_executable=None):
     """Format-check the tracked C++ sources, the way just check does."""
-    sources = _tracked_cpp_sources(git_executable, ROOT)
+    try:
+        sources = _tracked_cpp_sources(git_executable, ROOT)
+    except SourceListingError as error:
+        # A gate that cannot enumerate its inputs must not report a pass, so a
+        # failed listing is a failed check and never a skip.
+        return _command_error(
+            "clang-format",
+            [git_executable or "git", *GIT_LISTING_ARGUMENTS],
+            report_dir,
+            f"Unable to list the tracked C++ sources: {error}",
+            ROOT,
+        )
     if not sources:
         return _skipped_result(
             "clang-format",
@@ -233,34 +257,37 @@ def clang_format_result(report_dir, git_executable=None):
 
 
 def _tracked_cpp_sources(git_executable, root):
-    """The tracked C++ sources, with the file selection check_cpp.py uses."""
+    """The tracked C++ sources, with the file selection check_cpp.py uses.
+
+    A listing that cannot be produced raises instead of returning nothing: the
+    caller must fail rather than skip, because a gate that cannot enumerate its
+    inputs cannot report a pass. A path git still lists but the tree no longer
+    holds is dropped, the way check_loc.py drops it, so a deleted file is never
+    handed to clang-format.
+    """
     if not git_executable:
-        return []
+        raise SourceListingError("git is not available on PATH")
     try:
         result = subprocess.run(
-            [
-                git_executable,
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-            ],
+            [git_executable, *GIT_LISTING_ARGUMENTS],
             cwd=root,
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return []
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SourceListingError(f"git ls-files could not run: {error}") from error
     if result.returncode != 0:
-        return []
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        raise SourceListingError(f"git ls-files failed: {detail}")
     return sorted(
         {
             name
             for name in result.stdout.split("\0")
-            if name and Path(name).suffix in check_cpp.CPP_SUFFIXES
+            if name
+            and Path(name).suffix in check_cpp.CPP_SUFFIXES
+            and Path(root, name).is_file()
         }
     )
 

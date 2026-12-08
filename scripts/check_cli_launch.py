@@ -57,9 +57,9 @@ from lapis_wire import (  # noqa: E402
 
 VERSION = lapis_wire.WIRE_VERSION
 TURN_COMPLETED = 3  # attention::Activity::turn_completed
-# The agent-mode flags the session service reads and the desktop's CLI
-# accepts, mirrored from the agent_mode_identities table in
-# services/session/include/lapis/session/launch_spec.hpp.
+# The agent-mode flags, mirrored from the agent_mode_identities table in
+# services/session/include/lapis/session/launch_spec.hpp; keep this mirror
+# in step when that table changes.
 AGENT_MODE_FLAGS = {"codex": "--codex", "claude": "--claude"}
 # The notify program the session service gives a local Codex agent.
 CODEX_NOTIFY = (

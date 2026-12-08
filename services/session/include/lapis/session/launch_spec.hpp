@@ -22,10 +22,10 @@ struct LaunchSpec {
 };
 
 // The CLI identity of every agent mode: the mode's name, the option a person
-// types for it and the flag the session service reads for it. This table is
-// the only place these names are written. The service parses the flags, the
-// desktop passes them, and the Python qualification script reads them from
-// here, so a renamed mode cannot drift between them.
+// types for it and the flag the session service reads for it. The service
+// parses the flags and the desktop passes them. The Python qualification
+// script mirrors these flags, so a renamed mode has to be renamed here and in
+// that mirror.
 struct AgentModeIdentity {
     AgentMode mode;
     const char* name;   // codex, claude or terminal

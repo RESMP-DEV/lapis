@@ -44,10 +44,13 @@ the build is configured, and a rebuild is the only way to change them.
 | `LAPIS_CONFIG` | `apps/desktop/src/config.cpp:413` | `export LAPIS_CONFIG=/path/lapis.json` | Which `lapis.json` the app loads instead of the default | Yes |
 | `LAPIS_SCREEN` | `apps/desktop/src/main.cpp:557` | `export LAPIS_SCREEN=built-in` | Which display the window opens on when `--screen` is not given | Yes |
 | `LAPIS_HISTORY_ROOT` | `services/session/src/session_service.cpp:696` | `export LAPIS_HISTORY_ROOT=/path` | Where the session service keeps its disk history | Yes |
+| `LAPIS_HISTORY_SESSION_BYTES` | `services/session/src/session_service.cpp:712` | `export LAPIS_HISTORY_SESSION_BYTES=1048576` | The bytes one session's disk history may take. The service refuses zero and anything above 64 GiB | Yes |
+| `LAPIS_HISTORY_GLOBAL_BYTES` | `services/session/src/session_service.cpp:713` | `export LAPIS_HISTORY_GLOBAL_BYTES=2097152` | The bytes every session's disk history may take together | Yes |
 | `LAPIS_CODEX_PROFILE` | `services/session/src/terminal_hook_relay.py:256` | Set by the session service for the agent it starts | Which Codex profile the notify hook reads, so the profile's own `notify` entry wins | No, the product sets it |
 | `LAPIS_HOOK_NONCE` | `services/session/src/terminal_hook_relay.py:45` | Set by the session service (`services/session/src/session_service.cpp:629`) | The one-shot nonce the relay stamps into the terminal frame; the relay drops anything that does not carry it | No, the product sets it |
 | `LAPIS_HOOK_RELAY` | `services/session/src/session_service.cpp:630` | Set by the session service; the agent's `notify` command reads it | The relay source that the notify program runs | No, the product sets it |
 | `LAPIS_HOOK_TTY` | `services/session/src/terminal_hook_relay.py:59` | Set by the session service (`services/session/src/session_service.cpp:632`) | The terminal the relay writes to; the relay refuses a path that is not the agent's own character device | No, the product sets it |
+| `LAPIS_CHART_PALETTE` | `apps/desktop/src/workspace.cpp:3024` | Set by the desktop for the agent it starts | The palette file (`~/.lapis/visual/palette.json`) that a chart the agent draws reads | No, the product sets it |
 | `LAPIS_GHOSTTY_PREFIX` | `cmake/Ghostty.cmake:5` | `export LAPIS_GHOSTTY_PREFIX=...` before configuring | The pinned Ghostty VT build the terminal probe compiles against. The same name is a cache variable, listed above | Yes |
 | `LAPIS_LLVM_BIN` | `scripts/probe_terminal.py:372` | `export LAPIS_LLVM_BIN=/path/to/llvm` | The LLVM toolchain the terminal probe builds the pinned Ghostty VT against | Yes |
 | `LAPIS_SIGN_IDENTITY` | `scripts/package_macos.py:885` | `export LAPIS_SIGN_IDENTITY="Developer ID Application: ..."` | Which keychain identity signs the packaged app | Yes |
@@ -55,6 +58,7 @@ the build is configured, and a rebuild is the only way to change them.
 | `LAPIS_W0_OUT` | `tools/web_probe/simple_handler.cc:25` | `export LAPIS_W0_OUT=/path` | Where the browser probe writes its captures | Yes |
 | `LAPIS_W0_URL` | `tools/web_probe/simple_app.cc:19` | `export LAPIS_W0_URL=https://example.invalid` | The page the browser probe loads | Yes |
 | `LAPIS_FAKE_BURST` | `tools/qa/fake_agent.py:199` | `export LAPIS_FAKE_BURST=5` | The stand-in CLI's output burst period, in seconds | Yes |
+| `LAPIS_FIXTURE_CWD` | `scripts/probe_claude_failure_hooks.py:360` | Set by the failure-hook probe for the Claude it starts | The directory the synthetic failure hook runs in | No, the probe sets it |
 | `LAPIS_NATIVE_TRACE` | `apps/desktop/tests/native_input_probe.cpp:67` | `export LAPIS_NATIVE_TRACE=1` | Every native input event the probe delivers | Yes |
 | `LAPIS_ATTENTION_CAPTURE` | `apps/desktop/tests/ui_preview_test.cpp:508` | `export LAPIS_ATTENTION_CAPTURE=/path.png` | A PNG of the preview window while the attention popup is open | Yes |
 | `LAPIS_SETTINGS_CAPTURE` | `apps/desktop/tests/ui_preview_test.cpp:869` | `export LAPIS_SETTINGS_CAPTURE=/path.png` | A PNG of the settings window | Yes |
@@ -63,8 +67,17 @@ the build is configured, and a rebuild is the only way to change them.
 | `LAPIS_COMPOSER_CAPTURE` | `apps/desktop/tests/terminal_render_test.cpp:468` | `export LAPIS_COMPOSER_CAPTURE=/path.png` | The rendered composer panel with its erased background | Yes |
 | `LAPIS_CAPTURE_HOME` | `apps/desktop/tests/transcript_capture.cpp:2845` | `export LAPIS_CAPTURE_HOME=/path` | The home directory the capture runs under, so you can read what it wrote | Yes |
 | `LAPIS_MODELS_LIVE` | `apps/desktop/tests/harness_models_test.cpp:588` | `export LAPIS_MODELS_LIVE=1` | The models the installed CLIs really report, instead of the offline fixtures | Yes |
+| `LAPIS_HOST` | `apps/ios/LapisUITests/LapisUITests.swift:10` | Set by `scripts/check_ios_remote.py` for the UI test run | The gateway the phone reaches, which the test drives the app against | No, the harness sets it |
+| `LAPIS_ECHO_ID` | `apps/ios/LapisUITests/LapisUITests.swift:121` | Set by `scripts/check_ios_remote.py` for the UI test run | The identifier of the fake echo agent the test opens and types into | No, the harness sets it |
+| `LAPIS_MAC_CLIENT` | `apps/ios/LapisUITests/LapisUITests.swift:685` | Set by `scripts/check_ios_remote.py` for the UI test run | Marks the request as the harness's Mac-side client, so the phone shares the agent instead of taking it over | No, the harness sets it |
+| `LAPIS_NEW_AGENT_FOLDER` | `apps/ios/LapisUITests/LapisUITests.swift:262` | Set by `scripts/check_ios_remote.py` for the UI test run | The folder the phone creates a new agent in, and the one the test checks | No, the harness sets it |
+| `LAPIS_FOLDER_FIXTURE` | `apps/ios/LapisUITests/LapisUITests.swift:630` | Set by `scripts/check_ios_remote.py` for the UI test run | Marks the folders the run shows as fixtures, so the picker can be exercised | No, the harness sets it |
+| `LAPIS_CLAUDE_FIXTURE` | `apps/ios/LapisUITests/LapisUITests.swift:700` | Set by `scripts/check_ios_remote.py` when the run drives Claude | Promises the run a Claude fixture agent, so its absence fails the test instead of skipping it | No, the harness sets it |
+| `LAPIS_CODEX_FIXTURE` | `apps/ios/LapisUITests/LapisUITests.swift:716` | Set by `scripts/check_ios_remote.py` when the run drives Codex | Promises the run a Codex fixture agent, so its absence fails the test instead of skipping it | No, the harness sets it |
 | `LAPIS_TEST_STARTS` | `apps/desktop/tests/workspace_test.cpp:3324` | Set by the workspace test for the agent it starts | The agent starts the workspace test records | No, test only |
 | `LAPIS_TEST_THREAD` | `apps/desktop/tests/workspace_test.cpp:3329` | Set by the workspace test for the agent it starts | The thread name the fixture agent answers on | No, test only |
+| `LAPIS_TEST_VALUE` | `services/session/tests/pty_process_test.cpp:91` | Set by the pty test for the shell it starts | The value the child shell prints, so the test sees what the environment carried | No, test only |
+| `LAPIS_TEST_TTY` | `services/session/tests/pty_process_test.cpp:92` | Set by the pty test for the shell it starts | The character device the child shell reports as its terminal | No, test only |
 | `LAPIS_TEST_KEY` | `scripts/tests/test_next_prompt.py:1809` | Set by the next-prompt test only | A stand-in for the environment variable a provider's `apiKeyEnv` field names. The production code reads whatever name that field holds (`apps/desktop/src/next_prompt.cpp:207`), so this is a test spelling, not a lapis switch | No, test only |
 
 ## Runtime logging
@@ -123,11 +136,21 @@ The repository commands are the `scripts/lapis.py` verbs: `doctor`,
 The seams the fixtures use are the switches above with no product reader:
 the capture and preview binaries write a PNG only when their capture switch
 is set, the workspace test's agent records its starts in `LAPIS_TEST_STARTS`
-and answers on `LAPIS_TEST_THREAD`, the harness models test reads the
+and answers on `LAPIS_TEST_THREAD`, the pty test hands its child shell
+`LAPIS_TEST_VALUE` and `LAPIS_TEST_TTY`, the harness models test reads the
 installed CLIs when `LAPIS_MODELS_LIVE` is set, and the next-prompt test uses
 `LAPIS_TEST_KEY` as a stand-in provider key name. Each of them is an
 operator opt-in with no producer in the tree, so they stay and are listed
 here rather than removed.
+
+The iOS UI test's switches are the harness's own: `scripts/check_ios_remote.py`
+starts the gateway and the fake agents on the Mac and hands the phone the
+gateway address (`LAPIS_HOST`), the echo agent's identifier
+(`LAPIS_ECHO_ID`), the folder a new agent goes in
+(`LAPIS_NEW_AGENT_FOLDER`), and the flags that promise a folder fixture
+(`LAPIS_FOLDER_FIXTURE`), a Claude fixture (`LAPIS_CLAUDE_FIXTURE`) or a
+Codex fixture (`LAPIS_CODEX_FIXTURE`). `LAPIS_MAC_CLIENT` marks the request
+as the harness's Mac-side client.
 
 ## Debug-only files
 
