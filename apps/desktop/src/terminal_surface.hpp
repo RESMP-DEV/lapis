@@ -185,6 +185,19 @@ class TerminalSurface : public QQuickItem {
     // anything longer than max_chord_bytes.
     Q_INVOKABLE bool sendKeys(const QString& bytes);
     static constexpr qsizetype max_chord_bytes = 16;
+    // Terminal input the surface did not deliver, with a short
+    // machine-readable reason: refusal_not_ready for a keystroke dropped
+    // because the surface could not accept it, refusal_paste for a paste it
+    // refused. No terminal payload travels with the reason.
+    static constexpr auto refusal_not_ready = "not-ready";
+    static constexpr auto refusal_paste = "paste-refused";
+    // Milliseconds between refusal reports. The first refusal is reported
+    // at once; the ones inside the interval after it coalesce into it, so a
+    // held key or a repeated paste cannot spam.
+    static constexpr int refusal_interval_ms = 250;
+    // Sets the interval between refusal reports, for a test that measures
+    // the coalescing; 0 reports every refusal.
+    void setRefusalIntervalForTesting(int ms) { refusal_interval_ms_ = ms; }
     // The screen's rows as text, top to bottom: what the visual view streams
     // while a turn runs. `typed` leaves faint (dimmed) text out as spaces:
     // a CLI's placeholder or ghost suggestion in its input box is not text
@@ -274,6 +287,11 @@ class TerminalSurface : public QQuickItem {
     void suggestionUsed(const QString& agentId, const QString& offerKey, bool sent, int typedFirst);
 
     void pasteRefused(const QString& reason);
+    // Terminal input the surface refused, with a machine-readable reason:
+    // refusal_not_ready (a keystroke dropped because the surface could not
+    // accept it) or refusal_paste (a paste it did not deliver). Reported at
+    // the moment of the refusal, without any terminal payload.
+    void inputRefused(const QString& reason);
 
   protected:
     QSGNode* updatePaintNode(QSGNode* old_node, UpdatePaintNodeData* data) override;
@@ -294,6 +312,8 @@ class TerminalSurface : public QQuickItem {
 
   private:
     [[nodiscard]] bool acceptsTerminalInput() const;
+    // Reports refused input, at most once per interval.
+    void reportRefusal(const QString& reason);
     void requestResize();
     void claimSize();
     void applyFont();
@@ -384,6 +404,12 @@ class TerminalSurface : public QQuickItem {
     QElapsedTimer throttle_clock_;
     qint64 last_output_publish_ms_{};
     bool pasting_{};
+    // Wall clock of the last reported refusal and the interval that
+    // coalesces the ones after it.
+    QElapsedTimer refusal_clock_;
+    qint64 last_refusal_ms_{};
+    bool refusal_reported_{};
+    int refusal_interval_ms_{refusal_interval_ms};
     QString preedit_;
     bool suggestion_confident_{};
     QString suggestion_;

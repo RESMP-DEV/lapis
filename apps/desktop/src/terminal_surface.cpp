@@ -242,6 +242,19 @@ bool TerminalSurface::acceptsTerminalInput() const {
            document_->inputReady() && hasActiveFocus() && window() && window()->isActive();
 }
 
+// A refused input is reported at once, and the refusals inside the interval
+// after it coalesce into that one. The interval is measured from the last
+// reported refusal, so a held key or a repeated paste cannot spam, and the
+// first refusal of a burst is never deferred by a full interval.
+void TerminalSurface::reportRefusal(const QString& reason) {
+    const qint64 now = refusal_clock_.isValid() ? refusal_clock_.elapsed() : 0;
+    if (refusal_reported_ && now - last_refusal_ms_ < refusal_interval_ms_)
+        return;
+    refusal_reported_ = true;
+    last_refusal_ms_ = now;
+    emit inputRefused(reason);
+}
+
 TerminalSurface::TerminalSurface(QQuickItem* parent)
     : QQuickItem(parent), handoff_(std::make_shared<FrameHandoff>()),
       resolved_font_family_(QFontDatabase::systemFont(QFontDatabase::FixedFont).family()) {
@@ -256,6 +269,7 @@ TerminalSurface::TerminalSurface(QQuickItem* parent)
     throttle_.setTimerType(Qt::PreciseTimer);
     connect(&throttle_, &QTimer::timeout, this, [this] { publishFrame(true); });
     throttle_clock_.start();
+    refusal_clock_.start();
     bindWindow(window());
     publishFrame(true);
 }
@@ -1417,14 +1431,19 @@ bool TerminalSurface::composerPaste(const QString& text, bool submit) {
     // Reachable, not inputReady: a history page showing under the visual view
     // is left for live below rather than refusing the message.
     if (!document_ || text.trimmed().isEmpty() || !document_->live() || !document_->reachable() ||
-        document_->attentionPending() || pasting_ || window() == nullptr || !window()->isActive())
+        document_->attentionPending() || pasting_ || window() == nullptr || !window()->isActive()) {
+        // Empty text is nothing to deliver, so it is not a refusal.
+        if (!text.trimmed().isEmpty())
+            reportRefusal(QLatin1String(refusal_paste));
         return false;
+    }
     const QByteArray bytes = composerWireText(text).toUtf8();
     // Claude Code 2.1.323 drops a Return that arrives within a few tens of
     // milliseconds of a paste naming a file, so a message with a mention
     // goes as the paste, then its own Return once the paste has settled.
     const bool return_later = submit && composerReturnsLater(text);
     if (bytes.size() > session::wire::max_paste_bytes) {
+        reportRefusal(QLatin1String(refusal_paste));
         emit pasteRefused(
             tr("This message is %1; lapis sends up to %2 at a time.")
                 .arg(data_size(bytes.size()), data_size(session::wire::max_paste_bytes)));
@@ -1439,6 +1458,7 @@ bool TerminalSurface::composerPaste(const QString& text, bool submit) {
     const auto request = document_->requestPaste(bytes, submit && !return_later);
     interaction::paste(this, text, request != 0, "composer");
     if (request == 0) {
+        reportRefusal(QLatin1String(refusal_paste));
         emit pasteRefused(document_->activity());
         return false;
     }
@@ -1508,10 +1528,15 @@ bool TerminalSurface::interrupt() {
 }
 
 quint64 TerminalSurface::pasteTextRequest(const QString& text, std::optional<bool> submit) {
-    if (!document_ || text.isEmpty() || !interactive_ || !document_->live() || pasting_)
+    if (!document_ || text.isEmpty() || !interactive_ || !document_->live() || pasting_) {
+        // Empty text is nothing to deliver, so it is not a refusal.
+        if (!text.isEmpty())
+            reportRefusal(QLatin1String(refusal_paste));
         return false;
+    }
     const QByteArray bytes = text.toUtf8();
     if (bytes.size() > session::wire::max_paste_bytes) {
+        reportRefusal(QLatin1String(refusal_paste));
         emit pasteRefused(
             tr("This paste is %1; lapis pastes up to %2 at a time. Save it to a "
                "file and drop the file on the agent instead.")
@@ -1522,8 +1547,10 @@ quint64 TerminalSurface::pasteTextRequest(const QString& text, std::optional<boo
         pixel_remainder_ = 0;
         document_->returnToLive();
     }
-    if (!acceptsTerminalInput())
+    if (!acceptsTerminalInput()) {
+        reportRefusal(QLatin1String(refusal_paste));
         return false;
+    }
     const auto owner = document_;
     pasting_ = true;
     emit inputOwnershipChanged();
@@ -1536,15 +1563,19 @@ quint64 TerminalSurface::pasteTextRequest(const QString& text, std::optional<boo
     // Resetting the input context can re-enter input handling. Keep the paste
     // bound to its captured document and send only when that destination still
     // owns the keyboard after the reset.
-    if (document_ != owner || !acceptsTerminalInput())
+    if (document_ != owner || !acceptsTerminalInput()) {
+        reportRefusal(QLatin1String(refusal_paste));
         return false;
+    }
     clearSelection();
     returnProgramToBottom();
     const auto request = submit.has_value() ? document_->requestPaste(bytes, *submit)
                          : document_->sendText(bytes, true) ? quint64{1}
                                                             : quint64{0};
-    if (request == 0)
+    if (request == 0) {
+        reportRefusal(QLatin1String(refusal_paste));
         emit pasteRefused(document_->activity());
+    }
     return request;
 }
 
@@ -1574,6 +1605,7 @@ void TerminalSurface::keyPressEvent(QKeyEvent* event) {
     resumeLiveForTyping(*event);
     if (!acceptsTerminalInput()) {
         interaction::key_outcome(QStringLiteral("not-accepted"));
+        reportRefusal(QLatin1String(refusal_not_ready));
         event->ignore();
         return;
     }
@@ -1718,6 +1750,7 @@ void TerminalSurface::inputMethodEvent(QInputMethodEvent* event) {
     if (!acceptsTerminalInput()) {
         ++ime_epoch_;
         resetInputContext();
+        reportRefusal(QLatin1String(refusal_not_ready));
         event->ignore();
         return;
     }
