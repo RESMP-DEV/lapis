@@ -1,6 +1,7 @@
 #ifndef LAPIS_DESKTOP_WORKSPACE_HPP
 #define LAPIS_DESKTOP_WORKSPACE_HPP
 
+#include "cli_updater.hpp"
 #include "config.hpp"
 #include "conversation_owner.hpp"
 #include "harness_catalog.hpp"
@@ -801,13 +802,10 @@ class Workspace final : public QObject {
     bool update_harnesses_{};
     bool headless_{};
     QHash<QString, qint64> harness_checked_ms_;
-    QHash<QProcess*, QByteArray> updater_output_;
-    QHash<QProcess*, bool> updater_stopping_;
     qint64 update_timeout_ms_{qint64{2} * 60 * 1000};
-    // An update process, not yet started: its whole group stops at the
-    // timeout, and `finished` runs once it has, with how it ended.
-    QProcess* newUpdater(const QString& program, const QStringList& arguments,
-                         const std::function<void(QProcess*, const QString&, bool)>& finished);
+    // Owns the updater processes' output tails and timeouts; the policy of
+    // which CLI to update, and which agents wait, stays here.
+    CliUpdater* cli_updater_{};
     // True when the agent waits for its CLI's update and starts after it.
     bool deferForUpdate(const QString& id);
     // One updater per CLI on this Mac, and the agents waiting to start.
@@ -818,7 +816,6 @@ class Workspace final : public QObject {
     };
     QHash<QString, CliUpdate> cli_updates_; // by harness
     void finishCliUpdate(const QString& harness, QProcess* process, const QString& outcome);
-    void drainUpdater(QProcess* process);
     void startUpdatedAgents(const QStringList& ids);
     void logUpdate(const QString& line) const;
     QString update_log_directory_;
