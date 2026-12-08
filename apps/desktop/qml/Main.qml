@@ -152,6 +152,44 @@ ApplicationWindow {
     // (a rebuild would drop a drag, a hover and the scroll position).
     readonly property var sidebarGroups: workspace.categories
     readonly property var emptyGroup: ({id: "", name: "", agents: [], attentionCount: 0, color: "grey", colorChoice: ""})
+    // The pending requests across every agent, added up by the model
+    // (Workspace::attentionCount). The needs-you badge counts them; it never
+    // answers one.
+    readonly property int needsYouCount: workspace.attentionCount
+    // The needs-you filter: on, the sidebar shows only the agents waiting on
+    // you. It narrows the list and nothing else.
+    property bool waitingOnly: false
+    function toggleWaitingOnly() {
+        if (!interactionArmed)
+            return
+        waitingOnly = !waitingOnly
+    }
+    // With nothing waiting, the filter has nothing to show: it steps aside.
+    onNeedsYouCountChanged: if (needsYouCount === 0)
+                                waitingOnly = false
+    // The groups the sidebar shows: every category with its agents, or, with
+    // the filter on, only the agents waiting on you. The categories keep
+    // their order and their colours; only the rows change.
+    readonly property var shownGroups: {
+        if (!waitingOnly)
+            return sidebarGroups
+        return sidebarGroups.map(group => ({
+            id: group.id,
+            name: group.name,
+            agents: group.agents.filter(agent => agent.attentionCount > 0),
+            attentionCount: group.attentionCount,
+            color: group.color,
+            colorChoice: group.colorChoice
+        }))
+    }
+    // A category's place in the sidebar as it is shown: the filtered list's
+    // order, not the registry's.
+    function shownCategoryIndex(id) {
+        for (let i = 0; i < shownGroups.length; ++i)
+            if (shownGroups[i].id === id)
+                return i
+        return -1
+    }
     // The category palette's names in swatch order (category_colors.hpp);
     // the theme gives each its hex.
     readonly property var categoryColorNames: ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan"]
@@ -205,6 +243,9 @@ ApplicationWindow {
     readonly property string stageTitleText: workspace.focusedAgent
         ? agentTabTitle(workspace.focusedAgent, stageTitleGroup ? stageTitleGroup.agents : undefined)
         : activeCategoryName
+    // Whether the agent on the stage is the one waiting on you.
+    readonly property bool focusedAgentWaiting: workspace.focusedAgent !== null
+                                                    && workspace.focusedAgent.attentionCount > 0
     // Zero-duration themes and reduced motion change state instantly.
     readonly property bool motionEnabled: !app.reducedMotion && active && visible && motionDuration > 0
     readonly property bool inputBlocked: transitionLock
@@ -2889,11 +2930,15 @@ ApplicationWindow {
     // With the sidebar hidden (Command-B, or a window too narrow for it) the
     // top of the window names the agent on the stage, quietly: its
     // category's colour as a small mark, then the title its sidebar row
-    // shows. Text in the gap above the stage, no bar or button: it takes no
-    // keyboard and no clicks, and hovering names the category. Hidden by
-    // choice (Command-B) the line has no controls at all. Only in a window too
-    // narrow for the sidebar, with the previews off too, nothing else on
-    // screen picks an agent, so a small agent selector sits at its right end.
+    // shows. The line also carries the marks the sidebar would: the agent's
+    // own status (a working dot, an idle ring, an opening box) and a
+    // request diamond when another agent waits on you, so a narrow window
+    // does not lose the signal. Text in the gap above the stage, no bar or
+    // button: it takes no keyboard and no clicks, and hovering names the
+    // category. Hidden by choice (Command-B) the line has no controls at
+    // all. Only in a window too narrow for the sidebar, with the previews
+    // off too, nothing else on screen picks an agent, so a small agent
+    // selector sits at its right end.
     Item {
         id: stageTitle
         objectName: "stageTitle"
@@ -2906,6 +2951,9 @@ ApplicationWindow {
         // The room the selector takes from each side, so the centred title
         // never runs under it.
         readonly property int selectorRoom: agentSelector.visible ? agentSelector.width + 8 : 0
+        // The room the marks take from the title's line.
+        readonly property int marksRoom: (stageTitleStatus.visible ? stageTitleStatus.width + 6 : 0) +
+                                         (stageTitleRequest.visible ? stageTitleRequest.width + 6 : 0)
         Row {
             anchors.centerIn: parent
             spacing: Math.round(window.chromeFont * 0.5)
@@ -2919,11 +2967,35 @@ ApplicationWindow {
                                            window.chrome)
                 ColorEase on color {}
             }
+            // The agent's own status, as the sidebar draws it.
+            StatusMark {
+                id: stageTitleStatus
+                objectName: "stageTitleStatus"
+                anchors.verticalCenter: parent.verticalCenter
+                visible: window.focusedAgent !== null
+                kind: window.focusedAgent ? window.focusedAgent.statusKind : "unknown"
+                size: Math.max(8, Math.round(window.chromeFont * 0.62))
+            }
+            // A request waiting on another agent: the count the sidebar's
+            // badge shows, in the attention colour. The agent on the stage
+            // keeps its own diamond when it is the one waiting.
+            Rectangle {
+                id: stageTitleRequest
+                objectName: "stageTitleRequest"
+                anchors.verticalCenter: parent.verticalCenter
+                visible: window.needsYouCount > 0 && !window.focusedAgentWaiting
+                width: Math.max(7, Math.round(window.chromeFont * 0.5))
+                height: width
+                rotation: 45
+                color: window.chrome.attention
+                ColorEase on color {}
+            }
             PlainText {
                 objectName: "stageTitleText"
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.max(0, Math.min(implicitWidth,
-                                            stageTitle.width - 80 - 2 * stageTitle.selectorRoom))
+                                            stageTitle.width - 80 - 2 * stageTitle.selectorRoom
+                                                - stageTitle.marksRoom))
                 text: window.stageTitleText
                 color: window.chrome.muted
                 font.pixelSize: window.chromeFont
@@ -3038,8 +3110,10 @@ ApplicationWindow {
             statusMarkSize: window.statusMarkSize
             sidebarReveal: window.sidebarReveal
             interactionArmed: window.interactionArmed
-            sidebarGroups: window.sidebarGroups
+            shownGroups: window.shownGroups
             emptyGroup: window.emptyGroup
+            needsYouCount: window.needsYouCount
+            waitingOnly: window.waitingOnly
             draggedAgents: window.draggedAgents
             dragSource: window.dragSource
             draggedCategory: window.draggedCategory

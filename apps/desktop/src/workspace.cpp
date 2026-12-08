@@ -373,6 +373,13 @@ QVariantList Workspace::agents() const {
     return result;
 }
 
+int Workspace::attentionCount() const {
+    int count = 0;
+    for (const auto& item : items_)
+        count += item->attentionCount();
+    return count;
+}
+
 Agent* Workspace::focusedAgent() const {
     return focused_index_ < 0 ? nullptr : items_.at(static_cast<std::size_t>(focused_index_)).get();
 }
@@ -810,6 +817,7 @@ void Workspace::watch(Agent* item) {
                     return;
                 count = updated;
                 emit categoriesChanged();
+                emit attentionChanged();
             });
 }
 QVariantList Workspace::categories() const {
@@ -871,6 +879,8 @@ void Workspace::changed() {
     emit categoryChanged();
     emit agentsChanged();
     emit focusChanged();
+    // An agent left or joined: the pending requests across them may differ.
+    emit attentionChanged();
 }
 Workspace::RegistryState Workspace::checkpoint() const {
     return {categories_, agents_, active_category_, focused_index_};

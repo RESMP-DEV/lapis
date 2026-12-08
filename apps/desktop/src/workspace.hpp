@@ -458,6 +458,10 @@ class Workspace final : public QObject {
     Q_PROPERTY(lapis::desktop::Agent* focusedAgent READ focusedAgent NOTIFY focusChanged)
     // An agent closed since lapis opened can come back with its conversation.
     Q_PROPERTY(bool canReopenAgent READ canReopenAgent NOTIFY closedChanged)
+    // The pending requests of every agent, added up: what the window's
+    // needs-you badge counts. Each agent's own count is the model's; this
+    // only sums them.
+    Q_PROPERTY(int attentionCount READ attentionCount NOTIFY attentionChanged)
     // The visual view's conversation: the stage sets its path to an agent's
     // conversationFile() while that agent shows as a thread.
     Q_PROPERTY(QObject* transcript READ transcript CONSTANT)
@@ -692,6 +696,10 @@ class Workspace final : public QObject {
     // How long the person stays on an agent before it counts as their choice.
     void setChoiceSettleMsForTesting(int ms) { choice_settle_.setInterval(ms); }
     [[nodiscard]] QVariantList agents() const;
+    // Every agent's pending requests, added up (Agent::attentionCount). The
+    // count the window shows for "needs you": it counts requests, never
+    // answers one.
+    [[nodiscard]] int attentionCount() const;
     [[nodiscard]] int focusedIndex() const { return focused_index_; }
     [[nodiscard]] Agent* focusedAgent() const;
     // Whether the person is looking at `item` now: it is on the stage, the
@@ -768,6 +776,8 @@ class Workspace final : public QObject {
     void closedChanged();
     // What saveMarks() returns may have changed.
     void marksChanged();
+    // The pending requests across every agent changed (attentionCount).
+    void attentionChanged();
     // An agent was parked (see parkedAtMs).
     void parkedChanged();
     // A turn that ended while no window watched (see restoreMarks).

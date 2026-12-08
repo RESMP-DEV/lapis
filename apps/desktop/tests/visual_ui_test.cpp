@@ -293,25 +293,33 @@ int run(const QString& captures) {
     }
 
     // No bottom block, in each density: no Visual view title or light and
-    // dark toggle, no This agent or All agents, no Commands button, and the
-    // sidebar's list runs to the sidebar's bottom margin.
+    // dark toggle, no This agent or All agents, and the sidebar's list runs
+    // from under its header (the needs-you badge and the two actions) to the
+    // sidebar's bottom margin.
     for (const char* density : {"comfortable", "compact", "minimal"}) {
         require(config.setDensity(QString::fromLatin1(density)), std::string("density ") + density);
         pump(150);
         const std::string where = std::string(" (") + density + ")";
-        for (const char* name :
-             {"appearanceToggle", "visualThisAgent", "visualAllAgents", "commandsButton"})
+        for (const char* name : {"appearanceToggle", "visualThisAgent", "visualAllAgents"})
             require(find(window->contentItem(), QString::fromLatin1(name)) == nullptr,
                     std::string("no ") + name + where);
         auto* rail = item(*window, "categoryRail");
         require(text_of_any(rail, QStringLiteral("Visual view")) == nullptr,
                 "no Visual view title in the sidebar" + where);
+        // The window's two visible triggers live in the sidebar's header.
+        require(shown(*window, "sidebarNeedsYou"), "the needs-you badge is shown" + where);
+        require(shown(*window, "sidebarNewAgentButton"), "the new-agent trigger is shown" + where);
+        require(shown(*window, "sidebarCommandsButton"), "the commands trigger is shown" + where);
+        auto* header = item(*window, "sidebarHeader");
         auto* list = item(*window, "sidebarList");
         const auto box = list->mapRectToItem(rail, QRectF(0, 0, list->width(), list->height()));
+        const auto head =
+            header->mapRectToItem(rail, QRectF(0, 0, header->width(), header->height()));
         const auto inset = std::round(window->property("sidebarInset").toReal() * 0.7);
-        require(box.top() <= 1 && std::abs(rail->height() - inset - box.bottom()) < 1,
-                "the list uses the sidebar's full height" + where + ": " +
+        require(head.top() <= 1 && std::abs(rail->height() - inset - box.bottom()) < 1,
+                "the list runs to the sidebar's bottom margin" + where + ": " +
                     std::to_string(box.bottom()) + " of " + std::to_string(rail->height()));
+        require(box.top() >= head.bottom() - 1, "the list starts under the header" + where);
         save(QStringLiteral("sidebar_%1.png").arg(QString::fromLatin1(density)));
     }
     require(config.setDensity(QStringLiteral("comfortable")), "back to comfortable");
