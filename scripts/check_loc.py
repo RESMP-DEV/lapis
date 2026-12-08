@@ -61,7 +61,7 @@ COUNTED_SUFFIXES = frozenset(
 # Measured from the tree on 2026-12-07.
 GRANDFATHERED: dict[str, int] = {
     "apps/desktop/qml/Main.qml": 4600,
-    "apps/desktop/qml/Settings.qml": 1419,
+    "apps/desktop/qml/Settings.qml": 1364,
     "apps/desktop/qml/Transcript.qml": 4376,
     "apps/desktop/src/config.cpp": 1519,
     "apps/desktop/src/live_connection.cpp": 1201,
@@ -73,7 +73,7 @@ GRANDFATHERED: dict[str, int] = {
     "apps/desktop/src/transcript_math.cpp": 1350,
     "apps/desktop/src/workspace.cpp": 4490,
     "apps/desktop/src/workspace.hpp": 1136,
-    "apps/desktop/tests/config_test.cpp": 1780,
+    "apps/desktop/tests/config_test.cpp": 1534,
     "apps/desktop/tests/next_prompt_test.cpp": 1881,
     "apps/desktop/tests/remote_thread_test.cpp": 1094,
     "apps/desktop/tests/terminal_input_test.cpp": 2114,
