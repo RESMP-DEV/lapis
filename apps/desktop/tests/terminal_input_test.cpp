@@ -1222,6 +1222,99 @@ void long_pastes() {
             "Lost paste receipt must report uncertainty without replay");
 }
 
+// Refused input must fail visibly: a keystroke dropped because the session
+// is not ready and a paste the surface refuses both report a machine-
+// readable reason, and neither one writes a byte to the PTY.
+void refused_input_is_reported() {
+    Fixture f;
+    QQuickWindow window;
+    window.setGeometry(100, 100, 640, 360);
+    lapis::desktop::TerminalSurface surface(window.contentItem());
+    surface.setSize(QSizeF(640, 360));
+    surface.setHoldResize(true);
+    surface.setDocument(&f.document);
+    surface.setInteractive(true);
+    f.document.startLive(f.endpoint, f.launch, wire::AttachMode::discover);
+    auto peer = f.accept();
+    static_cast<void>(f.request(peer));
+    f.hello(peer);
+    f.screen(peer);
+    window.show();
+    until([&] { return window.isExposed(); });
+    lapis::desktop::test::activate_test_window(window);
+    until([&] { return window.isActive(); });
+    settle();
+    until([&] {
+        surface.forceActiveFocus();
+        return surface.hasActiveFocus();
+    });
+    static_cast<void>(text_frames(peer));
+
+    // The session stops taking input while the surface itself stays ready:
+    // a keystroke now has nowhere to go.
+    f.document.setConnection(QStringLiteral("disconnected"), false);
+    settle();
+    require(!f.document.inputReady(), "The fixture session still takes input");
+
+    QStringList reasons;
+    QObject::connect(&surface, &lapis::desktop::TerminalSurface::inputRefused,
+                     [&reasons](const QString& reason) { reasons << reason; });
+    const auto press = [&surface](int key, Qt::KeyboardModifiers modifiers, const QString& text) {
+        QKeyEvent event(QEvent::KeyPress, key, modifiers, text);
+        QCoreApplication::sendEvent(&surface, &event);
+    };
+    // Report every refusal, so the two reasons can be told apart.
+    surface.setRefusalIntervalForTesting(0);
+
+    const auto before = reasons.size();
+    press(Qt::Key_S, Qt::NoModifier, QStringLiteral("s"));
+    require(reasons.size() > before && reasons.back() == QStringLiteral("not-ready"),
+            "A keystroke dropped while the session was not ready did not report why");
+    require(text_frames(peer).isEmpty(), "A refused keystroke still reached the PTY");
+
+    // Text composed through the IME is refused the same way.
+    const auto composed = reasons.size();
+    composition(surface, {}, QStringLiteral("✓"));
+    require(reasons.size() > composed && reasons.back() == QStringLiteral("not-ready"),
+            "A dropped IME commit did not report why");
+    require(text_frames(peer).isEmpty(), "A refused IME commit still reached the PTY");
+
+    const auto pasted = reasons.size();
+    require(!surface.pasteText(QStringLiteral("hello")), "A refused paste was accepted");
+    require(reasons.size() > pasted && reasons.back() == QStringLiteral("paste-refused"),
+            "A refused paste did not report why");
+    require(text_frames(peer).isEmpty(), "A refused paste still reached the PTY");
+
+    // The shipped interval coalesces a burst: the first refusal is reported
+    // at once, and the ones inside the interval after it stay quiet. The
+    // interval is measured from the last reported refusal, so that one is
+    // waited out before the burst starts.
+    surface.setRefusalIntervalForTesting(lapis::desktop::TerminalSurface::refusal_interval_ms);
+    const auto wait_out_the_interval = [&] {
+        QElapsedTimer clock;
+        clock.start();
+        until(
+            [&] { return clock.elapsed() > lapis::desktop::TerminalSurface::refusal_interval_ms; });
+    };
+    wait_out_the_interval();
+    reasons.clear();
+    press(Qt::Key_S, Qt::NoModifier, QStringLiteral("s"));
+    const auto reported = reasons.size();
+    require(reported > 0 && reasons.back() == QStringLiteral("not-ready"),
+            "The first refusal of a burst was not reported at once");
+    press(Qt::Key_S, Qt::NoModifier, QStringLiteral("s"));
+    require(!surface.pasteText(QStringLiteral("hello")), "A refused paste was accepted");
+    require(reasons.size() == reported, "Refusals inside the interval reported again");
+    require(text_frames(peer).isEmpty(), "A refused burst still reached the PTY");
+
+    // The next refusal after the interval reports again.
+    wait_out_the_interval();
+    press(Qt::Key_S, Qt::NoModifier, QStringLiteral("s"));
+    require(reasons.size() > reported && reasons.back() == QStringLiteral("not-ready"),
+            "A refusal after the interval did not report again");
+    require(text_frames(peer).isEmpty(), "A refused keystroke still reached the PTY");
+}
+
 // The visual view's composer: a paste with no Return (typeText), control
 // chords as their exact bytes (sendKeys), never Control-C or Control-D, and
 // the screen read without the faint placeholder an input box shows.
@@ -2091,6 +2184,7 @@ int main(int argc, char** argv) {
         presentation_callback_lifetime();
         suggestions();
         long_pastes();
+        refused_input_is_reported();
         composer_keys();
         composer_mentions();
         selection_and_scroll();
@@ -2103,7 +2197,7 @@ int main(int argc, char** argv) {
         if (background)
             std::cout << "Background Qt/software mode; native macOS input and GPU not exercised\n";
         std::cout << "Qt IME commit/cancel, replacement rejection, paste, long paste, suggestions, "
-                     "selection/copy, "
+                     "refused input, selection/copy, "
                      "wheel, links, "
                      "history, focus, document, size claims "
                      "and disconnect ownership passed\n";

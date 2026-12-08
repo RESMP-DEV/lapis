@@ -76,7 +76,7 @@ GRANDFATHERED: dict[str, int] = {
     "apps/desktop/tests/config_test.cpp": 1534,
     "apps/desktop/tests/next_prompt_test.cpp": 1881,
     "apps/desktop/tests/remote_thread_test.cpp": 1094,
-    "apps/desktop/tests/terminal_input_test.cpp": 2114,
+    "apps/desktop/tests/terminal_input_test.cpp": 2208,
     "apps/desktop/tests/transcript_capture.cpp": 3517,
     "apps/desktop/tests/transcript_test.cpp": 3361,
     "apps/desktop/tests/ui_preview_test.cpp": 4274,
