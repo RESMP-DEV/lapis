@@ -55,6 +55,7 @@ add_library(lapis_desktop_core STATIC
     src/app_window.cpp src/app_window.hpp
     src/transcript.cpp src/transcript.hpp src/transcript_parts.hpp
     src/transcript_codex.cpp src/transcript_antigravity.cpp src/transcript_claude.cpp
+    src/transcript_screen.cpp src/transcript_screen.hpp
     src/transcript_math.cpp src/transcript_math.hpp
     src/transcript_table.cpp src/transcript_table.hpp
     src/code_highlight.cpp src/code_highlight.hpp
