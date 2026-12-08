@@ -11,6 +11,7 @@
 #include <QInputMethodEvent>
 #include <QJSValue>
 #include <QKeyEvent>
+#include <QList>
 #include <QPoint>
 #include <QPointer>
 #include <QQuickItem>
@@ -56,6 +57,14 @@ terminal_link_at(const session::TerminalSnapshot& snapshot, int column, int row)
 // A path as written, as an existing file or folder on this Mac: absolute,
 // under ~, or relative to `folder` (none when `folder` is empty); else empty.
 [[nodiscard]] QString resolve_terminal_path(const QString& written, const QString& folder);
+
+// One screen row as text, with the column where each character starts.
+struct RowText {
+    QString text;
+    QList<int> columns;
+};
+[[nodiscard]] RowText row_text(const session::TerminalSnapshot& snapshot, int row,
+                               bool typed = false);
 
 // How an offered next prompt lays out after the cursor: the one line shown
 // (elided to the room left before the row's last two cells), whether that is
