@@ -218,10 +218,9 @@ Rectangle {
                 anchors.topMargin: 0
                 spacing: 8
 
-
                 // The header: what needs you, counted, and the two actions
                 // that would otherwise live only in the palette. It stays in
-                // view while the list scrolls under it.
+                // view above the list.
                 ColumnLayout {
                     id: headerColumn
                     objectName: "sidebarHeader"
@@ -366,6 +365,7 @@ Rectangle {
                                 required property int index
                                 readonly property var modelData: root.shownGroups[index] ?? root.emptyGroup
                                 readonly property var agents: modelData.agents
+                                readonly property var titleAgents: modelData.allAgents ?? modelData.agents
                                 readonly property bool active: modelData.id === root.workspaceModel.activeCategoryId
                                 readonly property color hue: root.categoryTone(modelData.color, root.chrome)
                                 readonly property color quietHue: root.categoryQuietTone(modelData.color, root.chrome)
@@ -521,7 +521,7 @@ Rectangle {
                                         readonly property bool marked: agent !== null && root.workspaceModel.focusedAgent !== null
                                                                        && root.workspaceModel.focusedAgent.agentId === agentId
                                         readonly property bool picked: agentId.length > 0 && root.isAgentSelected(agentId)
-                                        readonly property string title: agent ? root.agentTabTitle(agent, group.agents) : ""
+                                        readonly property string title: agent ? root.agentTabTitle(agent, group.titleAgents) : ""
                                         objectName: "sidebarAgent_" + agentId
                                         width: group.width
                                         height: root.sidebarRowHeight

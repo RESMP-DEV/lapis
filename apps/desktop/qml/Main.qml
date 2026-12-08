@@ -177,6 +177,7 @@ ApplicationWindow {
             id: group.id,
             name: group.name,
             agents: group.agents.filter(agent => agent.attentionCount > 0),
+            allAgents: group.agents,
             attentionCount: group.attentionCount,
             color: group.color,
             colorChoice: group.colorChoice
@@ -707,6 +708,15 @@ ApplicationWindow {
     function sidebarIds() {
         const ids = []
         for (const group of sidebarGroups) {
+            for (const agent of group.agents)
+                ids.push(agent.agentId)
+        }
+        return ids
+    }
+    // Displayed agent order in the sidebar, respecting the waiting-only filter.
+    function shownSidebarIds() {
+        const ids = []
+        for (const group of shownGroups) {
             for (const agent of group.agents)
                 ids.push(agent.agentId)
         }
@@ -1374,7 +1384,7 @@ ApplicationWindow {
     }
     // A plain click shows the agent; Command-click adds or removes it from a
     // selection, and Shift-click selects the run from the shown agent to it.
-    function clickAgent(id, modifiers) {
+    function clickAgent(id, modifiers, fromStrip) {
         const focused = workspace.focusedAgent ? workspace.focusedAgent.agentId : ""
         if (modifiers & toggleModifier) {
             let chosen = selectedAgents.length > 0 || focused === "" ? selectedAgents.slice() : [focused]
@@ -1387,7 +1397,7 @@ ApplicationWindow {
             return
         }
         if (modifiers & Qt.ShiftModifier) {
-            const ids = sidebarIds()
+            const ids = fromStrip === true ? stripIds() : shownSidebarIds()
             const from = Math.max(0, ids.indexOf(focused))
             const to = ids.indexOf(id)
             if (to >= 0) {
@@ -2972,8 +2982,8 @@ ApplicationWindow {
                 id: stageTitleStatus
                 objectName: "stageTitleStatus"
                 anchors.verticalCenter: parent.verticalCenter
-                visible: window.focusedAgent !== null
-                kind: window.focusedAgent ? window.focusedAgent.statusKind : "unknown"
+                visible: workspace.focusedAgent !== null
+                kind: workspace.focusedAgent ? workspace.focusedAgent.statusKind : "unknown"
                 size: Math.max(8, Math.round(window.chromeFont * 0.62))
             }
             // A request waiting on another agent: the count the sidebar's
@@ -2983,7 +2993,8 @@ ApplicationWindow {
                 id: stageTitleRequest
                 objectName: "stageTitleRequest"
                 anchors.verticalCenter: parent.verticalCenter
-                visible: window.needsYouCount > 0 && !window.focusedAgentWaiting
+                visible: window.needsYouCount > 0 &&
+                         !(workspace.focusedAgent !== null && workspace.focusedAgent.statusKind === "waiting")
                 width: Math.max(7, Math.round(window.chromeFont * 0.5))
                 height: width
                 rotation: 45
@@ -4093,7 +4104,7 @@ ApplicationWindow {
                         objectName: "cardPress_" + agentTab.modelData.agentId
                         anchors.fill: parent
                         enabled: window.interactionArmed
-                        onTapped: function(modifiers) { window.clickAgent(agentTab.modelData.agentId, modifiers) }
+                        onTapped: function(modifiers) { window.clickAgent(agentTab.modelData.agentId, modifiers, true) }
                         onDragStarted: function(scene) {
                             window.beginAgentDrag(window.agentsToDrag(agentTab.modelData.agentId), "strip", scene)
                         }
