@@ -1614,10 +1614,15 @@ void check_category_alignment(QQuickWindow& window) {
     CHECK(rail != nullptr && stage != nullptr);
     if (!rail->isVisible())
         return;
+    auto* header = find_visual(window.contentItem(), QStringLiteral("sidebarHeader"));
     auto* category = find_visual(window.contentItem(), QStringLiteral("category_general"));
-    CHECK(category != nullptr);
-    CHECK(qAbs(category->mapToItem(window.contentItem(), QPointF()).y() -
-               stage->mapToItem(window.contentItem(), QPointF()).y()) <= 1);
+    CHECK(header != nullptr && category != nullptr);
+    // The header band starts with the stage, and the list of categories
+    // begins under it.
+    const auto header_y = header->mapToItem(window.contentItem(), QPointF()).y();
+    const auto category_y = category->mapToItem(window.contentItem(), QPointF()).y();
+    CHECK(qAbs(header_y - stage->mapToItem(window.contentItem(), QPointF()).y()) <= 1);
+    CHECK(category_y >= header_y + header->height() - 1);
 }
 
 void wait_tab_visible(QQuickItem& tab, QQuickItem& view) {
@@ -2718,10 +2723,10 @@ int run_sidebar_ui_tests() {
           item(QStringLiteral("sidebarAgent_renderer"))->mapToScene(QPointF()).y());
     CHECK(item(QStringLiteral("sidebarAgent_notes"))->mapToScene(QPointF()).y() <
           item(QStringLiteral("category_") + build)->mapToScene(QPointF()).y());
-    // Each row's mark says what its agent does, but only the rare ones show: a
-    // working or done agent's row is its title alone, and a diamond waiting on
-    // an answer sits after the title. Nothing says whether the person looked:
-    // no dot on a row, no count on a category.
+    // Each row's mark says what its agent does: a working dot, an idle ring, a
+    // diamond waiting on an answer, each in its own shape and colour. Whether
+    // the person looked is a separate mark (the unseen dot), and no category
+    // carries a count.
     const auto row_mark = [&](const QString& id) {
         auto* mark = item(QStringLiteral("sidebarStatus_") + id);
         return std::pair{mark->property("shape").toString(),
@@ -2734,13 +2739,60 @@ int run_sidebar_ui_tests() {
     CHECK(row_mark(QStringLiteral("notes")).first == QStringLiteral("diamond"));
     CHECK(row_mark(QStringLiteral("notes")).second ==
           window->property("attentionColor").value<QColor>());
-    CHECK(!item(QStringLiteral("sidebarStatus_checks"))->isVisible());
-    CHECK(!item(QStringLiteral("sidebarStatus_agent"))->isVisible());
+    CHECK(item(QStringLiteral("sidebarStatus_checks"))->isVisible());
+    CHECK(item(QStringLiteral("sidebarStatus_agent"))->isVisible());
     {
         auto* mark = item(QStringLiteral("sidebarStatus_notes"));
         auto* title = item(QStringLiteral("sidebarTitle_notes"));
         CHECK(mark->isVisible());
         CHECK(mark->mapToScene(QPointF()).x() >= title->mapToScene(QPointF(title->width(), 0)).x());
+    }
+    // The header counts what needs you and narrows the list to it: the badge
+    // shows the pending requests, and it never answers one.
+    {
+        auto* badge = item(QStringLiteral("sidebarNeedsYou"));
+        auto* count = item(QStringLiteral("sidebarNeedsYouCount"));
+        auto* label = item(QStringLiteral("sidebarNeedsYouLabel"));
+        CHECK(badge->isVisible() && label->isVisible());
+        CHECK(count->property("text").toString() == QStringLiteral("1"));
+        CHECK(label->property("text").toString() == QStringLiteral("Needs you"));
+        CHECK(item(QStringLiteral("sidebarNeedsYouMark"))->isVisible());
+        // Only the agent waiting on you stays in the list.
+        click_visual(*window, *badge);
+        pump(40);
+        CHECK(window->property("waitingOnly").toBool());
+        CHECK(item(QStringLiteral("sidebarAgent_notes"))->isVisible());
+        CHECK(find_visual(window->contentItem(), QStringLiteral("sidebarAgent_checks")) == nullptr);
+        CHECK(find_visual(window->contentItem(), QStringLiteral("sidebarAgent_renderer")) ==
+              nullptr);
+        // The request is still pending: the badge counted it, it did not
+        // answer it.
+        CHECK(workspace.agent(QStringLiteral("notes"))->attentionCount() == 1);
+        // The badge turns the filter off again.
+        click_visual(*window, *badge);
+        pump(40);
+        CHECK(item(QStringLiteral("sidebarAgent_checks"))->isVisible());
+        CHECK(item(QStringLiteral("sidebarAgent_renderer"))->isVisible());
+    }
+    // The two actions the palette would otherwise hold are visible here: a
+    // new agent opens its form, and Commands opens the palette.
+    {
+        auto* new_agent = item(QStringLiteral("sidebarNewAgentButton"));
+        click_visual(*window, *new_agent);
+        pump(40);
+        auto* form = window->findChild<QObject*>(QStringLiteral("agentDialog"));
+        CHECK(form != nullptr);
+        wait_popup(*form, true);
+        CHECK(QMetaObject::invokeMethod(form, "close"));
+        wait_popup(*form, false);
+        auto* commands = item(QStringLiteral("sidebarCommandsButton"));
+        click_visual(*window, *commands);
+        pump(40);
+        auto* palette = window->findChild<QObject*>(QStringLiteral("commandsDialog"));
+        CHECK(palette != nullptr);
+        wait_popup(*palette, true);
+        CHECK(QMetaObject::invokeMethod(palette, "close"));
+        wait_popup(*palette, false);
     }
     CHECK(workspace.agent(QStringLiteral("agent"))->unseen() &&
           workspace.agent(QStringLiteral("service"))->unseen());

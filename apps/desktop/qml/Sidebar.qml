@@ -26,8 +26,14 @@ Rectangle {
     required property int statusMarkSize
     required property real sidebarReveal
     required property bool interactionArmed
-    required property var sidebarGroups
+    // The groups the sidebar shows: every category with its agents, or, with
+    // the needs-you filter on, only the agents waiting on you.
+    required property var shownGroups
     required property var emptyGroup
+    // The pending requests across every agent, counted by the model.
+    required property int needsYouCount
+    // Whether the sidebar shows only the agents waiting on you.
+    required property bool waitingOnly
     required property var draggedAgents
     required property string dragSource
     required property string draggedCategory
@@ -39,6 +45,8 @@ Rectangle {
     function categoryQuietTone(name, palette) { return root.windowController.categoryQuietTone(name, palette) }
     function categoryRecall(index) { return root.windowController.categoryRecall(index) }
     function categoryIndex(id) { return root.windowController.categoryIndex(id) }
+    function shownCategoryIndex(id) { return root.windowController.shownCategoryIndex(id) }
+    function toggleWaitingOnly() { root.windowController.toggleWaitingOnly() }
     function agentCategory(id) { return root.windowController.agentCategory(id) }
     function agentTabTitle(agent, agents) { return root.windowController.agentTabTitle(agent, agents) }
     function shortcutText(action) { return root.windowController.shortcutText(action) }
@@ -99,6 +107,55 @@ Rectangle {
     component ColorEase: Behavior {
         enabled: root.colorMotion
         ColorAnimation { duration: root.colorDuration; easing.type: Easing.OutCubic }
+    }
+    // A quiet action button: its name, and the shortcut that does it, as a
+    // readout.
+    component ActionButton: Button {
+        id: control
+
+        property string hint: ""
+        property var tones: root.chrome
+
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        padding: 0
+        implicitHeight: Math.max(root.tabHeight - 8, root.sidebarFont + 8)
+
+        background: Rectangle {
+            radius: root.chromeRadius
+            color: control.down ? control.tones.press :
+                   control.hovered ? control.tones.hover : control.tones.card
+            border.width: 1
+            border.color: control.tones.border
+            ColorEase on color {}
+        }
+        contentItem: Item {
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                spacing: 6
+                PlainText {
+                    id: actionLabel
+                    text: control.text
+                    color: control.enabled ? control.tones.text : control.tones.muted
+                    font.pixelSize: root.sidebarFont
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                }
+                PlainText {
+                    id: actionHint
+                    text: control.hint
+                    visible: control.hint.length > 0 &&
+                             actionLabel.implicitWidth + actionHint.implicitWidth + 14 <= control.width
+                    color: control.tones.muted
+                    font.family: root.monoFamily
+                    font.pixelSize: root.sidebarReadout
+                    Layout.alignment: Qt.AlignVCenter
+                }
+            }
+        }
     }
     component StatusMark: Item {
         id: mark
@@ -161,6 +218,106 @@ Rectangle {
                 anchors.topMargin: 0
                 spacing: 8
 
+                // The header: what needs you, counted, and the two actions
+                // that would otherwise live only in the palette. It stays in
+                // view above the list.
+                ColumnLayout {
+                    id: headerColumn
+                    objectName: "sidebarHeader"
+                    Layout.fillWidth: true
+                    spacing: 6
+                    // The needs-you badge: the pending requests across every agent,
+                    // counted by the model. It narrows the list to the agents waiting
+                    // on you; it never answers a request.
+                    Button {
+                        id: needsYouButton
+                        objectName: "sidebarNeedsYou"
+                        Layout.fillWidth: true
+                        height: Math.max(root.tabHeight - 8, root.sidebarFont + 12)
+                        padding: 0
+                        focusPolicy: Qt.NoFocus
+                        hoverEnabled: true
+                        enabled: root.interactionArmed && root.needsYouCount > 0
+                        onClicked: root.toggleWaitingOnly()
+                        Accessible.name: root.needsYouCount > 0
+                            ? qsTr("%1 pending requests. Show only the agents waiting on you.").arg(root.needsYouCount)
+                            : qsTr("Nothing needs you")
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 600
+                        ToolTip.text: root.waitingOnly ? qsTr("Show every agent")
+                                                       : qsTr("Show only the agents waiting on you")
+                        background: Rectangle {
+                            radius: root.chromeRadius
+                            color: root.waitingOnly ? Qt.alpha(root.chrome.attention, 0.16) :
+                                   needsYouButton.hovered ? root.chrome.hover : "transparent"
+                            border.width: root.waitingOnly ? 1 : 0
+                            border.color: root.chrome.attention
+                            ColorEase on color {}
+                        }
+                        contentItem: Item {
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: root.sidebarInset - 2
+                                anchors.rightMargin: root.sidebarInset - 2
+                                spacing: 8
+                                // The request diamond, in the attention colour.
+                                Rectangle {
+                                    objectName: "sidebarNeedsYouMark"
+                                    visible: root.needsYouCount > 0
+                                    width: Math.max(7, Math.round(root.sidebarFont * 0.5))
+                                    height: width
+                                    rotation: 45
+                                    color: root.chrome.attention
+                                    Layout.alignment: Qt.AlignVCenter
+                                }
+                                PlainText {
+                                    objectName: "sidebarNeedsYouCount"
+                                    visible: root.needsYouCount > 0
+                                    text: root.needsYouCount
+                                    color: root.chrome.attention
+                                    font.family: root.monoFamily
+                                    font.pixelSize: root.sidebarReadout
+                                    Layout.alignment: Qt.AlignVCenter
+                                }
+                                PlainText {
+                                    objectName: "sidebarNeedsYouLabel"
+                                    text: root.needsYouCount > 0 ? qsTr("Needs you") : qsTr("Nothing needs you")
+                                    color: root.needsYouCount > 0 ? root.chrome.text : root.chrome.muted
+                                    font.pixelSize: root.sidebarFont
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
+                    }
+
+                    // The two actions the palette would otherwise hold: a new agent
+                    // and the command palette itself.
+                    Row {
+                        id: actionRow
+                        Layout.fillWidth: true
+                        spacing: 6
+                        ActionButton {
+                            objectName: "sidebarNewAgentButton"
+                            width: (actionRow.width - actionRow.spacing) / 2
+                            text: qsTr("New agent")
+                            hint: root.shortcutText("newAgent")
+                            enabled: root.interactionArmed
+                            onClicked: root.windowController.openNewAgentDialog()
+                        }
+                        ActionButton {
+                            objectName: "sidebarCommandsButton"
+                            width: (actionRow.width - actionRow.spacing) / 2
+                            text: qsTr("Commands")
+                            hint: root.shortcutText("openCommands")
+                            enabled: root.interactionArmed
+                            onClicked: root.windowController.openCommandsDialog()
+                        }
+                    }
+                }
+
                 // The sidebar is the navigation: every category as a colour-coded
                 // group, its agents listed under it, scrolling as one list.
                 Flickable {
@@ -187,7 +344,7 @@ Rectangle {
                     }
                     function revealActive() {
                         Qt.callLater(() => {
-                            const group = sidebarRepeater.itemAt(root.categoryIndex(root.workspaceModel.activeCategoryId))
+                            const group = sidebarRepeater.itemAt(root.shownCategoryIndex(root.workspaceModel.activeCategoryId))
                             if (group) {
                                 categoryList.reveal(group.header)
                                 categoryList.reveal(group.focusedRow())
@@ -202,12 +359,13 @@ Rectangle {
 
                         Repeater {
                             id: sidebarRepeater
-                            model: root.sidebarGroups.length
+                            model: root.shownGroups.length
                             delegate: Column {
                                 id: group
                                 required property int index
-                                readonly property var modelData: root.sidebarGroups[index] ?? root.emptyGroup
+                                readonly property var modelData: root.shownGroups[index] ?? root.emptyGroup
                                 readonly property var agents: modelData.agents
+                                readonly property var titleAgents: modelData.allAgents ?? modelData.agents
                                 readonly property bool active: modelData.id === root.workspaceModel.activeCategoryId
                                 readonly property color hue: root.categoryTone(modelData.color, root.chrome)
                                 readonly property color quietHue: root.categoryQuietTone(modelData.color, root.chrome)
@@ -363,7 +521,7 @@ Rectangle {
                                         readonly property bool marked: agent !== null && root.workspaceModel.focusedAgent !== null
                                                                        && root.workspaceModel.focusedAgent.agentId === agentId
                                         readonly property bool picked: agentId.length > 0 && root.isAgentSelected(agentId)
-                                        readonly property string title: agent ? root.agentTabTitle(agent, group.agents) : ""
+                                        readonly property string title: agent ? root.agentTabTitle(agent, group.titleAgents) : ""
                                         objectName: "sidebarAgent_" + agentId
                                         width: group.width
                                         height: root.sidebarRowHeight
@@ -399,10 +557,11 @@ Rectangle {
                                         }
                                         RowLayout {
                                             anchors.fill: parent
-                                            // The title starts under the group's name. Only the
-                                            // rare marks (an answer wanted, a lost connection, an
-                                            // ended agent) show, after the title; working, done and
-                                            // opening agents show the title alone.
+                                            // The title starts under the group's name; the marks
+                                            // follow it: what the agent is doing (a working
+                                            // dot, an idle ring, an opening box, a diamond
+                                            // waiting on an answer, a lost connection, an
+                                            // ended agent), then whether its turn is unseen.
                                             anchors.leftMargin: root.sidebarInset
                                             anchors.rightMargin: root.sidebarInset - 2
                                             spacing: 10
@@ -425,16 +584,16 @@ Rectangle {
                                                 objectName: "sidebarStatus_" + agentRow.agentId
                                                 kind: agentRow.agent ? agentRow.agent.statusKind : "unknown"
                                                 size: root.statusMarkSize
-                                                visible: shape !== "dot" && shape !== "ring" && shape !== "box"
                                                 Layout.preferredWidth: size
                                                 Layout.preferredHeight: size
                                                 Layout.alignment: Qt.AlignVCenter
                                             }
                                             // A confirmed finished turn not yet looked at (never
-                                            // quiet output); a rare mark above takes its place.
+                                            // quiet output). It says the turn is unseen; the
+                                            // mark above says what the agent is doing.
                                             Rectangle {
                                                 objectName: "sidebarDot_" + agentRow.agentId
-                                                visible: !rowMark.visible && agentRow.agent !== null &&
+                                                visible: agentRow.agent !== null &&
                                                          agentRow.agent.dotVisible
                                                 width: 7
                                                 height: 7
@@ -542,4 +701,4 @@ Rectangle {
                     }
                 }
             }
-}
+        }

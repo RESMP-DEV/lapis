@@ -355,6 +355,47 @@ void categoryCountsChangeOnlyWhenNeeded() {
     require(notifications == 2, "resolution updates category counts");
 }
 
+// The window's needs-you count: every agent's pending requests, added up.
+// The count is the model's (Workspace::attentionCount); it counts requests
+// and never answers one.
+void attentionCountAggregatesAcrossAgents() {
+    Workspace workspace(WorkspaceMode::fixture);
+    QObject receiver;
+    int notifications = 0;
+    QObject::connect(&workspace, &Workspace::attentionChanged, &receiver, [&] { ++notifications; });
+    require(workspace.attentionCount() == 0, "nothing waits, nothing is counted");
+    auto* first = workspace.agent(QStringLiteral("agent"));
+    auto* second = workspace.agent(QStringLiteral("checks"));
+    require(first != nullptr && second != nullptr, "the sample agents");
+    lapis::session::wire::AttentionSnapshot state;
+    state.available = state.connected = state.ready = true;
+    state.activity = lapis::session::attention::Activity::working;
+    state.requests.emplace_back();
+    state.requests.emplace_back();
+    first->applyAttention(state);
+    require(workspace.attentionCount() == 2, "both pending requests are counted");
+    require(notifications == 1, "the count is announced once");
+    state.requests.resize(1);
+    second->applyAttention(state);
+    require(workspace.attentionCount() == 3, "the agents' counts add up");
+    require(notifications == 2, "the count is announced again");
+    // The categories carry the same numbers, each its own agents' share.
+    int per_category = 0;
+    for (const auto& value : workspace.categories())
+        per_category += value.toMap().value(QStringLiteral("attentionCount")).toInt();
+    require(per_category == workspace.attentionCount(),
+            "the categories' counts add up to the workspace's count");
+    // A request answered elsewhere leaves the count; the other still waits.
+    state.requests.clear();
+    second->applyAttention(state);
+    require(workspace.attentionCount() == 2, "the answered request is gone");
+    require(first->attentionPending() && !second->attentionPending(),
+            "only the agent with a request still waits");
+    state.requests.clear();
+    first->applyAttention(state);
+    require(workspace.attentionCount() == 0, "nothing is counted once every request is answered");
+}
+
 void persistence() {
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
@@ -8223,6 +8264,7 @@ int main(int argc, char** argv) {
             } else if (selected == QStringLiteral("attention")) {
                 truthfulStatus();
                 categoryCountsChangeOnlyWhenNeeded();
+                attentionCountAggregatesAcrossAgents();
                 tabGoesToTheReadyThenTheOldest();
                 unseenFollowsTurnsAndSelection();
                 attentionMarksFollowLooking();
@@ -8268,6 +8310,7 @@ int main(int argc, char** argv) {
         claudeTranscriptsAreFoundAndKept();
         visualThreadsAreReadAhead();
         truthfulStatus();
+        attentionCountAggregatesAcrossAgents();
         placeholderMatchesTerminalDefaults();
         discardOutsideActiveCategorySelectsNeighbor();
         failedWritesPreserveState();
