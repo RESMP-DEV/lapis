@@ -6139,7 +6139,7 @@ void reopenFailurePreservesTheRetryableManagedPlan() {
         require(QFile::remove(QDir(canonical).filePath(name)), "remove startup argv receipts");
 
     require(workspace.closeAgent(managed_id) &&
-                waitFor([&workspace] { return workspace.agents().size() == 1; }, 10000),
+                waitFor([&workspace] { return workspace.closingAgentIds().isEmpty(); }, 10000),
             "close the managed reopen fixture");
     require(workspace.canReopenAgent(), "the closed managed plan is retryable");
     const auto previous_focus = workspace.focusedAgent();

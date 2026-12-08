@@ -508,6 +508,11 @@ and line it prints are where the hook lives today.
 companion reads it to list categories and agents, and talks to agents through
 the `lapis-peers` CLI rather than through our transport. Two rules follow.
 
+Lapis Studio is an external, highly experimental MIT tool; its use of the
+`runtime/workspace.json` read contract and the `lapis-peers` inbox fallback is
+advisory compatibility, not a Studio support guarantee, a stable Studio API, or
+a constraint on lapis's own runtime, phone gateway, or peer-safety behavior.
+
 Its root is `LAPIS_HOME` when that is set, else `~/.lapis` in a packaged app
 and the checkout in a development build; a reader that hardcodes `~/.lapis`
 finds nothing in a development build. A peer message is only a peer turn when
