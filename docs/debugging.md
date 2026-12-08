@@ -12,6 +12,12 @@ has. `just quality` runs it, so the index cannot drift from the code. The
 check compares identifiers, not line numbers, so the file and line below are
 where the hook lives today.
 
+The automated guarantee covers three kinds only: environment identifiers,
+CMake identifiers and logging categories. The hidden CLI flags and the
+debug-only files further down are manually maintained, so removing `--trace`
+while keeping its row here does not fail the check. Treat those two tables as
+a written record that a reviewer must keep honest, not as a gated one.
+
 ## Compile-time CMake options
 
 | Hook | Where | How to enable it | What it observes | Operator use |
@@ -19,7 +25,7 @@ where the hook lives today.
 | `LAPIS_BUILD_DESKTOP` | `CMakeLists.txt:15` | `-DLAPIS_BUILD_DESKTOP=ON` | Builds the desktop app; the session service is always built | Yes |
 | `LAPIS_PACKAGE` | `CMakeLists.txt:16` | `-DLAPIS_PACKAGE=ON`, or `python3 scripts/package_macos.py app` | Builds the downloadable app bundle, and with it the `LAPIS_PACKAGED` definition | Yes |
 | `LAPIS_NATIVE_GUI_TESTS` | `apps/desktop/CMakeLists.txt:148` | `-DLAPIS_NATIVE_GUI_TESTS=ON` | Runs the GUI tests in native windows, which take keyboard focus | Yes, with focus |
-| `LAPIS_WARNINGS_AS_ERRORS` | `cmake/ProjectOptions.cmake:3` | `-DLAPIS_WARNINGS_AS_ERRORS=OFF` | Turns compiler warnings into build failures | Yes |
+| `LAPIS_WARNINGS_AS_ERRORS` | `cmake/ProjectOptions.cmake:3` | On by default; `-DLAPIS_WARNINGS_AS_ERRORS=OFF` turns it off | Turns compiler warnings into build failures | Yes |
 | `LAPIS_SANITIZER` | `cmake/ProjectOptions.cmake:4` | `-DLAPIS_SANITIZER=address` or `thread` | Runtime instrumentation for the whole build | Yes |
 | `LAPIS_SPARKLE_FRAMEWORK` | `apps/desktop/CMakeLists.txt:13` | `-DLAPIS_SPARKLE_FRAMEWORK=/path/to/Sparkle.framework` | The framework that gives the downloaded app its updater | Yes |
 | `LAPIS_GHOSTTY_PREFIX` | `cmake/Ghostty.cmake:3` | `-DLAPIS_GHOSTTY_PREFIX=...`, or the environment variable of the same name | Where the pinned Ghostty VT build lives | Yes |

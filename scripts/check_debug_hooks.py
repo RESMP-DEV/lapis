@@ -67,6 +67,35 @@ SKIPPED_DIRECTORIES = frozenset(
     }
 )
 IDENTIFIER_PATTERN = re.compile(r"LAPIS_[A-Z0-9_]+")
+# A logging category in the index, such as `lapis.test`. It carries no
+# LAPIS_ prefix, so it needs its own shape. The last segment may not be a
+# file extension or a bare number, because the index also names files such as
+# `lapis.json` and `lapis.log.1`, and those are not categories.
+DOTTED_IDENTIFIER_PATTERN = re.compile(
+    r"`([a-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)`"
+)
+# A dotted name whose last segment is one of these is a file the index names,
+# not a logging category.
+FILE_SEGMENTS = frozenset(
+    {
+        "cmake",
+        "cpp",
+        "h",
+        "hpp",
+        "html",
+        "js",
+        "json",
+        "jsonl",
+        "log",
+        "md",
+        "mm",
+        "py",
+        "qml",
+        "swift",
+        "txt",
+        "ts",
+    }
+)
 # The comment syntax each language uses, so a name that only survives in a
 # comment is not mistaken for a name the code still reads.
 LINE_COMMENTS = {
@@ -429,14 +458,46 @@ def is_environment_mapping(mapping):
     )
 
 
+def argument_index(text, literal, call):
+    """The position of a literal among one call's top-level arguments.
+
+    Earlier string arguments are skipped so a comma inside one of them does
+    not count as a separator.
+    """
+    # A call record is [callee, open_paren, closed_at].
+    open_paren = call[1]
+    index = 0
+    depth = 0
+    position = open_paren + 1
+    while position < literal["start"]:
+        char = text[position]
+        if char in "\"'":
+            _, position = read_string(text, position, "")
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            index += 1
+        position += 1
+    return index
+
+
 def is_environment_position(literal, text, namespaces, helpers):
     """True when a string literal names an environment variable."""
     before = text[max(0, literal["start"] - 200) : literal["start"]]
     after = text[literal["end"] : literal["end"] + 80]
     # Every call the literal sits in, innermost first.
     callees = [call[0] for call in literal["calls"]]
-    if any(is_environment_reader(callee) for callee in callees):
-        return True
+    # A reader takes the variable name as its first argument, so only that
+    # position names a switch. The default in os.getenv("HOME", "X") is a
+    # value, not a variable the process reads. The reader may be an outer
+    # call, as in qEnvironmentVariable(QStringLiteral("NAME")), so every call
+    # in the stack is checked against its own argument list.
+    for call in literal["calls"]:
+        if is_environment_reader(call[0]) and argument_index(text, literal, call) == 0:
+            return True
     expression = SUBSCRIPT_PATTERN.search(before)
     if expression is not None:
         name = expression.group(1)
@@ -575,6 +636,43 @@ def preset_variables(path, root, found):
                     record(found, "cmake", identifier, path, 1, root)
 
 
+def mask_comments(text, suffix):
+    """Blank out comments while keeping every offset.
+
+    A regex over the result then sees only what a compiler sees, so a
+    commented-out read or declaration cannot keep an index entry alive.
+    String bodies are left alone, because a comment marker inside a string is
+    data.
+    """
+    comment = LINE_COMMENTS.get(suffix, "//")
+    block_comments = suffix in BLOCK_COMMENT_SUFFIXES
+    out = list(text)
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in "\"'":
+            _, index = read_string(text, index, "")
+            continue
+        if block_comments and text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            stop = length if end < 0 else end + 2
+            for position in range(index, stop):
+                if out[position] != "\n":
+                    out[position] = " "
+            index = stop
+            continue
+        if text.startswith(comment, index):
+            end = text.find("\n", index)
+            end = length if end < 0 else end
+            for position in range(index, end):
+                out[position] = " "
+            index = end
+            continue
+        index += 1
+    return "".join(out)
+
+
 def logging_categories(text, path, root, found):
     """Qt logging categories the source declares."""
     for match in LOGGING_CATEGORY_PATTERN.finditer(text):
@@ -600,12 +698,17 @@ def collect_hooks(root):
         text = read_text(path)
         live.update(IDENTIFIER_PATTERN.findall(text))
         if path.suffix == ".cmake" or path.name == "CMakeLists.txt":
-            cmake_variables(text, path, root, found)
-            cmake_definitions(text, path, root, found)
-            cmake_environment(text, path, root, found)
+            # CMake reads and definitions are matched by regex, so they see
+            # the comment-masked text: a commented-out read must go stale.
+            # A CMakeLists.txt has a .txt suffix, so name the comment marker
+            # the file actually uses.
+            code = mask_comments(text, ".cmake")
+            cmake_variables(code, path, root, found)
+            cmake_definitions(code, path, root, found)
+            cmake_environment(code, path, root, found)
             continue
         environment_switches(text, path, root, found, path.suffix)
-        logging_categories(text, path, root, found)
+        logging_categories(mask_comments(text, path.suffix), path, root, found)
     return found, live
 
 
@@ -647,7 +750,15 @@ def check(root):
         required.append(entry)
         if not mentioned(identifier, index):
             missing.append(entry)
+    # A logging category carries no LAPIS_ prefix, so the index names it as a
+    # dotted identifier in backticks. Extract those independently of the
+    # categories that still exist, or the last one removed never goes stale.
     documented = set(IDENTIFIER_PATTERN.findall(index))
+    documented.update(
+        name
+        for name in DOTTED_IDENTIFIER_PATTERN.findall(index)
+        if name.rsplit(".", 1)[-1] not in FILE_SEGMENTS
+    )
     # A hook the tree reads, or a definition it compiles in, is still there.
     active = {name for _, name in found}
     stale = [

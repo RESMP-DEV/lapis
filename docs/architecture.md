@@ -513,7 +513,11 @@ and the checkout in a development build; a reader that hardcodes `~/.lapis`
 finds nothing in a development build. A peer message is only a peer turn when
 it carries the `lapis-peers` envelope our transcript model parses
 (`apps/desktop/src/transcript.cpp`); anything else arrives as an ordinary
-prompt.
+prompt. One exception: a hook wake whose reason opens with
+`lapis-peers inbox (not an error):` is a peer's message with an unknown
+sender even without an envelope, because the inbox preface alone already
+names the peer channel. That case is pinned by the transcript test, so it is
+part of the contract rather than an accident.
 
 ### Attention and keyboard ownership
 

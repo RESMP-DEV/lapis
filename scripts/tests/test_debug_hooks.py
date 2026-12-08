@@ -94,6 +94,53 @@ class ExtractionTests(FixtureTreeTest):
         found, _ = hooks.collect_hooks(root)
         self.assertIn(("logging", CATEGORY), found)
 
+    def test_ignores_the_default_argument_of_an_environment_reader(self):
+        # os.getenv("HOME", "X") reads HOME; the second literal is a value,
+        # not a variable the process reads, so it must not need an index row.
+        root = self.tree(
+            {
+                "src/relay.py": f'value = os.getenv("HOME", "{SWITCH}")\n',
+                "docs/debugging.md": "",
+            }
+        )
+        found, _ = hooks.collect_hooks(root)
+        self.assertNotIn(("environment", SWITCH), found)
+
+    def test_ignores_a_commented_out_cmake_environment_read(self):
+        # A retired read left behind as a comment must go stale, not survive.
+        root = self.tree(
+            {
+                "CMakeLists.txt": f"# if(DEFINED ENV{{{SWITCH}}})\n",
+                "docs/debugging.md": "",
+            }
+        )
+        found, _ = hooks.collect_hooks(root)
+        self.assertNotIn(("environment", SWITCH), found)
+
+    def test_ignores_a_commented_out_logging_category(self):
+        root = self.tree(
+            {
+                "src/main.cpp": f'// Q_LOGGING_CATEGORY({CATEGORY}, "lapis")\n',
+                "docs/debugging.md": "",
+            }
+        )
+        found, _ = hooks.collect_hooks(root)
+        self.assertNotIn(("logging", CATEGORY), found)
+
+    def test_a_removed_logging_category_is_stale(self):
+        # A category carries no LAPIS_ prefix, so the index names it as a
+        # dotted identifier. Removing its last declaration must go stale.
+        root = self.tree(
+            {
+                "src/main.cpp": "",
+                "docs/debugging.md": f"The `{CATEGORY}` category.\n",
+            }
+        )
+        result = hooks.check(root)
+        self.assertEqual(
+            result["stale"], [{"identifier": CATEGORY, "kind": "documented"}]
+        )
+
     def test_ignores_a_compile_time_constant_passed_to_a_call(self):
         # The name is a value the build fixed, not a name in the environment.
         root = self.tree(
