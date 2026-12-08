@@ -519,10 +519,30 @@ bool Config::load() {
     scroll_to_bottom_on_typing_ = root.value(QStringLiteral("scrollToBottomOnTyping")).toBool(true);
     const QJsonObject keys = root.value(QStringLiteral("keybindings")).toObject();
     int applied = 0;
+    const auto& registry = shortcut_registry();
     for (auto it = keys.begin(); it != keys.end() && applied < kMaximumActions; ++it, ++applied) {
-        const QStringList sequences = normalise(it.value(), &diagnostic_, it.key());
+        // The registry owns the names: only a window action can be
+        // configured, and a name lapis does not know is refused rather than
+        // kept, so the two exported views of a shortcut always agree.
+        const QString id = it.key();
+        const auto action =
+            std::find_if(registry.cbegin(), registry.cend(),
+                         [&id](const ShortcutAction& entry) { return entry.action == id; });
+        if (action == registry.cend()) {
+            append_diagnostic(
+                &diagnostic_,
+                QStringLiteral("%1: not a shortcut lapis knows; ignoring it").arg(id));
+            continue;
+        }
+        if (action->scope != ShortcutScope::Window) {
+            append_diagnostic(&diagnostic_,
+                              QStringLiteral("%1: %2 keys are fixed; ignoring the configured keys")
+                                  .arg(id, shortcut_scope_name(action->scope)));
+            continue;
+        }
+        const QStringList sequences = normalise(it.value(), &diagnostic_, id);
         if (!sequences.isEmpty())
-            bindings_.insert(it.key(), sequences);
+            bindings_.insert(id, sequences);
     }
     const QString requested_theme = root.value(QStringLiteral("theme")).toString();
     if (requested_theme.isEmpty()) {

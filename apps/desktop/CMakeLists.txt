@@ -330,6 +330,14 @@ if(BUILD_TESTING)
     target_link_libraries(lapis_config_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME config COMMAND lapis_config_tests)
     set_tests_properties(config PROPERTIES TIMEOUT 20)
+    # The shortcut registry and the config's contract with it: one table of
+    # keys, and only the window's own actions configurable.
+    add_executable(lapis_shortcut_registry_tests tests/shortcut_registry_test.cpp)
+    target_link_libraries(lapis_shortcut_registry_tests PRIVATE lapis_project_options
+        lapis_desktop_core)
+    add_test(NAME shortcut-registry COMMAND lapis_shortcut_registry_tests)
+    set_tests_properties(shortcut-registry PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # The production window's visual view, always offscreen and software: the
     # sidebar with no bottom block and agent links, a new session opening on

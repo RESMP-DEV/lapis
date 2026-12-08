@@ -15,7 +15,9 @@ namespace lapis::desktop {
 
 // Where a shortcut lives: the window's own chords, the terminal surface's,
 // or the thread (visual view)'s. The terminal's and the thread's keys belong
-// to the program, not to the window, and cannot be configured.
+// to the program, not to the window, and cannot be configured: a config that
+// names one is refused with a diagnostic, and only the window's own actions
+// can be changed.
 enum class ShortcutScope : std::uint8_t { Window, Terminal, Thread };
 
 // One action's keyboard metadata.

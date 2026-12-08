@@ -2,11 +2,32 @@
 
 #include "config.hpp"
 
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QKeySequence>
 #include <QString>
 #include <QStringList>
 
 namespace lapis::desktop {
 namespace {
+
+// The terminal pastes when the key event matches the platform's standard
+// paste key, so the Keys page shows that chord rather than one spelled out
+// here. A process with no window (a unit test) cannot ask the platform for
+// it, so the app's own contract answers: Command is Meta on the Mac,
+// Control elsewhere.
+[[nodiscard]] QString standard_paste_sequence() {
+    if (qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr) {
+        const QKeySequence sequence{QKeySequence::Paste};
+        if (sequence.count() > 0)
+            return sequence.toString();
+    }
+#ifdef Q_OS_MACOS
+    return QStringLiteral("Meta+V");
+#else
+    return QStringLiteral("Ctrl+V");
+#endif
+}
 
 // The registry: every action's name, label, scope and default keys. The
 // window's own actions come first, then the terminal's and the thread's
@@ -18,7 +39,6 @@ namespace {
     // Copy on the Mac is Command-C; elsewhere Control belongs to the
     // program, so the copy chord is Control-Shift-C.
     const QString terminal_copy = QStringLiteral("Meta+C");
-    const QString terminal_paste = QStringLiteral("Meta+V");
     const QString terminal_link = QStringLiteral("Meta+");
     // Command-Backspace and Command-Delete delete to the line's ends.
     const QStringList terminal_delete_to_start{QStringLiteral("Meta+Backspace")};
@@ -26,13 +46,15 @@ namespace {
 #else
     const QString modifier = QStringLiteral("Ctrl+Shift+");
     const QString terminal_copy = QStringLiteral("Ctrl+Shift+C");
-    const QString terminal_paste = QStringLiteral("Ctrl+V");
     const QString terminal_link = QStringLiteral("Ctrl+");
     // Without a Command key there is no chord that deletes to the line's
     // ends, as in the terminal itself.
     const QStringList terminal_delete_to_start;
     const QStringList terminal_delete_to_end;
 #endif
+    // The terminal's own paste chord: the platform's standard paste key,
+    // which is the one the terminal surface matches.
+    const QStringList terminal_paste{standard_paste_sequence()};
     std::vector<ShortcutAction> registry;
     const auto add = [&registry](ShortcutScope scope, ShortcutAction entry) {
         entry.scope = scope;
@@ -123,6 +145,12 @@ namespace {
             QStringLiteral("Show or hide the sidebar"),
             ShortcutScope::Window,
             {modifier + QStringLiteral("B")}});
+    // The strip of live previews under the stage. It has no key of its own,
+    // but a config may name one, and the window binds it when it does.
+    window({QStringLiteral("togglePreviews"),
+            QStringLiteral("Show or hide the agent previews"),
+            ShortcutScope::Window,
+            {}});
     // Text size.
     window({QStringLiteral("textBigger"),
             QStringLiteral("Bigger text"),
@@ -191,6 +219,13 @@ namespace {
                                   QStringLiteral("Open a link, file or folder"),
                                   ShortcutScope::Terminal,
                                   {terminal_link + QStringLiteral("click")}});
+    // The suggestion fill: Option-Tab puts the guess in the terminal's bar
+    // where Tab flow is on and a suggestion is there to take.
+    add(ShortcutScope::Terminal,
+        {QStringLiteral("terminal.suggestionFill"),
+         QStringLiteral("Fill the bar with the suggestion, when Tab flow is on and one is offered"),
+         ShortcutScope::Terminal,
+         {QStringLiteral("Alt+Tab")}});
     // The thread's own keys: the bar's, and the line editing in it. The
     // shells' emacs keys do the same as the Mac ones and are listed beside
     // them.
@@ -211,7 +246,8 @@ namespace {
                                 ShortcutScope::Thread,
                                 {QStringLiteral("Escape")}});
     add(ShortcutScope::Thread, {QStringLiteral("thread.suggestion"),
-                                QStringLiteral("Take the suggestion"),
+                                QStringLiteral("Take the suggestion, send it unchanged, or go "
+                                               "to the next agent that needs you"),
                                 ShortcutScope::Thread,
                                 {QStringLiteral("Tab")}});
     add(ShortcutScope::Thread, {QStringLiteral("thread.lineStart"),
