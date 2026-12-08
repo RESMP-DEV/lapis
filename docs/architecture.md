@@ -501,6 +501,19 @@ without an index row fails the gate, and an index row whose switch is gone
 fails it too. The check compares identifiers, not line numbers, so the file
 and line it prints are where the hook lives today.
 
+### The workspace registry is a read contract
+
+`runtime/workspace.json` is not private to this repository. An external
+companion reads it to list categories and agents, and talks to agents through
+the `lapis-peers` CLI rather than through our transport. Two rules follow.
+
+Its root is `LAPIS_HOME` when that is set, else `~/.lapis` in a packaged app
+and the checkout in a development build; a reader that hardcodes `~/.lapis`
+finds nothing in a development build. A peer message is only a peer turn when
+it carries the `lapis-peers` envelope our transcript model parses
+(`apps/desktop/src/next_prompt.py`); anything else arrives as an ordinary
+prompt.
+
 ### Attention and keyboard ownership
 
 Only desktop focus policy assigns keyboard ownership. Agent output can request
