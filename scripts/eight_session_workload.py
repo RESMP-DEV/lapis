@@ -161,10 +161,13 @@ def measurements(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def receipt(
-    result: dict[str, Any], arguments: argparse.Namespace, command: list[str]
+    result: dict[str, Any],
+    arguments: argparse.Namespace,
+    command: list[str],
+    source: tuple[str | None, bool | None] | None = None,
 ) -> dict[str, Any]:
     """One dated receipt: this machine's tails, and no budget claim."""
-    revision, dirty = source_state()
+    revision, dirty = source if source is not None else source_state()
     measured = measurements(result)
     return {
         "schema_version": 1,
@@ -303,8 +306,9 @@ def main() -> int:
     if arguments.output.is_file():
         parser.error(f"{arguments.output} exists; receipts are never overwritten")
     try:
+        source = source_state()
         result, command = run_benchmark(arguments)
-        measured = receipt(result, arguments, command)
+        measured = receipt(result, arguments, command, source)
         arguments.output.parent.mkdir(parents=True, exist_ok=True)
         arguments.output.write_text(
             json.dumps(measured, indent=2) + "\n", encoding="utf-8"
