@@ -8,6 +8,7 @@
 #include "history_strip.hpp"
 #include "remote_threads.hpp"
 #include "tab_ranker.hpp"
+#include "workspace_launch.hpp"
 #include <lapis/session/terminal.hpp>
 
 #include "launch_spec.hpp"
@@ -419,14 +420,6 @@ struct AgentRequest {
     // Text left in a Claude Code agent's prompt, unsent (its --prefill).
     QString prefill;
 };
-
-// The approval mode a new agent starts in. A modeless request uses fallback
-// (newAgent.mode), or Full access if absent. Unsupported preferences may use
-// a lower mode, never a higher one; unknown preferences add no mode flags.
-// Explicit request modes and configured approval options retain precedence.
-// Claude Code 2.1.283-2.1.285 changed its no-mode behavior across entry points.
-[[nodiscard]] QString launch_mode(const AgentRequest& request, const QStringList& configured,
-                                  const QString& fallback);
 
 struct WorkspaceOptions {
     QString endpoint;

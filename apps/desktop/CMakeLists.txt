@@ -21,7 +21,8 @@ if(LAPIS_PACKAGE AND LAPIS_SPARKLE_FRAMEWORK)
         "<key>SUEnableAutomaticChecks</key><true/>")
 endif()
 add_library(lapis_desktop_core STATIC
-    src/workspace.cpp src/workspace.hpp src/category_colors.hpp
+    src/workspace.cpp src/workspace.hpp src/workspace_launch.cpp src/workspace_launch.hpp
+    src/category_colors.hpp
     src/harness_catalog.cpp src/harness_catalog.hpp
     src/workspace_control.cpp src/workspace_control.hpp
     src/alerts.cpp src/alerts.hpp
