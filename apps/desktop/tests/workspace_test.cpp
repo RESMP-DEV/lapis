@@ -8201,12 +8201,16 @@ int main(int argc, char** argv) {
                 std::any_of(std::begin(cases), std::end(cases), [&selected](const char* name) {
                     return selected == QLatin1StringView(name);
                 });
+            std::string usage = "Usage: lapis_workspace_tests [--case ";
+            for (std::size_t at = 0; at < std::size(cases); ++at) {
+                if (at)
+                    usage += '|';
+                usage += cases[at];
+            }
+            usage += ']';
             require(argc == 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--case") &&
                         valid_case,
-                    "Usage: lapis_workspace_tests [--case adapter-status|remote-options|"
-                    "remote-hooks|local-codex|retired-plans|reload|updater|updates-off|"
-                    "startup-defaults|launch-policy|omp-overlay|chimes|attention|sidebar|"
-                    "agent-links|agent-view|stage-size|visual-files|closing|host]");
+                    usage.c_str());
             if (selected == QStringLiteral("adapter-status")) {
                 claudeAgentsUseServiceAdapter();
             } else if (selected == QStringLiteral("retired-plans")) {
@@ -8278,10 +8282,13 @@ int main(int argc, char** argv) {
                 agentViewChoicesPersist();
             } else if (selected == QStringLiteral("host")) {
                 windowTakesTheWorkspaceFromTheHost();
-            } else {
+            } else if (selected == QStringLiteral("reload")) {
                 reloadStartsAgentsAgain();
                 reloadFailuresRemainRetryable();
                 batchReloadRetainsEarlierFailures();
+            } else {
+                // A name added to `cases` without a branch fails loudly here.
+                throw std::runtime_error("the case has no branch: " + selected.toStdString());
             }
             std::cout << "selected workspace cases passed\n";
             return 0;
