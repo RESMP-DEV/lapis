@@ -53,6 +53,9 @@ Dialog {
     // The CLIs lapis offers: [{id, name}].
     property var harnesses: []
     property bool fileBacked: true
+    // True when the caller wants Settings to open at the guesser's switch
+    // rather than at the top of the page.
+    property bool openAtNextPrompt: false
 
     signal visualChosen(string key, var value)
     signal themeChosen(string name)
@@ -102,6 +105,15 @@ Dialog {
         sectionList.currentIndex = Math.max(0, sections.findIndex(section => section.id === id))
         settingsFlick.contentY = 0
     }
+    // The Tab guesser: where a "guesses failed" notice opens, so the switch
+    // that turns guessing off is the one under the cursor.
+    function revealNextPrompt() {
+        showSection("general")
+        Qt.callLater(() => {
+            settingsFlick.contentY = Math.max(0, nextPromptRow.y - 16)
+            nextPromptToggle.forceActiveFocus()
+        })
+    }
     function resetSection() {
         for (const row of body.children)
             if (row.isSettingRow && row.section === currentSection && row.available && row.modified)
@@ -134,6 +146,10 @@ Dialog {
     onOpened: {
         search.text = ""
         search.forceActiveFocus()
+        if (openAtNextPrompt) {
+            openAtNextPrompt = false
+            revealNextPrompt()
+        }
     }
 
     property color paletteWindow: "#070b10"
@@ -703,6 +719,7 @@ Dialog {
                         }
                     }
                     SettingRow {
+                        id: nextPromptRow
                         section: "general"
                         label: qsTr("Guess my next prompt")
                         help: qsTr("Tab fills in a guess at what you will type. Each guess asks a model, at most 60 times an hour.")
@@ -710,6 +727,7 @@ Dialog {
                         modified: settings.values["nextPrompt.auto"] !== settings.defaults["nextPrompt.auto"]
                         onReset: settings.settingChosen("nextPrompt.auto", settings.defaults["nextPrompt.auto"])
                         Toggle {
+                            id: nextPromptToggle
                             objectName: "switch-nextPrompt"
                             on: settings.values["nextPrompt.auto"] === true
                             Accessible.name: qsTr("Guess my next prompt")
