@@ -3,6 +3,7 @@
 
 #include "interaction_log.hpp"
 #include "next_prompt.hpp"
+#include "shortcut_registry.hpp"
 #include "tab_ranker.hpp"
 #include <QFileSystemWatcher>
 #include <QHash>
@@ -15,6 +16,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+
 #include <QVariantMap>
 
 #include <array>
@@ -59,30 +61,6 @@ struct Theme {
     bool mono_chrome{};
     double heading_tracking{1.0};
 };
-
-// Where a shortcut lives: the window's own chords, the terminal surface's,
-// or the thread (visual view)'s. The terminal's and the thread's keys belong
-// to the program, not to the window, and cannot be configured.
-enum class ShortcutScope : std::uint8_t { Window, Terminal, Thread };
-
-// One action's keyboard metadata: the name lapis.json uses for a window
-// action (a scope-qualified name for the terminal's and the thread's own
-// keys, which no config names), a plain label, the scope that owns it, and
-// the keys it has by default. The registry is the one place a shortcut is
-// written down: the window binds it, the Commands palette shows it, and
-// Settings lists it.
-struct ShortcutAction {
-    QString action;
-    QString label;
-    ShortcutScope scope{ShortcutScope::Window};
-    QStringList sequences;
-};
-
-// Every action's metadata: the window's own actions first, then the
-// terminal's and the thread's fixed keys.
-[[nodiscard]] const std::vector<ShortcutAction>& shortcut_registry();
-// The scope's name, as the window and Settings speak it.
-[[nodiscard]] QString shortcut_scope_name(ShortcutScope scope);
 
 // Built-in colour schemes, indexed by ThemeName. Kept in one table so the
 // settings dialog, the QML tokens, and the config file all agree.
