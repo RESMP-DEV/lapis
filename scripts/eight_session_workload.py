@@ -70,7 +70,7 @@ def machine_cpu() -> str:
     return result.stdout.strip()
 
 
-def source_state() -> tuple[str | None, bool | None]:
+def source_state(exclude: Path | None = None) -> tuple[str | None, bool | None]:
     """The checked-out revision and whether the tree has local changes."""
     try:
         revision = subprocess.run(
@@ -81,17 +81,19 @@ def source_state() -> tuple[str | None, bool | None]:
             timeout=10,
             check=True,
         ).stdout.strip()
-        dirty = (
-            subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=True,
-            ).stdout.strip()
-            != ""
-        )
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout
+        try:
+            excluded = "" if exclude is None else str(exclude.relative_to(ROOT))
+        except ValueError:
+            excluded = ""
+        dirty = any(line[3:] != excluded for line in status.splitlines())
     except (OSError, subprocess.SubprocessError) as error:
         raise WorkloadError(f"Unable to read the source state: {error}") from error
     return (revision or None, dirty)
@@ -327,7 +329,7 @@ def main() -> int:
     if arguments.output.is_file():
         parser.error(f"{arguments.output} exists; receipts are never overwritten")
     try:
-        source = source_state()
+        source = source_state(arguments.output)
         result, command = run_benchmark(arguments)
         measured = receipt(result, arguments, command, source)
         arguments.output.parent.mkdir(parents=True, exist_ok=True)
