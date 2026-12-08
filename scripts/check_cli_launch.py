@@ -20,8 +20,10 @@ from pathlib import Path
 
 if __package__:
     from . import lapis
+    from .cli_runtime import WAIT, default_shell, wait_budget
 else:
     import lapis
+    from cli_runtime import WAIT, default_shell, wait_budget
 
 ROOT = Path(__file__).resolve().parents[1]
 # The wire protocol shared with the phone gateway (apps/remote/lapis_wire.py).
@@ -66,7 +68,6 @@ CODEX_NOTIFY = (
     'notify=["sh","-c","exec python3 -c \\"$LAPIS_HOOK_RELAY\\" codex \\"$1\\" '
     '2>/dev/null","lapis"]'
 )
-WAIT = 5
 
 
 class CheckError(RuntimeError):
@@ -230,23 +231,6 @@ def decode_attention_snapshot(data):
     return result
 
 
-def default_shell() -> str:
-    """Mirror the session service: $SHELL, then the account's login shell.
-
-    The service resolves the shell when environment lacks SHELL, so this must
-    agree with it or the launch fingerprints differ and attachment is rejected.
-    """
-    configured = os.environ.get("SHELL")
-    if configured:
-        return configured
-    try:
-        import pwd
-
-        return pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
-    except (ImportError, KeyError, OSError):
-        return "/bin/sh"
-
-
 class WireClient:
     def __init__(self, endpoint):
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -276,7 +260,8 @@ class WireClient:
             payload = self.attachment + payload
         self.socket.sendall(frame(kind, payload))
 
-    def receive(self, timeout=WAIT):
+    def receive(self, timeout=None):
+        timeout = WAIT if timeout is None else timeout
         deadline = time.monotonic() + timeout
         while True:
             if len(self.buffer) >= 4:
@@ -357,7 +342,8 @@ class WireClient:
         )
         return pid
 
-    def next_snapshot(self, timeout=WAIT):
+    def next_snapshot(self, timeout=None):
+        timeout = WAIT if timeout is None else timeout
         kind, data = self.receive(timeout)
         require(kind == SNAPSHOT and len(data) > 48, "Expected snapshot envelope")
         require(data[:40] == self.attachment, "Snapshot attachment mismatch")
@@ -366,7 +352,8 @@ class WireClient:
         self.sequence = sequence
         return decode_snapshot(data[72:])
 
-    def snapshot(self, predicate=lambda _: True, timeout=WAIT):
+    def snapshot(self, predicate=lambda _: True, timeout=None):
+        timeout = WAIT if timeout is None else timeout
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.cached_snapshot is not None:
@@ -598,6 +585,8 @@ def run_capture(desktop, options, artifacts, name, expect_success=True):
 
 
 def _case_actions(build, runtime, artifacts, desktop_enabled, codex=None):
+    global WAIT
+    WAIT = wait_budget(build)
     binary = build / "services/session/lapis_session_service"
     desktop = build / "apps/desktop/lapis_desktop.app/Contents/MacOS/lapis_desktop"
     if sys.platform != "darwin":
