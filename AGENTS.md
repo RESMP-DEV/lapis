@@ -77,6 +77,19 @@ platform qualification.
 
 </contributor_workflow>
 
+## Closeout discipline
+
+<closeout_discipline>
+A work session on this repository does not end while an item in the
+[blocks the current release](docs/architecture.md#blocks-the-current-release)
+tier of the priority triage remains unstarted and its dependency is closed.
+Before ending, record the next such item in the task ledger, that is the
+session's work record, and either start it or name the concrete blocker that
+stops it. A blocker is a real external dependency such as a credential, a
+physical reboot, or serialized interactive time; effort and turn count never
+block.
+</closeout_discipline>
+
 ## Task sizing and independent PRs
 
 <task_sizing>

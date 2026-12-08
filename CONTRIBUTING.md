@@ -130,6 +130,11 @@ acceptance gap. Transfer these dispositions into the PR/handoff; preserve concis
 sanitized evidence in `evidence/` and detailed logs under `build/`.
 For reused results, preserve their original revision and explain why their tested
 inputs still match; link the receipt instead of copying its full contents.
+When a session ends, the record names the next unstarted item in the
+[blocks the current release](docs/architecture.md#blocks-the-current-release)
+tier whose dependency is closed and the concrete blocker when one stops it; a
+session does not end while such an item remains unstarted (see
+[AGENTS.md](AGENTS.md#closeout-discipline)).
 
 ### Task sizing and independent PRs
 
