@@ -271,7 +271,9 @@ def tightened_baselines(
         lines = counted.get(name)
         if lines is None or lines <= threshold:
             continue
-        baselines[name] = lines
+        # Tightening only ever lowers a ceiling. A file that grew past its
+        # ceiling must fail the check, not be forgiven by a rewrite.
+        baselines[name] = min(entries[name], lines)
     return baselines
 
 

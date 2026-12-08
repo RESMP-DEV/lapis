@@ -22,6 +22,10 @@ CACHE = PREFIX + "TEST_CACHE"
 CONSTANT = PREFIX + "TEST_CONSTANT"
 DEFINITION = PREFIX + "TEST_DEFINITION"
 CATEGORY = "lapis.test"
+# The scanner reads string bodies as code, so a fixture that spells a
+# declaration out in full would look like a real hook of this repository.
+# Build the call the way PREFIX is built.
+CATEGORY_CALL = "Q_LOGGING_" + "CATEGORY"
 # The switches the review found missing, spelled so this module holds no
 # identifier of its own.
 HISTORY_SESSION_BYTES = PREFIX + "HISTORY_SESSION_BYTES"
@@ -87,7 +91,7 @@ class ExtractionTests(FixtureTreeTest):
     def test_reads_a_qt_logging_category(self):
         root = self.tree(
             {
-                "src/main.cpp": f'Q_LOGGING_CATEGORY({CATEGORY}, "lapis")\n',
+                "src/main.cpp": f'{CATEGORY_CALL}(testLog, "{CATEGORY}")\n',
                 "docs/debugging.md": "",
             }
         )
@@ -120,7 +124,7 @@ class ExtractionTests(FixtureTreeTest):
     def test_ignores_a_commented_out_logging_category(self):
         root = self.tree(
             {
-                "src/main.cpp": f'// Q_LOGGING_CATEGORY({CATEGORY}, "lapis")\n',
+                "src/main.cpp": f'// {CATEGORY_CALL}(testLog, "{CATEGORY}")\n',
                 "docs/debugging.md": "",
             }
         )

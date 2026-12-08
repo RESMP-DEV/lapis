@@ -327,7 +327,9 @@ class RepositoryTests(unittest.TestCase):
         listed = {record["path"]: record for record in result["grandfathered"]}
         self.assertIn("apps/ios/Lapis/Models.swift", listed)
         record = listed["apps/ios/Lapis/Models.swift"]
-        self.assertEqual(record["lines"], record["baseline"])
+        # The baseline is a ceiling, so a file may sit below it. Growth past
+        # it is still caught by the violation list below.
+        self.assertLessEqual(record["lines"], record["baseline"])
         self.assertNotIn(
             "apps/ios/Lapis/Models.swift",
             [violation["path"] for violation in result["violations"]],

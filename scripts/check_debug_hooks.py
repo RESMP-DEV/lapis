@@ -176,8 +176,11 @@ CMAKE_DEFINITION_PATTERN = re.compile(
     r"(?:target_|add_)?compile_definitions\s*\(([^)]*)\)", re.DOTALL
 )
 CMAKE_ENVIRONMENT_PATTERN = re.compile(r"ENV\{([A-Z][A-Z0-9_]*)\}")
+# Q_LOGGING_CATEGORY takes a C++ identifier and then the runtime category
+# string. A person writes that string into QT_LOGGING_RULES, so it is the
+# string the index must carry; the identifier is unreachable from a rule.
 LOGGING_CATEGORY_PATTERN = re.compile(
-    r"Q_LOGGING_CATEGORY\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)"
+    r'Q_LOGGING_CATEGORY\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*"([^"]+)"'
 )
 # A local name bound to the environment, so a later subscript names it.
 BOUND_NAMESPACE_PATTERN = re.compile(
