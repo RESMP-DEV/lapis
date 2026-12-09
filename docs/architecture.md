@@ -133,7 +133,6 @@ gate.
 | Vulkan presentation qualified | D4 | release blocker | The candidate build's native presentation path and serialized interactive time; the background Qt captures are not presentation evidence, and the resize tails still need candidate measurements |
 | The live CLI routes qualified | D4 | release blocker | Each adapter probed against its own installed binary and version; source or schema presence alone does not qualify a route |
 | R1 process lifetime qualified: service death, and an actual reboot through the login helper restoring the agents | D4 | release blocker | A real reboot and a service-death receipt; the simulated power losses in `scripts/check_restore.py` do not qualify it |
-| The switch and frame budgets promoted from the eight-session measurement | D3 | release blocker | The measured eight-session receipt at `evidence/eight-session-workload-receipt.json`, plus the budget policy that decides whether the gate covers the offscreen/software renderer, native presentation, or both |
 
 ### Relevant next
 

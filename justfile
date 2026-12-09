@@ -88,6 +88,10 @@ latency-budget:
 latency:
     build/desktop/apps/desktop/lapis_terminal_latency_probe --native --samples 100 --output build/terminal-latency.json
 
+# Gate the eight-session switch and frame tails against scripts/switch_frame_budget.json.
+switch-frame-budget:
+    python3 scripts/check_switch_frame_budget.py evidence/eight-session-workload-receipt.json
+
 # Automated AppKit keyboard, clipboard and real Japanese IME; run GUI checks serially.
 native-input:
     build/desktop/apps/desktop/lapis_native_input_probe --output build/native-input.json
