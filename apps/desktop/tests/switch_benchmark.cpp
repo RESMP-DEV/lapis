@@ -145,13 +145,17 @@ void dumpAgents(const Workspace& workspace, const QDir& home, const char* stage)
 
 // A stand-in CLI: a screen of distinct, colored text, then a quiet wait. It
 // remains this script process, so cleanup can identify it by the private home.
-void write_agent(const QString& path) {
+void write_agent(const QString& path, int burst_lines, int burst_interval_ms) {
     QFile file(path);
     require(file.open(QIODevice::WriteOnly), "write stand-in agent");
-    file.write(R"py(#!/usr/bin/env python3
+    // BURST_LINES > 0 keeps writing bursts forever, so the sessions have live
+    // output and kept history while the switches run; 0 keeps one screen and
+    // waits, the quiet fixture the earlier runs measured.
+    file.write(QStringLiteral(R"py(#!/usr/bin/env python3
 import sys
 import time
 
+index = 0
 for index in range(120):
     sys.stdout.write(
         f"\033[3{index % 7 + 1}m{index:04d}\033[0m agent output line "
@@ -159,9 +163,24 @@ for index in range(120):
     )
 sys.stdout.write("\033[1m> \033[0m")
 sys.stdout.flush()
-while True:
-    time.sleep(1)
-)py");
+if BURST_LINES > 0:
+    while True:
+        time.sleep(BURST_INTERVAL_S)
+        for _ in range(BURST_LINES):
+            index += 1
+            sys.stdout.write(
+                f"\033[3{index % 7 + 1}m{index:04d}\033[0m agent output line "
+                "with some text to shape and draw\n"
+            )
+        sys.stdout.flush()
+else:
+    while True:
+        time.sleep(1)
+)py")
+                   .replace(QStringLiteral("BURST_LINES"), QString::number(burst_lines))
+                   .replace(QStringLiteral("BURST_INTERVAL_S"),
+                            QString::number(burst_interval_ms / 1000.0))
+                   .toUtf8());
     file.close();
     QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
 }
@@ -217,6 +236,9 @@ struct Options {
     int switches{};
     int gap{};
     int warmup{};
+    int burst_lines{};
+    int burst_interval_ms{};
+    int history_pages{};
     bool log{};
     bool trace{};
     bool keepHome{};
@@ -264,8 +286,10 @@ class Bench : public QObject {
           const Options& options, const QDir& home)
         : QObject(nullptr), workspace_(workspace), config_(config), window_(window),
           options_(options), home_(home) {
-        QObject::connect(&window, &QQuickWindow::frameSwapped, this,
-                         [this] { swaps_.fetch_add(1, std::memory_order_relaxed); });
+        QObject::connect(&window, &QQuickWindow::frameSwapped, this, [this] {
+            swaps_.fetch_add(1, std::memory_order_relaxed);
+            swapped_at_.store(now_ms(), std::memory_order_relaxed);
+        });
         QObject::connect(
             &window, &QQuickWindow::afterSynchronizing, this,
             [this] {
@@ -282,6 +306,8 @@ class Bench : public QObject {
             measure(index % 5 == 4 ? next_category : next_agent, nullptr);
         for (int index = 0; index < options_.switches; ++index) {
             agentKey(next_agent);
+            if (options_.history_pages > 0)
+                pageHistory(options_.history_pages);
             // Every fourth agent switch, also a category switch.
             if (index % 4 == 3) {
                 const auto before = workspace_.activeCategoryId();
@@ -302,14 +328,18 @@ class Bench : public QObject {
         return {{"agentKey", report(agent_keys_)},
                 {"categoryKey", report(category_keys_)},
                 {"agentClick", report(clicks_)},
+                {"historyPage", report(history_pages_)},
+                {"historyReturn", report(history_returns_)},
                 {"pointerMove", report(pointer_)}};
     }
     [[nodiscard]] int unchangedKeys() const {
         return agent_keys_.unchanged + category_keys_.unchanged;
     }
     [[nodiscard]] int frameTimeouts() const {
-        return agent_keys_.timeouts + category_keys_.timeouts + clicks_.timeouts;
+        return agent_keys_.timeouts + category_keys_.timeouts + clicks_.timeouts +
+               history_pages_.timeouts + history_returns_.timeouts;
     }
+    [[nodiscard]] int unavailableHistoryPages() const { return history_unavailable_; }
 
   private:
     // Delivered as the platform plugin delivers input, synchronously: Qt's
@@ -462,6 +492,62 @@ class Bench : public QObject {
         }
     }
 
+    // Page back through kept history from the live screen, then return. Each
+    // page sample is the request, the page's arrival from the service and the
+    // frame that presents it; the return's live screen is already in memory,
+    // so its delivery and arrival are the same call. The run always returns to
+    // live, so a page that ran out leaves no agent browsing history behind.
+    void pageHistory(int pages) {
+        for (int index = 0; index < pages; ++index) {
+            auto* const item = workspace_.focusedAgent();
+            if (item == nullptr)
+                break;
+            const double start = now_ms();
+            // The page's own presenting frame can land in the same event-loop
+            // pass that clears historyRequestPending, so the frame baseline is
+            // taken before the request rather than after the reply arrives.
+            const double before = swapped_at_.load(std::memory_order_relaxed);
+            item->olderHistory();
+            const double sent = now_ms();
+            // Shorter than the product's own 5000 ms history timeout, so a
+            // stall is this run's timeout rather than a missing-page reply.
+            if (!wait_for([item] { return !item->historyRequestPending(); }, 4000)) {
+                ++history_pages_.timeouts;
+                break;
+            }
+            if (item->historyMessage() == QStringLiteral("History request timed out.")) {
+                ++history_pages_.timeouts;
+                break;
+            }
+            if (!item->historyActive() || !item->historyMessage().isEmpty()) {
+                ++history_unavailable_;
+                break;
+            }
+            const double received = now_ms();
+            if (!wait_for(
+                    [this, before] { return swapped_at_.load(std::memory_order_relaxed) > before; },
+                    4000)) {
+                ++history_pages_.timeouts;
+                break;
+            }
+            history_pages_.add(sent - start, received - sent, now_ms() - start);
+        }
+        auto* const item = workspace_.focusedAgent();
+        if (item == nullptr || !item->historyActive())
+            return;
+        const double start = now_ms();
+        const double before = swapped_at_.load(std::memory_order_relaxed);
+        item->returnToLive();
+        const double delivered = now_ms();
+        if (!wait_for(
+                [this, before] { return swapped_at_.load(std::memory_order_relaxed) > before; },
+                4000)) {
+            ++history_returns_.timeouts;
+            return;
+        }
+        history_returns_.add(delivered - start, delivered - start, now_ms() - start);
+    }
+
     // The pointer crossing the window at 120 Hz: each move's delivery, which
     // an interaction log's sampling adds to.
     void pointerMoves() {
@@ -484,9 +570,13 @@ class Bench : public QObject {
     std::atomic<int> swaps_{0};
     std::atomic<int> syncs_{0};
     std::atomic<double> synced_at_{0.0};
+    std::atomic<double> swapped_at_{0.0};
     ulong timestamp_{1};
     Stats agent_keys_;
     Stats category_keys_;
+    Stats history_pages_;
+    Stats history_returns_;
+    int history_unavailable_{};
     Stats clicks_;
     Stats pointer_;
 };
@@ -503,6 +593,15 @@ Options parse(const QCoreApplication& app) {
          "n", "300"},
         {"gap-ms", "Idle time between switches (default 60).", "ms", "60"},
         {"warmup", "Unmeasured switches first (default 40).", "n", "40"},
+        {"burst-lines",
+         "Lines every agent writes per burst, then pauses; 0 keeps one screen "
+         "and waits (default 0).",
+         "n", "0"},
+        {"burst-interval-ms", "Pause between an agent's bursts (default 250).", "ms", "250"},
+        {"history-pages",
+         "Kept-history pages to page back after each agent switch, then "
+         "return to live (default 0).",
+         "n", "0"},
         {"interaction-log", "Record with the interaction log, as lapis.json can turn on."},
         {"trace", "Print each switch to standard error."},
         {"keep-home", "Keep the private LAPIS_HOME and its per-agent service logs."},
@@ -514,6 +613,9 @@ Options parse(const QCoreApplication& app) {
                           .switches = parser.value("switches").toInt(),
                           .gap = parser.value("gap-ms").toInt(),
                           .warmup = parser.value("warmup").toInt(),
+                          .burst_lines = parser.value("burst-lines").toInt(),
+                          .burst_interval_ms = parser.value("burst-interval-ms").toInt(),
+                          .history_pages = parser.value("history-pages").toInt(),
                           .log = parser.isSet("interaction-log"),
                           .trace = parser.isSet("trace"),
                           .keepHome = parser.isSet("keep-home"),
@@ -522,6 +624,9 @@ Options parse(const QCoreApplication& app) {
             "at least two categories and two agents per category");
     require(options.switches > 0 && options.warmup >= 0 && options.gap >= 0,
             "positive switches with nonnegative warmup and gap");
+    require(options.burst_lines >= 0 && options.burst_interval_ms >= 0 &&
+                options.history_pages >= 0,
+            "nonnegative burst lines, burst interval and history pages");
     return options;
 }
 
@@ -594,7 +699,11 @@ QJsonObject measure(const Options& options, const QTemporaryDir& home) {
     result.insert("categories", options.categories);
     result.insert("interactionLog", options.log);
     result.insert("gapMs", options.gap);
+    result.insert("burstLines", options.burst_lines);
+    result.insert("burstIntervalMs", options.burst_interval_ms);
+    result.insert("historyPages", options.history_pages);
     result.insert("unchangedKeys", bench.unchangedKeys());
+    result.insert("unavailableHistoryPages", bench.unavailableHistoryPages());
     return result;
 }
 
@@ -612,7 +721,6 @@ int run(int argc, char** argv) {
             "create private runtime directory");
     QFile::setPermissions(home.filePath(QStringLiteral("runtime")), owner_only);
     require(QDir().mkpath(home.filePath(QStringLiteral("bin"))), "create private bin directory");
-    write_agent(home.filePath(QStringLiteral("bin/opencode")));
     qputenv("LAPIS_HOME", home.path().toUtf8());
     qputenv("PATH", home.filePath(QStringLiteral("bin")).toUtf8() + ':' + qgetenv("PATH"));
     // Any service still running from this private home ends with the run,
@@ -643,6 +751,9 @@ int run(int argc, char** argv) {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     });
     const auto options = parse(app);
+    // Written after the flags are parsed: burst mode changes what it writes.
+    write_agent(home.filePath(QStringLiteral("bin/opencode")), options.burst_lines,
+                options.burst_interval_ms);
     if (options.keepHome) {
         home.setAutoRemove(false);
         std::cerr << "switch_benchmark: keeping home " << home.path().toStdString() << '\n';
