@@ -29,7 +29,7 @@ def arguments(**overrides):
 
 def benchmark_result(**overrides):
     def summary(value):
-        return {"n": value, "p50": value, "p95": value, "p99": value}
+        return {"n": 1, "p50": value, "p95": value, "p99": value}
 
     values = {
         "agentKey": {
@@ -91,6 +91,8 @@ class ReceiptTests(unittest.TestCase):
             receipt = workload.receipt(result, arguments(), command)
             self.assertEqual(receipt["schema"], workload.SCHEMA)
             self.assertFalse(receipt["budget"]["promoted"])
+            self.assertIn("8 stand-in agent sessions", receipt["scope"])
+            self.assertIn("bursty output and history paging", receipt["scope"])
             self.assertEqual(
                 receipt["measured"]["switch_frame"]["agentKey"],
                 {"p50": 3.0, "p95": 3.0, "p99": 3.0},
@@ -107,6 +109,12 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(receipt["workload"]["categories"], 2)
             self.assertEqual(receipt["workload"]["burst_lines"], 30)
             self.assertEqual(receipt["workload"]["history_pages"], 2)
+            self.assertEqual(
+                receipt["measured"]["distributions"]["historyPage"]["n"], 1
+            )
+            self.assertEqual(
+                receipt["measured"]["distributions"]["historyPage"]["timeouts"], 0
+            )
             shown = json.dumps(receipt["workload"]["benchmark_command"])
             self.assertNotIn(str(root), shown)
             self.assertTrue(
@@ -130,6 +138,18 @@ class ReceiptTests(unittest.TestCase):
         del result["frameTimeouts"]
         with self.assertRaises(workload.WorkloadError):
             workload.measurements(result)
+
+    def test_scope_follows_the_actual_workload(self):
+        result = benchmark_result()
+        receipt = workload.receipt(
+            result,
+            arguments(sessions=4, burst_lines=0, history_pages=0),
+            [],
+            ("revision", False),
+        )
+        self.assertIn(
+            "4 stand-in agent sessions under a quiet screen", receipt["scope"]
+        )
 
     def test_failed_benchmark_unlinks_prior_output_and_raises(self):
         with tempfile.TemporaryDirectory() as directory:

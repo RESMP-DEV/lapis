@@ -23,6 +23,7 @@ import json
 import platform
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -144,8 +145,13 @@ def counter(result: dict[str, Any], key: str, default: Any = _MISSING) -> int:
     value = result.get(key, default)
     if value is _MISSING:
         raise WorkloadError(f"benchmark result has invalid {key}")
+    return count(value, key)
+
+
+def count(value: Any, label: str) -> int:
+    """A nonnegative integer, or a clean failure."""
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise WorkloadError(f"benchmark result has invalid {key}")
+        raise WorkloadError(f"benchmark result has invalid {label}")
     return value
 
 
@@ -156,8 +162,12 @@ def measurements(result: dict[str, Any]) -> dict[str, Any]:
         report = result.get(name)
         if not isinstance(report, dict):
             raise WorkloadError(f"benchmark result has no {name} report")
+        dispatch = report.get("dispatch", {})
+        n = dispatch.get("n", 0) if isinstance(dispatch, dict) else 0
         distributions[name] = {
-            stat: tail(report.get(stat, {})) for stat in STATS if stat in report
+            **{stat: tail(report.get(stat, {})) for stat in STATS if stat in report},
+            "n": count(n, f"{name}.dispatch.n"),
+            "timeouts": count(report.get("timeouts", 0), f"{name}.timeouts"),
         }
     return {
         "mode": MODE,
@@ -194,15 +204,22 @@ def receipt(
     """One dated receipt: this machine's tails, and no budget claim."""
     revision, dirty = source if source is not None else source_state()
     measured = measurements(result)
+    modes = []
+    if arguments.burst_lines:
+        modes.append("bursty output")
+    if arguments.history_pages:
+        modes.append("history paging")
+    scope = (
+        f"{arguments.sessions} stand-in agent sessions under "
+        + (" and ".join(modes) if modes else "a quiet screen")
+        + ", with the switch and frame tails this machine produced in Qt's "
+        "offscreen/software mode. A dated observation, not a budget."
+    )
     return {
         "schema_version": 1,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
         "schema": SCHEMA,
-        "scope": (
-            "Eight stand-in agent sessions under bursty output and history "
-            "paging, with the switch and frame tails this machine produced in "
-            "Qt's offscreen/software mode. A dated observation, not a budget."
-        ),
+        "scope": scope,
         "source_revision": revision,
         "source_dirty": dirty,
         "environment": {
@@ -275,23 +292,29 @@ def run_benchmark(arguments: argparse.Namespace) -> tuple[dict[str, Any], list[s
         str(arguments.burst_interval_ms),
         "--history-pages",
         str(arguments.history_pages),
-        "--output",
-        str(arguments.output),
     ]
     if arguments.interaction_log:
         command.append("--interaction-log")
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, check=False)
+        # The benchmark writes its raw result to a scratch path so a failure
+        # after it ran cannot leave a non-receipt file at the receipt path.
+        with tempfile.TemporaryDirectory(prefix="lapis-eight-session-") as scratch:
+            raw = Path(scratch) / "benchmark.json"
+            command += ["--output", str(raw)]
+            completed = subprocess.run(
+                command, capture_output=True, text=True, check=False
+            )
+            if completed.returncode != 0:
+                raise WorkloadError(
+                    f"benchmark exited {completed.returncode}\n"
+                    f"{completed.stdout}\n{completed.stderr}"
+                )
+            try:
+                result = json.loads(raw.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as error:
+                raise WorkloadError(f"cannot read benchmark result: {error}") from error
     except OSError as error:
         raise WorkloadError(f"Unable to run the benchmark: {error}") from error
-    if completed.returncode != 0:
-        raise WorkloadError(
-            f"benchmark exited {completed.returncode}\n{completed.stdout}\n{completed.stderr}"
-        )
-    try:
-        result = json.loads(arguments.output.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise WorkloadError(f"cannot read benchmark result: {error}") from error
     if not isinstance(result, dict):
         raise WorkloadError("benchmark result is not a JSON object")
     return result, command
@@ -316,7 +339,7 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=ROOT / "evidence/eight-session-workload-receipt.json",
+        default=ROOT / "build/reports/eight-session-workload/receipt.json",
     )
     arguments = parser.parse_args()
     if arguments.categories < 2 or arguments.sessions < arguments.categories * 2:
@@ -338,7 +361,7 @@ def main() -> int:
         arguments.output.write_text(
             json.dumps(measured, indent=2) + "\n", encoding="utf-8"
         )
-    except WorkloadError as error:
+    except (WorkloadError, KeyError, TypeError) as error:
         print(f"FAIL eight-session workload: {error}", file=sys.stderr)
         return 1
     print(f"recorded eight-session workload receipt: {arguments.output}")

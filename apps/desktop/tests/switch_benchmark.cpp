@@ -336,7 +336,8 @@ class Bench : public QObject {
         return agent_keys_.unchanged + category_keys_.unchanged;
     }
     [[nodiscard]] int frameTimeouts() const {
-        return agent_keys_.timeouts + category_keys_.timeouts + clicks_.timeouts;
+        return agent_keys_.timeouts + category_keys_.timeouts + clicks_.timeouts +
+               history_pages_.timeouts + history_returns_.timeouts;
     }
     [[nodiscard]] int unavailableHistoryPages() const { return history_unavailable_; }
 
@@ -502,9 +503,19 @@ class Bench : public QObject {
             if (item == nullptr)
                 break;
             const double start = now_ms();
+            // The page's own presenting frame can land in the same event-loop
+            // pass that clears historyRequestPending, so the frame baseline is
+            // taken before the request rather than after the reply arrives.
+            const double before = swapped_at_.load(std::memory_order_relaxed);
             item->olderHistory();
             const double sent = now_ms();
-            if (!wait_for([item] { return !item->historyRequestPending(); }, 5000)) {
+            // Shorter than the product's own 5000 ms history timeout, so a
+            // stall is this run's timeout rather than a missing-page reply.
+            if (!wait_for([item] { return !item->historyRequestPending(); }, 4000)) {
+                ++history_pages_.timeouts;
+                break;
+            }
+            if (item->historyMessage() == QStringLiteral("History request timed out.")) {
                 ++history_pages_.timeouts;
                 break;
             }
@@ -513,13 +524,9 @@ class Bench : public QObject {
                 break;
             }
             const double received = now_ms();
-            // A frame from another session's burst may land while the page is
-            // in flight, so the sample needs one swapped after it arrived.
             if (!wait_for(
-                    [this, received] {
-                        return swapped_at_.load(std::memory_order_relaxed) > received;
-                    },
-                    5000)) {
+                    [this, before] { return swapped_at_.load(std::memory_order_relaxed) > before; },
+                    4000)) {
                 ++history_pages_.timeouts;
                 break;
             }
@@ -529,10 +536,12 @@ class Bench : public QObject {
         if (item == nullptr || !item->historyActive())
             return;
         const double start = now_ms();
+        const double before = swapped_at_.load(std::memory_order_relaxed);
         item->returnToLive();
         const double delivered = now_ms();
-        if (!wait_for([this, start] { return swapped_at_.load(std::memory_order_relaxed) > start; },
-                      5000)) {
+        if (!wait_for(
+                [this, before] { return swapped_at_.load(std::memory_order_relaxed) > before; },
+                4000)) {
             ++history_returns_.timeouts;
             return;
         }
