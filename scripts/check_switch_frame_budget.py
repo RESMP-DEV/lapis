@@ -153,6 +153,11 @@ def verified_receipt(receipt: dict[str, Any], budget: dict[str, Any]) -> None:
     version = receipt.get("schema_version", RECEIPT_SCHEMA_VERSION)
     if version != RECEIPT_SCHEMA_VERSION:
         fail(f"unexpected receipt schema_version: {version!r}")
+    if receipt.get("source_dirty") is not False:
+        fail("receipt source_dirty must be false; the budget needs a reproducible run")
+    revision = receipt.get("source_revision")
+    if not isinstance(revision, str) or not revision:
+        fail("receipt source_revision is missing")
     try:
         recorded = datetime.fromisoformat(str(receipt["recorded_at"]))
     except (KeyError, ValueError) as error:

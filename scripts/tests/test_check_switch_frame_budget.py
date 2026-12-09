@@ -167,6 +167,16 @@ class SwitchFrameBudgetTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     checker.check(source, budget(source))
 
+    def test_dirty_or_unversioned_receipt_is_rejected(self):
+        dirty = receipt(source_dirty=True)
+        unversioned = receipt()
+        del unversioned["source_revision"]
+        for values in (dirty, unversioned):
+            with tempfile.TemporaryDirectory() as directory:
+                source = self.write_receipt(directory, values)
+                with self.assertRaises(ValueError):
+                    checker.check(source, budget(source))
+
     def test_unordered_percentiles_and_short_samples_are_rejected(self):
         unordered = receipt()
         unordered["measured"]["distributions"]["agentKey"]["dispatch"] = {
