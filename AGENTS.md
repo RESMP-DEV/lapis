@@ -344,7 +344,7 @@ a milestone complete while a required integration or acceptance check remains.
 
 For PR work, follow the [contribution procedure](CONTRIBUTING.md#contribution-and-pr-procedure)
 and applicable workspace rules. Where installed, the cross-tool canonical policy
-is `~/.claude/memory-sync/review_policy_index.md`.
+is `/Users/kearm/.local/share/memory-sync/review_policy_index.md`.
 Use ready-for-review PRs by default, inspect complete thread-aware state, invoke
 applicable reviewers, and address valid unresolved findings. Explicit optional
 reviewer unavailability is reported, not treated as approval or a merge gate.
