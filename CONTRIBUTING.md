@@ -328,11 +328,14 @@ in `.gitignore` and the relative `CLAUDE.md` symlink to `AGENTS.md`.
 
 ### Fast iteration
 
-Start with the changed behavior and reuse verified dependency builds. Once the
-relevant checks pass, move on; rerun broader checks only for a new change, failure
-or unresolved concern. Do not rebuild the engine comparison for adapter-only work.
-Skip optional slow checks when they stop providing
-useful evidence, and name what was skipped and why in the handoff. Required CI,
+Start with the changed behavior and reuse verified dependency builds while iterating.
+Before handoff, run the rows the [required-check matrix](#checks) names for the behavior
+this change touches; those rows plus `just quality` are the complete verification tier.
+Rerun a broader check for a change to the behavior it covers, a failure, or an unresolved
+concern, and reuse an unaffected result under the
+[selection and result-reuse rules](#selecting-checks-and-reusing-results). Do not rebuild
+the engine comparison for adapter-only work. Any optional check omitted before handoff must
+be named explicitly alongside the evidence it would have provided. Required CI,
 repository protection and unresolved correctness findings still govern merges.
 
 ### Long-running work
