@@ -383,10 +383,15 @@ def _ctest_statuses(output):
 
 
 def _suite_ran(status):
-    """A suite ran when CTest reported its outcome, not a skip."""
+    """A suite ran when CTest reported an outcome, not a skip or a disable.
+
+    CTest reports a disabled suite as "***Disabled***", which is an outcome
+    without execution. Counting it as run would turn a required suite the build
+    disabled into a green verdict, so it stays with the skips.
+    """
     if not status:
         return False
-    return "Not Run" not in status and "Skipped" not in status
+    return not any(word in status for word in ("Not Run", "Skipped", "Disabled"))
 
 
 def _defined_suites(mode):
