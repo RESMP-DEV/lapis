@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "tool": "cleanup-desk",
+  "measured_at": "2026-12-12T03:45:55+00:00",
+  "source_revision": "bb8f60cb2322f5ffd97e3e9791da68c4067fc24f",
+  "settings": {
+    "loc_threshold": 1000
+  },
+  "file_ceilings": {
+    "apps/desktop/qml/Main.qml": 4505,
+    "apps/desktop/qml/Settings.qml": 1358,
+    "apps/desktop/qml/Transcript.qml": 4046,
+    "apps/desktop/src/config.cpp": 1491,
+    "apps/desktop/src/live_connection.cpp": 1194,
+    "apps/desktop/src/next_prompt.cpp": 1740,
+    "apps/desktop/src/next_prompt.py": 2451,
+    "apps/desktop/src/terminal_surface.cpp": 1793,
+    "apps/desktop/src/transcript.cpp": 3535,
+    "apps/desktop/src/transcript.hpp": 1266,
+    "apps/desktop/src/transcript_math.cpp": 1350,
+    "apps/desktop/src/workspace.cpp": 3897,
+    "apps/desktop/src/workspace.hpp": 1136,
+    "apps/desktop/tests/config_test.cpp": 1534,
+    "apps/desktop/tests/next_prompt_test.cpp": 1896,
+    "apps/desktop/tests/remote_thread_test.cpp": 1094,
+    "apps/desktop/tests/terminal_input_test.cpp": 2004,
+    "apps/desktop/tests/transcript_capture.cpp": 3517,
+    "apps/desktop/tests/transcript_test.cpp": 3361,
+    "apps/desktop/tests/ui_preview_test.cpp": 4274,
+    "apps/desktop/tests/visual_ui_test.cpp": 1264,
+    "apps/desktop/tests/workspace_test.cpp": 8401,
+    "apps/ios/Lapis/Models.swift": 1040,
+    "apps/remote/lapis_remote.py": 3348,
+    "scripts/check_cli_launch.py": 2021,
+    "scripts/check_ios_remote.py": 1057,
+    "scripts/grok_review.py": 1059,
+    "scripts/next_prompt_eval.py": 1096,
+    "scripts/package_macos.py": 1932,
+    "scripts/release_manifest.py": 1139,
+    "scripts/runtime_diagnostics.py": 1173,
+    "scripts/tests/test_lapis.py": 1199,
+    "scripts/tests/test_lapis_remote.py": 2413,
+    "scripts/tests/test_next_prompt.py": 3337,
+    "scripts/tests/test_release_manifest.py": 1719,
+    "services/session/src/session_service.cpp": 2375,
+    "services/session/tests/attention_service_test.cpp": 1098
+  },
+  "ceilings": {
+    "hygiene.duplicate-block": 13,
+    "hygiene.marker": 1,
+    "hygiene.test-hook": 16
+  }
+}
