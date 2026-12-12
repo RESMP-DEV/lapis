@@ -58,13 +58,13 @@ COUNTED_SUFFIXES = frozenset(
 # The files that were above the threshold when the budget was introduced, with
 # the ceiling each one may not exceed. `python3 scripts/check_loc.py --tighten`
 # rewrites the list to the counts the tree has today.
-# Measured from the tree on 2026-12-08.
+# Measured from the tree on 2026-12-11.
 GRANDFATHERED: dict[str, int] = {
     "apps/desktop/qml/Main.qml": 4505,
     "apps/desktop/qml/Settings.qml": 1358,
     "apps/desktop/qml/Transcript.qml": 4046,
     "apps/desktop/src/config.cpp": 1491,
-    "apps/desktop/src/live_connection.cpp": 1201,
+    "apps/desktop/src/live_connection.cpp": 1194,
     "apps/desktop/src/next_prompt.cpp": 1740,
     "apps/desktop/src/next_prompt.py": 2451,
     "apps/desktop/src/terminal_surface.cpp": 1793,
@@ -76,7 +76,7 @@ GRANDFATHERED: dict[str, int] = {
     "apps/desktop/tests/config_test.cpp": 1534,
     "apps/desktop/tests/next_prompt_test.cpp": 1896,
     "apps/desktop/tests/remote_thread_test.cpp": 1094,
-    "apps/desktop/tests/terminal_input_test.cpp": 2208,
+    "apps/desktop/tests/terminal_input_test.cpp": 2004,
     "apps/desktop/tests/transcript_capture.cpp": 3517,
     "apps/desktop/tests/transcript_test.cpp": 3361,
     "apps/desktop/tests/ui_preview_test.cpp": 4274,
@@ -84,7 +84,7 @@ GRANDFATHERED: dict[str, int] = {
     "apps/desktop/tests/workspace_test.cpp": 8401,
     "apps/ios/Lapis/Models.swift": 1040,
     "apps/remote/lapis_remote.py": 3348,
-    "scripts/check_cli_launch.py": 2030,
+    "scripts/check_cli_launch.py": 2021,
     "scripts/check_ios_remote.py": 1057,
     "scripts/grok_review.py": 1059,
     "scripts/next_prompt_eval.py": 1096,

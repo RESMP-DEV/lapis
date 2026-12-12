@@ -409,6 +409,11 @@ if(BUILD_TESTING)
     # 45 s keeps 2.6x that floor.
     set_tests_properties(terminal-input PROPERTIES TIMEOUT 45 RESOURCE_LOCK "qt_gui" ENVIRONMENT
         "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
+    add_executable(lapis_terminal_paste_tests tests/terminal_paste_test.cpp)
+    target_link_libraries(lapis_terminal_paste_tests PRIVATE lapis_project_options lapis_desktop_core)
+    add_test(NAME terminal-paste COMMAND lapis_terminal_paste_tests ${lapis_gui_test_mode})
+    set_tests_properties(terminal-paste PROPERTIES TIMEOUT 45 RESOURCE_LOCK "qt_gui" ENVIRONMENT
+        "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
     add_executable(lapis_terminal_render_tests tests/terminal_render_test.cpp)
     target_link_libraries(lapis_terminal_render_tests PRIVATE lapis_project_options lapis_desktop_core)
     # Native Vulkan pixels need a shown window: only with LAPIS_NATIVE_GUI_TESTS.
@@ -423,7 +428,8 @@ if(BUILD_TESTING)
         add_test(NAME terminal-keys-mac COMMAND lapis_terminal_keys_mac_tests)
         # A shared NSApplication can surface in the Dock: on request only.
         set_tests_properties(terminal-keys-mac PROPERTIES TIMEOUT 20 LABELS "screen")
-        foreach(test_target IN ITEMS lapis_ui_preview_tests lapis_terminal_input_tests)
+        foreach(test_target IN ITEMS lapis_ui_preview_tests lapis_terminal_input_tests
+            lapis_terminal_paste_tests)
             target_sources(${test_target} PRIVATE tests/platform/window_activation.mm)
             target_link_libraries(${test_target} PRIVATE "-framework AppKit")
         endforeach()

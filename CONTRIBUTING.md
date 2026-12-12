@@ -1133,7 +1133,8 @@ and `native GUI only` means it is registered only with
 | `tools-ui` | Desktop-enabled, native GUI | The Tools pane rendering the status layer's real answers, including failure, timeout, missing, unprobed and stale states |
 | `ui-preview` | Desktop-enabled, offscreen by default | Qt reload, screen selection, passive attention, modal response ownership, draft/IME preservation, input and render lifecycle |
 | `appearance-input` | Desktop-enabled, offscreen by default | Configured settings shortcut, modal focus, all theme/layout/density controls, persistence and shortcut reload |
-| `terminal-input` | Desktop-enabled, offscreen by default | Qt composition commit/cancel, replacement rejection, paste and focus/document/history/disconnect ownership |
+| `terminal-input` | Desktop-enabled, offscreen by default | Qt composition commit/cancel, replacement rejection and focus/document/history/disconnect ownership |
+| `terminal-paste` | Desktop-enabled, offscreen by default | Long pastes keep their raw bytes in one request, a service refusal is reported without losing the connection, an oversized paste names its real limit, a lost receipt reports uncertainty instead of replaying, and refused keystrokes, IME commits and pastes report why |
 | `terminal-render` | Desktop-enabled, native GUI only | Real Qt Vulkan pixel regressions for cell background grids, wide/combining characters, fallback/RTL text, styles/decorations, actual Ghostty resize, cursor placement and clearing |
 | `terminal-keys-mac` | Desktop-enabled, macOS | AppKit local key monitor, logical layout keys and teardown using the process's own event queue; no focus or cursor changes |
 
