@@ -337,6 +337,13 @@ if(BUILD_TESTING)
     target_link_libraries(lapis_config_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME config COMMAND lapis_config_tests)
     set_tests_properties(config PROPERTIES TIMEOUT 20)
+    # The keybinding budget counts only bindings that reach the window.
+    add_executable(lapis_config_budget_tests tests/config_budget_test.cpp)
+    target_link_libraries(lapis_config_budget_tests PRIVATE lapis_project_options
+        lapis_desktop_core)
+    add_test(NAME config-budget COMMAND lapis_config_budget_tests)
+    set_tests_properties(config-budget PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The shortcut registry and the config's contract with it: one table of
     # keys, and only the window's own actions configurable.
     add_executable(lapis_shortcut_registry_tests tests/shortcut_registry_test.cpp)
