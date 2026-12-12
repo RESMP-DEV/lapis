@@ -190,6 +190,16 @@ void check_store() {
     require(::symlink(QFile::encodeName(root).constData(), QFile::encodeName(linked).constData()) ==
             0);
     rejects([&] { HistoryStore invalid(linked, first, limits); });
+    // A history file with a second link is not private either: another name
+    // can still reach its bytes, so the store refuses to open it.
+    {
+        const auto shared = store.append(snapshot);
+        const auto alias = root + QLatin1Char('/') + first + QStringLiteral("/alias.seg");
+        require(::link(QFile::encodeName(segment_of(root, first, shared)).constData(),
+                       QFile::encodeName(alias).constData()) == 0);
+        rejects([&] { static_cast<void>(HistoryStore(root, first, limits).stats()); });
+        require(QFile::remove(alias));
+    }
     // Real short-write failure under a per-process file-size quota. This is
     // EFBIG, not a claim that the host filesystem itself ran out of blocks.
     const auto preserved = store.append(snapshot);

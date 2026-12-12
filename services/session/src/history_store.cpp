@@ -70,7 +70,7 @@ posix::UniqueFd private_file(const QString& path, int flags) {
                static_cast<int>(static_cast<unsigned int>(flags) | O_CLOEXEC | O_NOFOLLOW), 0600));
     struct stat status{};
     if (!fd || ::fstat(fd.get(), &status) != 0 || !S_ISREG(status.st_mode) ||
-        status.st_uid != ::getuid() || (status.st_mode & 0077U) != 0)
+        status.st_uid != ::getuid() || status.st_nlink != 1 || (status.st_mode & 0077U) != 0)
         fail("History file is not a private regular file");
     return fd;
 }
