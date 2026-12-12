@@ -1,6 +1,9 @@
 # Keys
 
-These are the macOS defaults. Linux uses Control-Shift in place of Command.
+These are the macOS defaults. On Linux the window's own keys use Control-Shift
+in place of Command; the terminal's and the thread's keys keep Meta and list a
+Control chord beside it, and closing or minimizing the window stays unbound
+because there is no dock to bring a closed window back.
 Every binding can be changed in [config](config.md), and Settings lists them
 all under Keys. Terminal Control chords stay with the agent.
 
@@ -34,6 +37,7 @@ all under Keys. Terminal Control chords stay with the agent.
 | Command-Left / Right | Start or end of the line |
 | Command-Backspace / Command-Delete | Delete to the line's start / end |
 | Command-hover, Command-click | Show, then open, a link, file or folder |
+| Option-Tab | Fill the bar with the suggestion, when Tab flow is on and one is offered |
 
 ## Visual view
 
@@ -47,6 +51,14 @@ These are the thread's own keys and are not configurable. See
 | Shift-Return | New line |
 | Escape | With nothing typed while the agent works, stop the turn; otherwise show this agent's terminal (as turning off its **Thread** switch does; the switch in the terminal's corner, or **Show thread for this agent** in Commands, brings the thread back) |
 | Tab | Take lapis's suggestion; again, with it unchanged, send it; on an empty bar, the next agent that needs you, its bar ready for Tab again. A held Tab repeats nothing |
+| Command-Left / Right, Control-A / E | Move to the line's start / end |
+| Command-Up / Down | Move to the text's start / end |
+| Option-Left / Right | Move back / forward one word |
+| Command-Backspace, Control-U | Delete back to the line's start |
+| Command-Delete, Control-K | Delete forward to the line's end |
+| Option-Backspace, Control-W | Delete back one word |
+| Option-Delete | Delete forward one word |
+| Command-C | Copy the selected text |
 
 ## Window
 
@@ -55,6 +67,7 @@ These are the thread's own keys and are not configurable. See
 | Command-Shift-P | Commands |
 | Command-comma | Settings |
 | Command-R | Reload `lapis.json` |
+| No key by default | Show or hide the agent previews (`togglePreviews`; bind it in [config](config.md)) |
 | Command-M | Minimize |
-| Command-Shift-W | Close the window (lapis keeps running) |
+| Command-Shift-W | Close the window (lapis keeps running; `detachWindow` is an older name for the same action) |
 | Command-Q | Quit, leaving agents running |
