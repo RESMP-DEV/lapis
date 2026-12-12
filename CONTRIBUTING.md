@@ -1094,10 +1094,16 @@ and `native GUI only` means it is registered only with
 | `media-actions` | Desktop-enabled | Mime data for drags and copies, Finder and open requests, saved copies and ink tone |
 | `transcript` | Desktop-enabled | The Claude transcript reader: records become items, tool results attach to their calls, unknown blocks stay visible and a file still being written is followed |
 | `transcript-clis` | Desktop-enabled | The readers for other CLIs against synthetic conversations: record types, folded turns, unknown records and a file still being written |
+| `transcript-table` | Desktop-enabled, offscreen | Markdown tables in the visual view: rows, alignment and a file that changes |
+| `transcript-picker` | Desktop-enabled, offscreen | The visual view's picker over a made-up conversation at a short height |
 | `transcript-switch` | Desktop-enabled | Switching agents in the visual view: an unread end shows at once, a keep budget drops the least recently shown, kept conversations follow their files and each keeps its place |
 | `transcript-keys` | Desktop-enabled, offscreen | The visual view's bar: Mac line editing and send keys, then exit |
 | `transcript-live` | Desktop-enabled, offscreen | The live work box against a made-up running turn: fixed height, steps opening, the running strip, the sent prompt's bubble, and the same in a swapped or kept thread |
 | `transcript-media` | Desktop-enabled, offscreen | A made-up reply's picture and file: click, drag out, right-click menu and its actions |
+| `visual-ui` | Desktop-enabled, offscreen | The visual view's production window: sidebar, bars, previews and the light and dark toggle |
+| `visual-new-session` | Desktop-enabled, offscreen | A Claude Code, Codex or agy agent opening on its thread before the CLI saves a file |
+| `visual-tab-flow` | Desktop-enabled, offscreen | Tab, Tab, Tab across three agents: the guess filled and logged, then sent, with the bar keeping the keyboard |
+| `visual-view-knob` | Desktop-enabled, offscreen | The per-agent Thread switch, Commands' Show terminal and Show thread, and Command-Shift-P |
 | `cell-shapes` | Desktop-enabled | Block, box and quadrant geometry |
 | `harness-models` | Desktop-enabled | Model discovery, parsing, defaults and result bounds |
 | `next-prompt` | Desktop-enabled | Predicting the next prompt for an agent that finished a turn: reading the conversation, concurrent contexts, provider routes and saved entries |
@@ -1113,12 +1119,16 @@ and `native GUI only` means it is registered only with
 | `workspace-local-codex` | Desktop-enabled, offscreen | A stand-in `codex` through the real service: notify turns ping once, no hook bytes on screen, the person's own notify still runs, the thread is saved and a restart resumes it |
 | `workspace-sidebar` | Desktop-enabled, offscreen | The sidebar's walk and category colours; no process or window |
 | `workspace-visual-files` | Desktop-enabled, offscreen | The visual view's files, with stand-in processes and a restore through the real session service |
+| `workspace-agent-links` | Desktop-enabled, offscreen | Links that name an agent, and a registry with the retired homeAgent pin |
+| `workspace-agent-view` | Desktop-enabled, offscreen | An agent's own view (its Thread switch) saved with it and read back |
+| `workspace-closing` | Desktop-enabled, offscreen | Instant close, a failed close returning and a relaunch mid-close, with stand-in CLIs under the real session service |
 | `sound-decode` | Desktop-enabled, macOS | Native WAV decode of the two chimes and rejection of invalid audio data; no playback |
 | `live-connection` | Desktop-enabled | Screen-before-input, attention identity and refusals, explicit reconnect/discovery, lost/stale snapshots and legacy-server rejection |
+| `remote-thread` | Desktop-enabled, offscreen | A Claude Code agent over a stand-in ssh: mirrored rows by offset, a killed helper resuming, truncation resetting the mirror, a `/clear` moving it, missing python3, a password prompt and a lost connection keeping the cached thread |
 | `interaction-log` | Desktop-enabled, offscreen | The private interaction log: settings and limits, secret prompts, sampled pointer moves, rotation and withheld credentials |
 | `config` | Desktop-enabled | Theme and density selection, validation of unknown names and persistence back to the config file |
-| `factory` | Desktop-enabled, offscreen | The factory view's model: the judge's file, the stage rules, the orchestrator choice, citation links and the workspace requests |
-| `factory-ui` | Desktop-enabled, offscreen | The factory view in the production window: the visual bar's toggle, the orchestrator's thread, the gate strip, drilling into a worker and back |
+| `config-budget` | Desktop-enabled, offscreen | The keybinding budget counts only the bindings a config accepts, so many refused names cannot spend it; no window is involved |
+| `shortcut-registry` | Desktop-enabled, offscreen | Every action's name, label, scope and default keys from one registry, with only the window's own actions configurable |
 | `tool-status` | Desktop-enabled | The tool status layer over the canonical harness catalog: bounded probe answers, expiry to stale and re-asking one harness |
 | `tools-ui` | Desktop-enabled, native GUI | The Tools pane rendering the status layer's real answers, including failure, timeout, missing, unprobed and stale states |
 | `ui-preview` | Desktop-enabled, offscreen by default | Qt reload, screen selection, passive attention, modal response ownership, draft/IME preservation, input and render lifecycle |
