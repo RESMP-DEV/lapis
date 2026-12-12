@@ -219,8 +219,27 @@ async def capture_desktop(args, service, receipt):
     receipt["desktop_capture"] = str(args.capture)
 
 
-@contextlib.contextmanager
-def model_endpoint(args):
+def stop_fake_model(models):
+    """Stop the scripted model, and say so when it will not die.
+
+    Called off the event loop, so its bounded waits can neither block the loop
+    nor outlive ``asyncio.timeout(args.timeout)``. Terminate, then kill, then
+    give up: a process that ignores SIGKILL is reported, not waited for.
+    """
+    models.terminate()
+    try:
+        models.wait(timeout=5)
+        return
+    except subprocess.TimeoutExpired:
+        models.kill()
+    try:
+        models.wait(timeout=5)
+    except subprocess.TimeoutExpired as expired:
+        raise RuntimeError("fake model did not exit after SIGKILL") from expired
+
+
+@contextlib.asynccontextmanager
+async def model_endpoint(args):
     """The router URL, or a scripted loopback model with --fake-model."""
     if not args.fake_model:
         yield ROUTER_URL
@@ -246,20 +265,25 @@ def model_endpoint(args):
         deadline = time.monotonic() + 10
         while not ready.exists() and models.poll() is None:
             require(time.monotonic() < deadline, "fake model did not listen")
-            time.sleep(0.05)
+            # Await instead of sleeping so the probe's own timeout can still
+            # interrupt a model that never listens.
+            await asyncio.sleep(0.05)
         require(models.poll() is None, "fake model exited")
         yield f"http://127.0.0.1:{json.loads(ready.read_text())['port']}"
     finally:
-        models.terminate()
+        # A teardown failure must not hide the error that brought us here, and
+        # must reach the caller when nothing else did.
+        pending = sys.exc_info()[1]
         try:
-            models.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            models.kill()
-            models.wait()
+            await asyncio.to_thread(stop_fake_model, models)
+        except RuntimeError as cleanup:
+            if pending is None:
+                raise
+            print(f"fake model cleanup failed: {cleanup}", file=sys.stderr)
 
 
 async def exercise(args, receipt):
-    with model_endpoint(args) as url:
+    async with model_endpoint(args) as url:
         await exercise_with(args, receipt, url)
 
 
