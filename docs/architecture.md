@@ -123,6 +123,13 @@ is unpromoted rather than forbidden. [Deferred work](#deferred-work) carries
 the capabilities this plan does not pursue, and its entries keep their own
 gate.
 
+Lapis is not release-driven right now. No release is being prepared, and the
+tier below records what a release would need instead of gating what is worked
+next: a session closes out correctness, cleanup and open review findings
+without starting an item here, and the tier is re-read before release work is
+scheduled. Each dependency still names what its item waits on, so no item is
+promoted by being skipped.
+
 ### Blocks the current release
 
 | Item | Difficulty | Release relevance | Dependencies |
