@@ -12,6 +12,29 @@ from unittest.mock import patch
 from scripts import check_cpp
 
 
+class SuiteOutcomeTests(unittest.TestCase):
+    """A disabled suite must not be mistaken for one that ran."""
+
+    def test_disabled_suite_did_not_run(self):
+        for status in ("***Disabled***", "Disabled", "***Disabled***   2. next-prompt"):
+            with self.subTest(status=status):
+                self.assertFalse(check_cpp._suite_ran(status))
+
+    def test_skip_and_missing_outcome_did_not_run(self):
+        for status in (None, "", "Not Run", "***Skipped***   3. workspace"):
+            with self.subTest(status=status):
+                self.assertFalse(check_cpp._suite_ran(status))
+
+    def test_reported_outcome_ran(self):
+        for status in (
+            "Passed   0.12 sec",
+            "Failed   1.00 sec",
+            "***Timeout***   5.0 sec",
+        ):
+            with self.subTest(status=status):
+                self.assertTrue(check_cpp._suite_ran(status))
+
+
 class VerificationRunnerTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

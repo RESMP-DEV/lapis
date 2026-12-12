@@ -288,6 +288,33 @@ void appendFailureLeavesTheLogUnchanged() {
 
 // Looked at and left: an agent whose finished turn the person stayed on is
 // parked until it next begins to wait, so Tab passes it over.
+void rotationsInOneTickKeepEveryArchive() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "temporary directory for the ranker log");
+    const QDir dir(directory.path());
+    const TabRanker ranker(directory.path());
+    const auto work = agent("w", 3, "job");
+    const auto games = agent("g", 3, "games");
+    const QByteArray filler(4 * 1024 * 1024 + 1024, 'x');
+    const auto fill = [&] {
+        QFile log(dir.filePath(QStringLiteral("tab_away.jsonl")));
+        require(log.open(QIODevice::WriteOnly | QIODevice::Append), "append to the ranker log");
+        require(log.write(filler) == filler.size(), "fill the ranker log");
+    };
+    // The first rotation only moves the log aside; each later one archives the
+    // previous file, and all three happen inside one clock tick.
+    for (int rotation = 0; rotation < 3; ++rotation) {
+        fill();
+        ranker.recordChoice({work, games}, 0, true);
+    }
+    int archives = 0;
+    for (const auto& name : dir.entryList(QDir::Files, QDir::Name))
+        if (name.startsWith(QStringLiteral("tab_away.jsonl.")) &&
+            name != QStringLiteral("tab_away.jsonl.1"))
+            ++archives;
+    require(archives >= 2, "rotations inside one clock tick keep both archives");
+}
+
 void parkedAgentsWaitForTheirNextTurn() {
     Workspace workspace(WorkspaceMode::fixture);
     workspace.setParkAfterMsForTesting(30);
@@ -334,6 +361,7 @@ int main(int argc, char** argv) {
         tabAwayChoosesOnlyAgentsWaitingOnYou();
         tabAwayPutsWorkFirst();
         appendFailureLeavesTheLogUnchanged();
+        rotationsInOneTickKeepEveryArchive();
         std::cout << "tab ranker tests passed\n";
         return 0;
     } catch (const std::exception& error) {

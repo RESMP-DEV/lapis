@@ -369,7 +369,9 @@ class WireClient:
         while time.monotonic() < deadline:
             kind, data = self.receive(max(0.01, deadline - time.monotonic()))
             if kind == STATUS:
-                require(len(data) > 1 and 1 <= data[0] <= 4, "Invalid status")
+                # The protocol carries a one-byte status with an optional
+                # message, so an empty message is valid here.
+                require(len(data) >= 1 and 1 <= data[0] <= 4, "Invalid status")
                 return data[1:].decode("utf-8")
             require(kind == SNAPSHOT, "Unexpected frame before status")
         raise CheckError("Status deadline expired")

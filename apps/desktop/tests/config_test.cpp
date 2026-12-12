@@ -348,13 +348,13 @@ void default_settings_chords_are_shared() {
             "only Shift with punctuation has a shifted form");
 }
 
-// Actions lapis no longer has. A lapis.json that still binds them loads as
-// before; the bindings reach nothing.
+// Actions lapis no longer has. A lapis.json that still binds them loads, each
+// retired name is named in the diagnostic, and the bindings reach nothing.
 constexpr std::array kRetiredActions{
     "nextAttention", "latestAttention", "searchAgents", "find",     "splitRight", "splitDown",
     "tileLeft",      "tileRight",       "tileUp",       "tileDown", "zoomTile"};
 
-void retired_actions_load_silently() {
+void retired_actions_are_diagnosed() {
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory for retired bindings");
     const QDir dir(directory.path());
@@ -1513,7 +1513,7 @@ int main(int argc, char** argv) {
         nonregular_config_paths_are_rejected();
         default_settings_chords_are_shared();
         navigation_defaults_preserve_terminal_editing();
-        retired_actions_load_silently();
+        retired_actions_are_diagnosed();
         configured_shortcuts_are_validated();
         unknown_names_are_rejected();
         malformed_values_fall_back();

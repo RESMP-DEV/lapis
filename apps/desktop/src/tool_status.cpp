@@ -141,12 +141,16 @@ void ToolStatus::startNext() {
                                      [&](const Running& job) { return job.process == process; });
                     if (found == running_.end() || found->timedOut)
                         return;
-                    note(found->id, Result{.resolved = process->program(),
-                                           .state = QStringLiteral("failed"),
-                                           .detail = process->errorString().left(kLongestDetail),
-                                           .checked = now()});
+                    const auto id = found->id;
                     process->deleteLater();
+                    // Erase before the signal: note() emits changed(), and a
+                    // slot that re-enters refresh() can grow running_ and
+                    // invalidate this iterator.
                     running_.erase(found);
+                    note(id, Result{.resolved = process->program(),
+                                    .state = QStringLiteral("failed"),
+                                    .detail = process->errorString().left(kLongestDetail),
+                                    .checked = now()});
                     startNext();
                 });
         connect(job.process, &QProcess::finished, this,

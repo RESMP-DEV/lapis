@@ -34,7 +34,7 @@
       "result": "PASS on 2.1.302 in 6.3 s, all 8 checks: unsupported decision rejected with the attachment kept; same child and pending notice after detach/reattach; observer diagnostic refreshed; terminal answer retired the question and the turn completed; permission stayed terminal-only; new prompt retired the prior advisory; AskUserQuestion had its exact tool ID; fresh permission attention after /clear. Global Claude settings unchanged. The scripted model only chooses the tool calls; the hooks, terminal and service are the real ones."
     }
   ],
-  "not_run": [
+  "limitations": [
     "scripts/check_claude_hooks.py against a real model provider (the 127.0.0.1:3456 router), which this Mac does not run"
   ]
 }

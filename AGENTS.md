@@ -87,7 +87,11 @@ Before ending, record the next such item in the task ledger, that is the
 session's work record, and either start it or name the concrete blocker that
 stops it. A blocker is a real external dependency such as a credential, a
 physical reboot, or serialized interactive time; effort and turn count never
-block.
+block. Lapis is not release-driven right now, so that tier records what a
+release would need instead of gating what is worked next: while that stands, a
+session records the next such item and the reason it waits instead of starting
+it, and reads the note under the priority triage before treating a tier item as
+the next thing to start.
 </closeout_discipline>
 
 ## Task sizing and independent PRs

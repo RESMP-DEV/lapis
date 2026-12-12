@@ -162,11 +162,18 @@ void TabRanker::record(QJsonObject event) const {
         // thing here that cannot be regenerated: the previous file is
         // archived under its date, never deleted.
         const auto previous = log_path_ + QStringLiteral(".1");
-        if (QFile::exists(previous) &&
-            !QFile::rename(previous, log_path_ + QDateTime::currentDateTimeUtc().toString(
-                                                     QStringLiteral("'.'yyyyMMdd-HHmmss")))) {
-            qWarning() << "Tab ranker: cannot archive the previous log";
-            return;
+        if (QFile::exists(previous)) {
+            // Two rotations inside one clock tick must not replace each other,
+            // so the archive takes the next free name under its date.
+            const auto stamp =
+                QDateTime::currentDateTimeUtc().toString(QStringLiteral("'.'yyyyMMdd-HHmmss-zzz"));
+            auto archived = log_path_ + stamp;
+            for (int attempt = 1; QFile::exists(archived); ++attempt)
+                archived = log_path_ + stamp + QStringLiteral("-") + QString::number(attempt);
+            if (!QFile::rename(previous, archived)) {
+                qWarning() << "Tab ranker: cannot archive the previous log";
+                return;
+            }
         }
         if (!file.rename(previous)) {
             qWarning() << "Tab ranker: cannot rotate the log";

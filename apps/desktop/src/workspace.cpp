@@ -170,8 +170,8 @@ constexpr std::string_view kPreviewPalette =
 
 Workspace::~Workspace() {
     // Destroying the desktop must not leave a half-finished installer or a
-    // queued callback touching the dead Workspace. QProcess would kill only
-    // its direct child; force-kill the updater's whole process group here.
+    // queued callback touching the dead Workspace or the CliUpdater: QProcess
+    // would kill only its direct child, so force-kill the whole group here.
     QList<QPointer<QProcess>> processes;
     for (const auto& update : std::as_const(cli_updates_))
         processes << update.process;
@@ -181,7 +181,7 @@ Workspace::~Workspace() {
     for (const auto& process : processes) {
         if (process.isNull())
             continue;
-        QObject::disconnect(process, nullptr, this, nullptr);
+        QObject::disconnect(process, nullptr, nullptr, nullptr);
         static_cast<UpdaterProcess*>(process.data())->stopGroup();
         process->deleteLater();
     }

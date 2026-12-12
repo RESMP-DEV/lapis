@@ -95,7 +95,11 @@ or `lightTheme` and the window's from `darkWindowTheme` or `lightWindowTheme`,
 each your last choice of that kind; terminals keep their own colors. A
 thread theme is light when its name ends in `-light`; of the window themes,
 `daylight` is light. Choosing a theme of the other kind switches the mode to
-that kind. `theme` and the top-level `theme` record what shows now. A file
+that kind. The window themes are `lapis`, `graphite`, `daylight`, `solarized`,
+`amber`, `contrast` and `oled`; an unknown name, or one of the other kind,
+falls back to the recorded top-level `theme`, or to `lapis` for the dark slot
+and `daylight` for the light one when that theme is of the other kind. `theme`
+and the top-level `theme` record what shows now. A file
 without `appearance` shows what it did before, as dark or light by its thread
 theme. While a thread covers the stage, the sidebar and the frames around the
 stage follow the thread's theme rather than the window's.

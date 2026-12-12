@@ -239,7 +239,7 @@ constexpr std::array<Theme, 7> kThemes = {{
 constexpr qsizetype kMaximumFontFamilyLength = 128;
 
 void append_diagnostic(QString* diagnostic, const QString& message) {
-    *diagnostic = diagnostic->isEmpty() ? message : *diagnostic + '\n' + message;
+    diagnostic->append(diagnostic->isEmpty() ? message : QLatin1Char('\n') + message);
 }
 
 // A family is an opaque name matched by the font system later; reject only
@@ -521,10 +521,8 @@ bool Config::load() {
     const QJsonObject keys = root.value(QStringLiteral("keybindings")).toObject();
     int applied = 0;
     const auto& registry = shortcut_registry();
-    for (auto it = keys.begin(); it != keys.end() && applied < kMaximumActions; ++it, ++applied) {
-        // The registry owns the names: only a window action can be
-        // configured, and a name lapis does not know is refused rather than
-        // kept, so the two exported views of a shortcut always agree.
+    for (auto it = keys.begin(); it != keys.end() && applied < kMaximumActions; ++it) {
+        // Only a binding that lands spends the budget; an unknown name is refused.
         const QString id = it.key();
         const auto action =
             std::find_if(registry.cbegin(), registry.cend(),
@@ -542,8 +540,10 @@ bool Config::load() {
             continue;
         }
         const QStringList sequences = normalise(it.value(), &diagnostic_, id);
-        if (!sequences.isEmpty())
-            bindings_.insert(id, sequences);
+        if (sequences.isEmpty())
+            continue;
+        bindings_.insert(id, sequences);
+        ++applied;
     }
     const QString requested_theme = root.value(QStringLiteral("theme")).toString();
     if (requested_theme.isEmpty()) {

@@ -1,16 +1,75 @@
 """Behavioral boundaries for Claude's live qualification harness."""
 
+import asyncio
 import json
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_claude_hooks
 from check_cli_launch import CheckError
 from check_claude_hooks import SUPPORTED_VERSION, main, stable_notice, terminal_notice
 from probe_claude_failure_hooks import SUPPORTED_VERSION as FAILURE_SUPPORTED_VERSION
+
+
+class FakeModelLifetimeTests(unittest.TestCase):
+    """The scripted model must not outlive the probe's own bound."""
+
+    def test_router_endpoint_starts_no_model_process(self):
+        args = types.SimpleNamespace(fake_model=False)
+
+        async def enter():
+            async with check_claude_hooks.model_endpoint(args) as url:
+                return url
+
+        self.assertEqual(asyncio.run(enter()), check_claude_hooks.ROUTER_URL)
+
+    def test_teardown_stops_waiting_after_kill(self):
+        class Stubborn:
+            def __init__(self):
+                self.terminated = 0
+                self.killed = 0
+
+            def terminate(self):
+                self.terminated += 1
+
+            def kill(self):
+                self.killed += 1
+
+            def wait(self, timeout=None):
+                raise check_claude_hooks.subprocess.TimeoutExpired("stubborn", timeout)
+
+        stubborn = Stubborn()
+        with self.assertRaises(RuntimeError):
+            check_claude_hooks.stop_fake_model(stubborn)
+        self.assertEqual(stubborn.terminated, 1)
+        self.assertEqual(stubborn.killed, 1)
+
+    def test_teardown_is_a_plain_call_that_returns_nothing(self):
+        class Obedient:
+            terminated = 0
+
+            def terminate(self):
+                self.terminated += 1
+
+            def kill(self):
+                raise AssertionError("an obedient model is never killed")
+
+            def wait(self, timeout=None):
+                return 0
+
+        model = Obedient()
+        self.assertIsNone(check_claude_hooks.stop_fake_model(model))
+        self.assertEqual(model.terminated, 1)
+
+    def test_missing_claude_path_fails_through_the_parser(self):
+        with self.assertRaises(SystemExit) as stopped:
+            main(["--claude", "/nonexistent/claude"])
+        self.assertEqual(stopped.exception.code, 2)
 
 
 class NoticeTests(unittest.TestCase):
