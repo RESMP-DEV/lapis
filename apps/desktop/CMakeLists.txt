@@ -47,6 +47,7 @@ add_library(lapis_desktop_core STATIC
     src/platform/updater_process.cpp src/platform/updater_process.hpp
     src/platform/published_task.hpp
     src/terminal_surface.cpp src/terminal_surface.hpp
+    src/terminal_surface_selection.cpp src/terminal_surface_internal.hpp
     src/terminal_links.cpp src/terminal_links.hpp
     src/terminal_surface_paint.cpp src/terminal_surface_paint.hpp
     src/cell_shapes.cpp src/cell_shapes.hpp

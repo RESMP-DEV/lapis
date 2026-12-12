@@ -67,7 +67,7 @@ GRANDFATHERED: dict[str, int] = {
     "apps/desktop/src/live_connection.cpp": 1194,
     "apps/desktop/src/next_prompt.cpp": 1740,
     "apps/desktop/src/next_prompt.py": 2451,
-    "apps/desktop/src/terminal_surface.cpp": 1793,
+    "apps/desktop/src/terminal_surface.cpp": 1382,
     "apps/desktop/src/transcript.cpp": 3535,
     "apps/desktop/src/transcript.hpp": 1266,
     "apps/desktop/src/transcript_math.cpp": 1350,
