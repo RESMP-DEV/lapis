@@ -4,7 +4,7 @@
   "max_receipt_age_hours": 24,
   "receipt_age_basis": "24 hours, matching the input-to-frame freshness window in scripts/performance_budget.json.",
   "headroom": "Every threshold is the measured tail times 1.4, rounded up to the next 0.5 ms. That is the roughly 40 percent headroom scripts/performance_budget.json keeps over its measured input-to-frame runs, plus the rounding the sub-3 ms dispatch tails need.",
-  "observed_basis": "One run of the eight-session workload, recorded in evidence/eight-session-workload-receipt.json (source revision 4c7d87a7, source clean, recorded 2026-12-09). Measured tails in ms: switch dispatch agent key 1.65 / 5.70 / 5.99, category key 5.17 / 5.77 / 5.92; switch frame agent key 8.74 / 33.49 / 34.31, category key 28.53 / 33.62 / 35.03; history page frame 11.09 / 19.26 / 20.14; history return frame 8.31 / 12.04 / 13.46. Sample counts: agent key 300, category key 75, history page 600, history return 300, with zero frame timeouts and zero unavailable history pages.",
+  "observed_basis": "One run of the eight-session workload, recorded in evidence/eight-session-workload-receipt.json (source revision d4fffaf8, source clean, recorded 2026-12-12). Measured tails in ms: switch dispatch agent key 1.64 / 5.51 / 5.97, category key 5.18 / 6.01 / 6.60; switch frame agent key 8.79 / 34.16 / 35.29, category key 29.18 / 36.61 / 37.76; history page frame 10.17 / 19.52 / 20.56; history return frame 8.45 / 12.16 / 13.48. Sample counts: agent key 300, category key 75, history page 600, history return 300, with zero frame timeouts and zero unavailable history pages.",
   "measured_in": "python3 scripts/eight_session_workload.py; checked with python3 scripts/check_switch_frame_budget.py evidence/eight-session-workload-receipt.json or just switch-frame-budget",
   "path_convention": "Each metric names a dotted path into the receipt: distribution holds the p50/p95/p99 values, sample_count holds the number of samples behind them, and the timeouts counter beside sample_count must be zero.",
   "metrics": [
@@ -29,7 +29,7 @@
       "max_ms": {
         "p50_ms": 7.5,
         "p95_ms": 8.5,
-        "p99_ms": 8.5
+        "p99_ms": 9.5
       }
     },
     {
@@ -40,8 +40,8 @@
       "min_samples": 300,
       "max_ms": {
         "p50_ms": 12.5,
-        "p95_ms": 47.0,
-        "p99_ms": 48.5
+        "p95_ms": 48.0,
+        "p99_ms": 49.5
       }
     },
     {
@@ -51,9 +51,9 @@
       "sample_count": "measured.distributions.categoryKey.n",
       "min_samples": 75,
       "max_ms": {
-        "p50_ms": 40.0,
-        "p95_ms": 47.5,
-        "p99_ms": 49.5
+        "p50_ms": 41.0,
+        "p95_ms": 51.5,
+        "p99_ms": 53.0
       }
     },
     {
@@ -63,9 +63,9 @@
       "sample_count": "measured.distributions.historyPage.n",
       "min_samples": 600,
       "max_ms": {
-        "p50_ms": 16.0,
-        "p95_ms": 27.0,
-        "p99_ms": 28.5
+        "p50_ms": 14.5,
+        "p95_ms": 27.5,
+        "p99_ms": 29.0
       }
     },
     {
@@ -76,7 +76,7 @@
       "min_samples": 300,
       "max_ms": {
         "p50_ms": 12.0,
-        "p95_ms": 17.0,
+        "p95_ms": 17.5,
         "p99_ms": 19.0
       }
     }
