@@ -171,6 +171,18 @@ void kept_rows_the_screen_shows_again_belong_to_it() {
     require(blank.archived() == 2, "a blank row on both sides is not taken for a repeat");
 }
 
+void a_page_that_moved_drops_its_old_placement() {
+    // The archive was trimmed while this browse was open, so the same page
+    // arrives at a new first row. The strip must not hold it at two keys.
+    HistoryStrip strip(rows_of(6, {"s0", "s1"}), 6);
+    strip.addPage(rows_of(6, {"h4", "h5"}, 4), 7);
+    require(strip.pages() == 1, "the first placement is kept");
+    strip.addPage(rows_of(6, {"h4", "h5"}, 2), 7);
+    require(strip.pages() == 1, "a page that moved is held twice");
+    strip.moveTo(2);
+    require(view_rows(strip) == Rows({"h4", "h5"}), "the view shows the page at its new placement");
+}
+
 void pages_without_seam_evidence_stay_unsettled() {
     // Rows 0 and 1 are known, but every plausible overlap starts at rows 4
     // and 5. The distant page cannot settle a seam it never reached.
@@ -263,6 +275,7 @@ int main() {
         pages_that_do_not_say_where_they_sit_go_on_top();
         kept_rows_the_screen_shows_again_belong_to_it();
         pages_without_seam_evidence_stay_unsettled();
+        a_page_that_moved_drops_its_old_placement();
         many_screens_stay_and_the_furthest_go_first();
         neighbours_are_fetched_ahead();
     } catch (const std::exception& error) {

@@ -100,6 +100,15 @@ void HistoryStrip::addPage(session::TerminalSnapshot page, std::uint64_t id) {
     const auto first = static_cast<std::uint64_t>(page.history.viewport_offset);
     if (first >= archived_)
         return; // archived after browsing began: below the screen kept here
+    // The archive may be trimmed while a browse is open, so the same page can
+    // arrive at a new first row. Drop the stale placement rather than holding
+    // one page at two keys.
+    if (id != 0)
+        for (auto item = pages_.begin(); item != pages_.end(); ++item)
+            if (item->second.id == id && item->first != first) {
+                pages_.erase(item);
+                break;
+            }
     pages_.insert_or_assign(first, Page{id, std::move(page)});
     if (!seam_settled_)
         settleSeam();
