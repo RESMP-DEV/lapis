@@ -35,7 +35,7 @@
       "result": "PASS on 2.1.303 in 0.712 s: PostToolUseFailure observed; StopFailure not observed for the print-mode HTTP 400, as on 2.1.280 and 2.1.302."
     }
   ],
-  "not_run": [
+  "limitations": [
     "scripts/check_claude_hooks.py against a real model provider (the 127.0.0.1:3456 router), which this Mac does not run",
     "scripts/check_restore.py: not rerun for a bug-fix-only release; last passed on 2.1.302 (see evidence/claude-code-2.1.302-review.json)"
   ]
