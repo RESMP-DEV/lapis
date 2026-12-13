@@ -1,6 +1,7 @@
 #ifndef LAPIS_DESKTOP_WORKSPACE_LAUNCH_HPP
 #define LAPIS_DESKTOP_WORKSPACE_LAUNCH_HPP
 
+#include "agent_request.hpp"
 #include "harness_catalog.hpp"
 #include "launch_spec.hpp"
 
@@ -15,8 +16,6 @@
 #include <utility>
 
 namespace lapis::desktop {
-
-struct AgentRequest;
 
 // One approval mode and the label its pickers show.
 struct ApprovalModeEntry {

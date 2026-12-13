@@ -9,6 +9,7 @@
 #include "transport/local_protocol.hpp"
 #include "workspace.hpp"
 #include "workspace_control.hpp"
+#include "workspace_test_support.hpp"
 
 #include <QCoreApplication>
 #include <QDataStream>
@@ -57,16 +58,18 @@ namespace {
 using lapis::desktop::Workspace;
 using lapis::desktop::WorkspaceMode;
 using lapis::desktop::WorkspaceOptions;
+// The fixtures the workspace suites that start real agents share.
+using lapis::desktop::tests::closedFully;
+using lapis::desktop::tests::require;
+using lapis::desktop::tests::screenText;
+using lapis::desktop::tests::waitFor;
+using lapis::desktop::tests::writeExecutable;
 // These fixtures simulate an independently observed adapter record.
 void writeObservedResume(const QString& endpoint, lapis::session::ResumeRecord record) {
     record.source = lapis::session::ResumeSource::observer;
     lapis::session::write_resume_record(endpoint, record);
 }
 
-void require(bool condition, const char* message) {
-    if (!condition)
-        throw std::runtime_error(message);
-}
 void explicitAgentIdentity() {
     QTemporaryDir directory;
     require(directory.isValid(), "private explicit-attach directory");
@@ -799,20 +802,6 @@ void submittedAttentionKeepsItsDisplayToken() {
             "an uncertain consumed response stays held by the same request");
 }
 
-bool waitFor(const std::function<bool()>& condition, int milliseconds) {
-    QElapsedTimer clock;
-    clock.start();
-    while (!condition() && clock.elapsed() < milliseconds) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(5);
-    }
-    return condition();
-}
-// No agent listed and none still closing: every close has ended its process.
-bool closedFully(const Workspace& workspace) {
-    return workspace.agents().isEmpty() && workspace.closingAgentIds().isEmpty();
-}
-
 // A deliberate pause that always runs for the whole budget. The name states
 // that the wait is bounded and that the budget is a timeout, so a sleep
 // cannot hide inside a condition that never becomes true.
@@ -892,15 +881,6 @@ void writeRegistry(const QString& path, const QJsonObject& root) {
     require(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "open registry fixture");
     const auto bytes = QJsonDocument(root).toJson();
     require(file.write(bytes) == bytes.size(), "write registry fixture");
-}
-
-void writeExecutable(const QString& path, const QByteArray& body) {
-    QFile file(path);
-    require(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "write a fake executable");
-    require(file.write(body) == body.size(), "write the fake executable body");
-    file.close();
-    require(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner),
-            "make the fake executable executable");
 }
 
 // An agent that finishes a turn, or starts needing a response, while another
@@ -2222,18 +2202,6 @@ void agentsStartWithoutParentSessionMarkers() {
                     waitFor([&workspace] { return closedFully(workspace); }, 10000),
                 "marker fixture closes");
     }
-}
-
-QString screenText(const lapis::session::TerminalSnapshot& snapshot) {
-    QString text;
-    for (std::size_t index = 0; index < snapshot.cells.size(); ++index) {
-        const auto cell = snapshot.text(index);
-        text += cell.empty() ? QStringLiteral(" ")
-                             : QString::fromUcs4(cell.data(), static_cast<qsizetype>(cell.size()));
-        if ((index + 1) % snapshot.size.columns == 0)
-            text += QLatin1Char('\n');
-    }
-    return text;
 }
 
 // A view joined beside the desktop, as the phone gateway joins: the same agent

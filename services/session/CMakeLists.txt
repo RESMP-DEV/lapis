@@ -100,7 +100,7 @@ add_library(lapis_history STATIC src/history_store.cpp src/history_worker.cpp)
 target_link_libraries(lapis_history PRIVATE lapis_project_options lapis_session_platform
     PUBLIC lapis_local_protocol lapis_terminal Qt6::Core)
 target_include_directories(lapis_history PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-add_executable(lapis_session_service src/session_service.cpp)
+add_executable(lapis_session_service src/session_service.cpp src/service_options.cpp)
 target_link_libraries(lapis_session_service PRIVATE lapis_project_options
     lapis_session_platform lapis_session_launch lapis_terminal lapis_attention
     lapis_local_protocol lapis_pty_process lapis_history lapis_attention_journal

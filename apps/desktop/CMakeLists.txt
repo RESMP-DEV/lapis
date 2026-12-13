@@ -39,6 +39,7 @@ add_library(lapis_desktop_core STATIC
     src/agent_state.cpp src/agent_state.hpp
     src/harness_models.cpp src/harness_models.hpp
     src/attention_view.cpp
+    src/workspace_environment.cpp
     src/config.cpp src/config.hpp
     src/shortcut_registry.cpp src/shortcut_registry.hpp
     src/interaction_log.cpp src/interaction_log.hpp
@@ -57,6 +58,7 @@ add_library(lapis_desktop_core STATIC
     src/desktop_actions.cpp src/desktop_actions.hpp src/platform_desktop.hpp
     src/media_actions.cpp src/media_actions.hpp
     src/shell_environment.cpp src/shell_environment.hpp
+    src/launch_options.cpp src/launch_options.hpp
     src/tool_status.cpp src/tool_status.hpp
     src/app_window.cpp src/app_window.hpp
     src/transcript.cpp src/transcript.hpp src/transcript_parts.hpp

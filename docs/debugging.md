@@ -111,7 +111,7 @@ preview flags need the isolated preview, and `--smoke-input` is refused there.
 
 The session service reads `--session-id`, `--session-epoch`, `--codex`,
 `--claude`, `--size` and `--claude-hook`
-(`services/session/src/session_service.cpp:2306`), plus Codex's own
+(`services/session/src/service_options.cpp`), plus Codex's own
 `-c`/`--config` and `-p`/`--profile`, which it reads to find the notify hook
 that a profile layers in.
 
