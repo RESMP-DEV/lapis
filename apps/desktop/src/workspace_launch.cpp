@@ -378,9 +378,11 @@ QVariantList approvalModeChoices() {
                                    {QStringLiteral("label"), QObject::tr(entry.name)}});
     return choices;
 }
-// What one alias's words may hold, as the service reads them (its
-// shell_alias.cpp): more, and it would refuse every alias of the shell.
-constexpr qsizetype max_alias_words = 28;
+// What one alias's list of words may hold, as the service reads it (its
+// shell_alias.cpp): more, and it would refuse every alias of the shell. The
+// whole table of settings may be this large.
+constexpr qsizetype max_alias_words = 32;
+constexpr qsizetype max_alias_settings_bytes = qsizetype{64} * 1024;
 constexpr qsizetype max_alias_word_bytes = 4096;
 bool fits_alias(const QStringList& words) {
     return words.size() <= max_alias_words &&
@@ -404,7 +406,7 @@ QString alias_settings(const AliasSources& sources) {
         const auto approval = launch_mode(request, configured, sources.fallback_mode);
         const auto mode = modeArguments(harness.id, approval);
         QStringList args = configured;
-        if (!fits_alias(args + mode)) {
+        if (!fits_alias(args) || !fits_alias(mode)) {
             // The person's words are dropped rather than the mode.
             qWarning() << "A lapis Shell's" << harness.label
                        << "starts without the configured arguments: they do not fit an alias";
@@ -425,7 +427,16 @@ QString alias_settings(const AliasSources& sources) {
                          harness.id == QLatin1String("omp") ? sources.omp_overlay : QString()},
                         {QStringLiteral("nonce"), QString()}});
     }
-    return QString::fromUtf8(QJsonDocument(aliases).toJson(QJsonDocument::Compact));
+    // The service reads no more than this much and would refuse every alias
+    // beyond: the last CLIs go until what is left fits.
+    auto text = QJsonDocument(aliases).toJson(QJsonDocument::Compact);
+    while (text.size() > max_alias_settings_bytes && !aliases.isEmpty()) {
+        qWarning() << "A lapis Shell has no alias for" << aliases.keys().constLast()
+                   << ": the settings of its aliases do not fit together";
+        aliases.remove(aliases.keys().constLast());
+        text = QJsonDocument(aliases).toJson(QJsonDocument::Compact);
+    }
+    return QString::fromUtf8(text);
 }
 bool validApprovalMode(const QString& mode) {
     return std::any_of(kApprovalModes.cbegin(), kApprovalModes.cend(),
@@ -577,11 +588,16 @@ QString remoteLaunch(const AgentRequest& request, const QString& command, QStrin
     // CLIs have no lapis aliases to run.
     if (const auto* shell = find_harness(request.harness);
         shell && shell->adapter == HarnessAdapter::shell) {
+        // Its words go as they would here: the login and interactive flags
+        // first, then the configured arguments.
+        QString words;
+        for (const auto& argument : arguments)
+            words += QLatin1Char(' ') + shellWord(argument);
         launch = session::validate_launch(
             {ssh,
              remoteOptions() + QStringList{QStringLiteral("-t"), request.machine,
-                                           QStringLiteral("cd %1 && exec \"${SHELL:-/bin/sh}\" -li")
-                                               .arg(remoteFolder(request.directory))},
+                                           QStringLiteral("cd %1 && exec \"${SHELL:-/bin/sh}\"%2")
+                                               .arg(remoteFolder(request.directory), words)},
              QDir::homePath(),
              {100, 30},
              session::AgentMode::terminal});

@@ -292,6 +292,16 @@ if(BUILD_TESTING)
     add_test(NAME workspace-local-shell COMMAND lapis_shell_workspace_tests)
     set_tests_properties(workspace-local-shell PROPERTIES TIMEOUT 90
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # What a lapis Shell starts with (its words here and on another machine,
+    # the aliases of one the window starts itself) and the mark of the CLI in
+    # front. An explicit launch is checked against the real session service.
+    add_executable(lapis_shell_launch_tests tests/shell_launch_test.cpp)
+    target_link_libraries(lapis_shell_launch_tests PRIVATE lapis_project_options lapis_desktop_core
+        lapis_shell_alias lapis_claude_adapter)
+    add_dependencies(lapis_shell_launch_tests lapis_session_service)
+    add_test(NAME shell-launch COMMAND lapis_shell_launch_tests)
+    set_tests_properties(shell-launch PROPERTIES TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The sidebar's walk and category colours; no process or window.
     add_test(NAME workspace-sidebar COMMAND lapis_workspace_tests --case sidebar)
     set_tests_properties(workspace-sidebar PROPERTIES TIMEOUT 20

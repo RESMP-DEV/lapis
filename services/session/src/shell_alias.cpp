@@ -121,6 +121,28 @@ const std::array startup_files{
     StartupFile{u"zsh/.zprofile", zprofile}, StartupFile{u"zsh/.zshrc", zshrc},
     StartupFile{u"bashrc", bashrc},
 };
+// The shell's alias settings, each with the nonce its frames carry, as its
+// service wrote them into the alias folder.
+constexpr QStringView settings_file = u"aliases.json";
+
+// What the alias process got for the CLI and passes on (SIGTERM or SIGHUP sent
+// to that process alone), read once waitpid is interrupted by it.
+volatile sig_atomic_t forwarded = 0;
+extern "C" void note_forwarded(int number) { forwarded = number; }
+
+// The alias process only waits for the CLI: an interrupt is the CLI's to
+// answer (it reaches the CLI through the terminal too), and a signal sent to
+// the waiting process alone goes on to the CLI, so the end frame is written
+// however the CLI ends. Set before the start frame, so no signal can end the
+// waiting in between.
+void wait_like_a_parent() {
+    ::signal(SIGINT, SIG_IGN);
+    ::signal(SIGQUIT, SIG_IGN);
+    struct sigaction forward{};
+    forward.sa_handler = note_forwarded;
+    ::sigaction(SIGTERM, &forward, nullptr);
+    ::sigaction(SIGHUP, &forward, nullptr);
+}
 
 bool plain_profile_name(const QString& value) {
     if (value.isEmpty())
@@ -293,9 +315,10 @@ QString path_without(const ProgramSearch& search) {
     const auto& path = search.path;
     const auto& directory = search.alias_directory;
     QStringList kept;
-    for (const auto& entry : path.split(QLatin1Char(':'), Qt::KeepEmptyParts)) {
-        const auto clean = entry.isEmpty() ? QString() : QDir::cleanPath(entry);
-        if (clean != directory)
+    for (const auto& entry : path.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+        // As the real program is looked up: an empty entry would be the
+        // working folder, where nothing of lapis's is looked for.
+        if (QDir::cleanPath(entry) != directory)
             kept.append(entry);
     }
     return kept.join(QLatin1Char(':'));
@@ -447,7 +470,22 @@ QString codex_profile(const QStringList& arguments) {
 }
 
 QString real_program(const QString& cli, const ProgramSearch& search, const QString& fallback) {
+    // Only a CLI's name is looked up: a word with a slash would name a file anywhere.
+    if (!valid_alias_name(cli))
+        return QString();
+    // Without its own path this binary could not leave itself out: a link to
+    // it first on PATH would be run as the CLI, and would run this again.
+    if (search.self.isEmpty())
+        return QString();
     const auto own = QFileInfo(search.self).canonicalFilePath();
+    const auto own_path = QDir::cleanPath(search.self);
+    // This binary, by the path it is running under and, when it still
+    // resolves, by its real path (a link to it). Only calls the system makes
+    // without the file manager, which ends a forked process before its exec.
+    const auto is_self = [&own, &own_path](const QFileInfo& candidate) {
+        return candidate.absoluteFilePath() == own_path ||
+               (!own.isEmpty() && candidate.canonicalFilePath() == own);
+    };
     for (const auto& entry : search.path.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
         const QString directory =
             QDir::isAbsolutePath(entry)
@@ -456,19 +494,16 @@ QString real_program(const QString& cli, const ProgramSearch& search, const QStr
         if (directory == search.alias_directory)
             continue;
         const QFileInfo candidate(QDir(directory).filePath(cli));
-        if (!candidate.isFile() || !candidate.isExecutable())
-            continue;
-        if (!own.isEmpty() && candidate.canonicalFilePath() == own)
+        if (!candidate.isFile() || !candidate.isExecutable() || is_self(candidate))
             continue;
         return candidate.absoluteFilePath();
     }
     const QFileInfo known(fallback);
     // The window's program is never this binary: an alias that ran an alias
     // would only start the service.
-    if (!known.isFile() || !known.isExecutable())
+    if (!known.isFile() || !known.isExecutable() || is_self(known))
         return QString();
-    return !own.isEmpty() && known.canonicalFilePath() == own ? QString()
-                                                              : known.absoluteFilePath();
+    return known.absoluteFilePath();
 }
 
 // lapis's own words for the CLI, and what its run keeps in its environment.
@@ -519,9 +554,22 @@ void instrument(AliasPlan& plan, QStringList& front, const AliasSettings& settin
     }
 }
 
+// The settings of a lapis Shell's aliases, from its service's private alias
+// folder. They are in no environment: every program started in the shell would
+// otherwise inherit each CLI's nonce, which is what makes a frame trusted.
+std::optional<AliasTable> read_alias_settings(const QProcessEnvironment& environment) {
+    const auto directory = environment.value(QStringLiteral("LAPIS_ALIAS_DIR"));
+    if (directory.isEmpty())
+        return std::nullopt;
+    QFile file(QDir(directory).filePath(settings_file.toString()));
+    if (!file.open(QIODevice::ReadOnly) || file.size() > max_settings_bytes)
+        return std::nullopt;
+    return parse_alias_settings(QString::fromUtf8(file.readAll()));
+}
+
 std::optional<AliasPlan> plan_alias(const QString& cli, const QStringList& arguments,
                                     const QProcessEnvironment& environment, const QString& self) {
-    const auto table = parse_alias_settings(environment.value(QStringLiteral("LAPIS_ALIASES")));
+    const auto table = read_alias_settings(environment);
     if (!table || !table->contains(cli))
         return std::nullopt;
     const auto& settings = table->value(cli);
@@ -575,14 +623,17 @@ std::optional<int> alias_invocation(int argc, char** argv) {
     const auto environment = QProcessEnvironment::systemEnvironment();
     QString cli;
     int first = 1;
-    if (argc > 2 && QByteArrayView(argv[1]) == QByteArrayView("--lapis-alias")) {
+    // A CLI typed with `--lapis-alias` in its words keeps them: only a name
+    // that is no alias (the service binary under its own name) takes that form.
+    const auto invoked =
+        argc > 0 ? QFileInfo(QString::fromLocal8Bit(argv[0])).fileName() : QString();
+    const auto table = read_alias_settings(environment);
+    const bool aliased = table && table->contains(invoked);
+    if (!aliased && argc > 2 && QByteArrayView(argv[1]) == QByteArrayView("--lapis-alias")) {
         cli = QString::fromLocal8Bit(argv[2]);
         first = 3;
-    } else if (argc > 0) {
-        const auto invoked = QFileInfo(QString::fromLocal8Bit(argv[0])).fileName();
-        const auto table = parse_alias_settings(environment.value(QStringLiteral("LAPIS_ALIASES")));
-        if (table && table->contains(invoked))
-            cli = invoked;
+    } else if (aliased) {
+        cli = invoked;
     }
     if (cli.isEmpty())
         return std::nullopt;
@@ -602,7 +653,10 @@ bool write_alias_frame(const QString& terminal, const QByteArray& frame) {
     if (descriptor < 0)
         return false;
     struct stat info{};
-    bool written = ::fstat(descriptor, &info) == 0 && S_ISCHR(info.st_mode);
+    // A character device that is no terminal (/dev/null) would take the frame
+    // and tell no one.
+    bool written =
+        ::fstat(descriptor, &info) == 0 && S_ISCHR(info.st_mode) && ::isatty(descriptor) == 1;
     qsizetype offset = 0;
     while (written && offset < frame.size()) {
         const auto count = ::write(descriptor, frame.constData() + offset,
@@ -651,7 +705,8 @@ std::vector<char*> command_words(const QString& program, const QStringList& argu
         stored.append(QFile::encodeName(argument));
     return pointers(stored);
 }
-// The environment a CLI is started with: this process's, with `changes` in
+// The environment a CLI is started with: this process's as it is now (the
+// parent agent's markers have just been removed from it), with `changes` in
 // place of the variables they name.
 QList<QByteArray> environment_lines(const QHash<QString, QString>& changes) {
     QList<QByteArray> lines;
@@ -675,16 +730,52 @@ QList<QByteArray> environment_lines(const QHash<QString, QString>& changes) {
 // Waits for the CLI this process started, says it is gone (when `nonce` names
 // an alias the service knows), and ends as the CLI did: by its status, or by
 // the signal that ended it, as the shell would report a CLI that ran alone.
+// A CLI that cannot be waited for is reported as not found rather than as a
+// run that ended well.
+// Ends this process as one that was sent `number` and ran alone: the signal
+// is set to its default and raised. Should raising return, the status is the
+// one a shell reports for it.
+int end_by_signal(int number) {
+    ::signal(number, SIG_DFL);
+    ::raise(number);
+    return 128 + number;
+}
+// Waits for the CLI this process started, says it is gone (when `nonce` names
+// an alias the service knows), and ends as the CLI did: by its status, or by
+// the signal that ended it, as the shell would report a CLI that ran alone.
+// A CLI that cannot be waited for is reported as not found rather than as a
+// run that ended well.
 int await_cli(pid_t child, const QString& terminal, const QString& nonce) {
     int status = 0;
-    while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    pid_t waited = 0;
+    for (;;) {
+        // A signal that came before this wait, or ended the last one, goes on
+        // to the CLI before the wait begins again.
+        if (forwarded != 0) {
+            ::kill(child, forwarded);
+            forwarded = 0;
+        }
+        waited = ::waitpid(child, &status, 0);
+        if (waited >= 0)
+            break;
+        const int error = errno;
+        if (error != EINTR)
+            break;
     }
+    // Written however the wait ended: the CLI is not in front any more.
     if (valid_nonce(nonce))
         static_cast<void>(write_alias_frame(terminal, alias_frame(nonce, false)));
-    if (WIFSIGNALED(status)) {
-        ::signal(WTERMSIG(status), SIG_DFL);
-        ::raise(WTERMSIG(status));
+    // A signal still held was never sent on: the CLI was gone when it came, so
+    // this process was sent it alone, and ends as it would have.
+    if (forwarded != 0) {
+        const int number = forwarded;
+        forwarded = 0;
+        return end_by_signal(number);
     }
+    if (waited < 0)
+        return 127;
+    if (WIFSIGNALED(status))
+        return end_by_signal(WTERMSIG(status));
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
 }
 } // namespace
@@ -699,6 +790,8 @@ int run_alias(const QString& cli, const QStringList& arguments,
     // As for an agent lapis launches itself.
     if (plan.front)
         clear_child_session_markers();
+    // Before the start frame: a signal after it must still meet its end frame.
+    wait_like_a_parent();
     const auto terminal = environment.value(QStringLiteral("LAPIS_HOOK_TTY"));
     QString nonce;
     if (plan.front && valid_nonce(plan.nonce) &&
@@ -709,14 +802,12 @@ int run_alias(const QString& cli, const QStringList& arguments,
     const auto words = command_words(plan.program, plan.arguments, stored);
     QList<QByteArray> lines = environment_lines(plan.environment);
     const auto environment_words = pointers(lines);
-    // The CLI decides what an interrupt does; this process only waits for it,
-    // and a ^C meant for the CLI does not end the waiting.
-    ::signal(SIGINT, SIG_IGN);
-    ::signal(SIGQUIT, SIG_IGN);
     const pid_t child = ::fork();
     if (child == 0) {
         ::signal(SIGINT, SIG_DFL);
         ::signal(SIGQUIT, SIG_DFL);
+        ::signal(SIGTERM, SIG_DFL);
+        ::signal(SIGHUP, SIG_DFL);
         ::execve(words.front(), words.data(), environment_words.data());
         std::fprintf(stderr, "lapis: %s\n", errno_message().c_str());
         ::_exit(127);
@@ -730,6 +821,20 @@ int run_alias(const QString& cli, const QStringList& arguments,
     return await_cli(child, terminal, nonce);
 }
 
+namespace {
+// A link of lapis's to a CLI this shell no longer aliases (an earlier start
+// made it, or a staged one was left behind) would keep the name from the real
+// program: it goes. Nothing of the person's is touched.
+void prune_lapis_links(const QString& directory, const AliasTable& table, const QString& self) {
+    const auto entries = QDir(directory).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot |
+                                                       QDir::Hidden | QDir::System);
+    for (const auto& entry : entries) {
+        if (!table.contains(entry.fileName()) && entry.isSymLink() && entry.symLinkTarget() == self)
+            ::unlink(QFile::encodeName(entry.absoluteFilePath()).constData());
+    }
+}
+} // namespace
+
 bool prepare_alias_directory(const QString& directory, const AliasTable& table, const QString& self,
                              QString* error) {
     const auto fail = [&](const QString& why) {
@@ -742,20 +847,29 @@ bool prepare_alias_directory(const QString& directory, const AliasTable& table, 
         return fail(why);
     if (!make_private_directory(QDir(directory).filePath(QStringLiteral("zsh")), why))
         return fail(why);
-    // The files first: a link that appeared before them would start a shell
-    // with nothing to read.
-    for (const auto& file : startup_files) {
-        const auto path = QDir(directory).filePath(file.name.toString());
+    // A file of lapis's as it should be: never a link, and written only when
+    // it differs.
+    const auto keep = [&fail, &why](const QString& path, const QByteArray& text) {
         const QFileInfo info(path);
         if (info.isSymLink())
             return fail(QStringLiteral("%1 is a symbolic link").arg(path));
         QFile current(path);
-        const QByteArray text(file.text.data(), static_cast<qsizetype>(file.text.size()));
         if (info.exists() && current.open(QIODevice::ReadOnly) && current.readAll() == text)
-            continue;
-        if (!posix::write_private_file(path, text, &why))
-            return fail(QStringLiteral("%1: %2").arg(path, why));
-    }
+            return true;
+        return posix::write_private_file(path, text, &why) ||
+               fail(QStringLiteral("%1: %2").arg(path, why));
+    };
+    // The files first: a link that appeared before them would start a shell
+    // with nothing to read. The settings, with their nonces, are among them
+    // and in no environment: a program started in the shell would inherit
+    // them.
+    for (const auto& file : startup_files)
+        if (!keep(QDir(directory).filePath(file.name.toString()),
+                  QByteArray(file.text.data(), static_cast<qsizetype>(file.text.size()))))
+            return false;
+    if (!keep(QDir(directory).filePath(settings_file.toString()),
+              alias_settings_text(table).toUtf8()))
+        return false;
     const auto target = QFile::encodeName(self);
     for (const auto& name : table.keys()) {
         const auto link = QDir(directory).filePath(name);
@@ -776,6 +890,7 @@ bool prepare_alias_directory(const QString& directory, const AliasTable& table, 
             return fail(QStringLiteral("%1 cannot be replaced").arg(link));
         }
     }
+    prune_lapis_links(directory, table, self);
     return true;
 }
 
@@ -813,8 +928,10 @@ ShellStart shell_start(const QString& program, const QStringList& asked,
         // Any other shell has the aliases first as it starts; what its own
         // startup files then do with PATH is its own.
         start.arguments = asked;
+        const auto path = qEnvironmentVariable("PATH");
         start.environment.insert(QStringLiteral("PATH"),
-                                 alias_directory + QLatin1Char(':') + qEnvironmentVariable("PATH"));
+                                 alias_directory + QLatin1Char(':') +
+                                     (path.isEmpty() ? QStringLiteral("/usr/bin:/bin") : path));
     }
     return start;
 }

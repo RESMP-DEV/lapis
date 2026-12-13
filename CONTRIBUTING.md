@@ -1081,10 +1081,10 @@ and `native GUI only` means it is registered only with
 | `session-descriptor` | Headless and desktop | Private identity hint, atomic replacement, corruption and unsafe-file rejection |
 | `agent-checkpoint` | Headless and desktop | Restore-hook sequences, identity/host checks, private records and observer provenance |
 | `terminal-hooks` | Headless and desktop | Hook sequences across reads, nonce binding (printed or service-made), quarantine bounds and notify turn boundaries |
-| `shell-alias` | Headless and desktop | The aliases a lapis Shell runs: settings read back and drift refused, each CLI's words, the real program behind the alias, frames to the service, exit statuses, the alias folder kept private, and bash and zsh starting with the aliases first |
+| `shell-alias` | Headless and desktop | The aliases a lapis Shell runs: settings read back and drift refused, each CLI's words, the real program behind the alias, frames to the service, exit statuses and signals passed on to the CLI, names looked up nowhere, the alias folder kept private with the nonces in its file alone, links of CLIs no longer aliased removed, and bash and zsh starting with the aliases first. Under ThreadSanitizer the signal-forwarding case is skipped, with the reason at the test |
 | `attention-protocol` | Headless and desktop | Bounded attention snapshots/decisions, typed IDs, stale epochs, canonical JSON, golden wire bytes and malformed payloads |
 | `attention-service` | Headless and desktop | Turn detection through the real service: notify and terminal paths, split markers, paced publication, input backpressure and width holds |
-| `shell-service` | Headless and desktop | A lapis Shell's service: the window's alias settings bound per CLI, an alias's frames naming the CLI in front, its turns and conversation kept as a started agent's are, and the shell back in front when it ends |
+| `shell-service` | Headless and desktop | A lapis Shell's service: the window's alias settings bound per CLI and kept out of the shell's environment, an alias's frames naming the CLI in front, hooks of any other CLI dropped, its turns and conversation kept as a started agent's are, the resume record cleared at a start and an end, and the shell back in front when it ends |
 | `local-protocol` | Headless and desktop | v6 identity/timing/history envelopes, framing, bounds, snapshots and invalid messages |
 | `pty-process` | Headless and desktop | Real launch/I/O/resize, exit, failure and process cleanup |
 | `window-state` | Desktop-enabled, offscreen by default | Machine-local window geometry, off-screen restore, isolated modes, unsafe paths, legacy layout values and modal focus |
@@ -1119,7 +1119,8 @@ and `native GUI only` means it is registered only with
 | `workspace-updates-off` | Desktop-enabled | The workspace with updates switched off |
 | `workspace-omp-overlay` | Desktop-enabled | The OMP resize overlay in the workspace |
 | `workspace-local-codex` | Desktop-enabled, offscreen | A stand-in `codex` through the real service: notify turns ping once, no hook bytes on screen, the person's own notify still runs, the thread is saved and a restart resumes it |
-| `workspace-local-shell` | Desktop-enabled, offscreen | A lapis Shell through the real service and a real bash: a typed CLI name starts the stand-in with lapis's words first, a finished turn pings, the person's own notify still runs, and the mark follows the CLI in front |
+| `workspace-local-shell` | Desktop-enabled, offscreen | A lapis Shell through the real service and a real bash: a typed CLI name starts the stand-in with lapis's words first, a finished turn pings, the person's own notify still runs, the mark follows the CLI in front, and a Shell starts with the login flags before its configured words |
+| `shell-launch` | Desktop-enabled, offscreen | What a lapis Shell starts with: the login flags first here and on another machine, the aliases of a Shell the window starts itself holding the configured words and writing nothing before it has a private folder, and the mark of the CLI in front read, cleared and kept |
 | `workspace-sidebar` | Desktop-enabled, offscreen | The sidebar's walk and category colours; no process or window |
 | `workspace-visual-files` | Desktop-enabled, offscreen | The visual view's files, with stand-in processes and a restore through the real session service |
 | `workspace-agent-links` | Desktop-enabled, offscreen | Links that name an agent, and a registry with the retired homeAgent pin |

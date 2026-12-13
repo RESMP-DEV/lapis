@@ -46,6 +46,16 @@ class AttentionServiceTestAccess final {
         return service.resume_;
     }
 
+    // The resume record on disk, as a restart of the service would read it.
+    [[nodiscard]] static std::optional<ResumeRecord> resume_record(const SessionService& service) {
+        return read_resume_record(service.resume_endpoint_);
+    }
+
+    // Whether a Claude Code state exists beside whatever CLI is in front.
+    [[nodiscard]] static bool claude_started(const SessionService& service) {
+        return service.claude_observer_ != nullptr;
+    }
+
     [[nodiscard]] static TerminalSnapshot terminal_snapshot(SessionService& service) {
         return service.terminal_.snapshot();
     }
@@ -122,7 +132,10 @@ void shell_aliases_report_the_cli_in_front() {
     const auto shell = directory.filePath(QStringLiteral("shell"));
     QFile script(shell);
     require(script.open(QIODevice::WriteOnly) &&
-            script.write("#!/bin/sh\nstty -echo\necho \"shell ready\"\n"
+            script.write("#!/bin/sh\nstty -echo\n"
+                         // The alias settings, with their nonces, reach no environment.
+                         "[ -z \"$LAPIS_ALIASES\" ] && echo \"shell ready\" || "
+                         "echo \"the settings are in the shell's environment\"\n"
                          "while read -r line; do $line; done\n") > 0);
     script.close();
     require(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
@@ -232,6 +245,33 @@ done
             wire::shell_front(started->diagnostic) == std::optional(QStringLiteral("codex")));
     require(Access::write_pty(service, main_thread.toUtf8() + "\n"));
     require(wait_for([&] { return Access::resume(service).session_id == main_thread; }));
+    require(Access::resume_record(service).has_value()); // Saved, as a restart reads it
+    // A hook of a CLI that is not in front (a process an earlier CLI left
+    // running) opens no state beside the front CLI's.
+    const auto alias_folder = QDir(QFileInfo(endpoint).absolutePath()).filePath("aliases");
+    const auto nonce_of = [&alias_folder](const QString& cli) {
+        QFile settings(QDir(alias_folder).filePath(QStringLiteral("aliases.json")));
+        require(settings.open(QIODevice::ReadOnly));
+        return QJsonDocument::fromJson(settings.readAll())
+            .object()
+            .value(cli)
+            .toObject()
+            .value(QStringLiteral("nonce"))
+            .toString()
+            .toLatin1();
+    };
+    require(nonce_of(QStringLiteral("codex")).size() == 32 &&
+            nonce_of(QStringLiteral("claude")).size() == 32);
+    Access::receive(service, "\x1b]7717;lapis-event;" + nonce_of(QStringLiteral("claude")) + ";" +
+                                 QJsonDocument(QJsonObject{{"hook_event_name", "SessionStart"},
+                                                           {"session_id",
+                                                            "5e550000-0000-4000-8000-00000000000a"},
+                                                           {"source", "startup"}})
+                                     .toJson(QJsonDocument::Compact)
+                                     .toBase64() +
+                                 "\x07");
+    require(!Access::claude_started(service) &&
+            Access::front_cli(service) == QStringLiteral("codex"));
     const auto finished = Access::attention_snapshot(service);
     require(finished && finished->ready &&
             finished->activity == lapis::session::attention::Activity::turn_completed &&
@@ -243,6 +283,18 @@ done
     require(Access::write_pty(service, QByteArray(1, '\x04')));
     require(wait_for([&] { return Access::front_cli(service).isEmpty(); }));
     require(!Access::attention_snapshot(service) && Access::resume(service).session_id.isEmpty());
+    // And its saved conversation is gone too: a restart resumes none of it.
+    require(!Access::resume_record(service));
+    // A late event of the CLI that is gone is not a turn of anything in front.
+    Access::receive(service, "\x1b]7717;lapis-event;" + nonce_of(QStringLiteral("codex")) + ";" +
+                                 QJsonDocument(QJsonObject{{"type", "agent-turn-complete"},
+                                                           {"thread-id", main_thread},
+                                                           {"turn-id", "late"}})
+                                     .toJson(QJsonDocument::Compact)
+                                     .toBase64() +
+                                 "\x07");
+    QThread::msleep(50);
+    require(!Access::attention_snapshot(service) && !Access::resume_record(service));
 
     // Another CLI of the same shell, reporting as one on another machine does.
     require(Access::write_pty(service, "claude\n"));

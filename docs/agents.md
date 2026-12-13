@@ -111,17 +111,24 @@ your `PATH` without the alias folder, and where lapis looks for a started
 agent's when it is not there, so a CLI that calls its own name (a script it
 runs, a shell it opens) starts the plain program, and those turns are not the
 agent's. One lapis cannot find ends at once with exit status 127, as an
-unknown command.
+unknown command. A name with a slash, or one a CLI cannot have (`Codex`,
+`codex.js`), is the shell's own to find: lapis looks nowhere for it.
 
 bash and zsh put the alias folder back in front of `PATH` before every prompt,
 so a tool that reorders `PATH` at each prompt (nvm, mise, direnv) does not hide
 the aliases. Another shell gets them when it starts only. The aliases are
 links to the agent's session service in a folder lapis keeps beside that
 agent's endpoint, private to your account; lapis writes them when the Shell
-starts and leaves them, as a link an earlier start made is reused.
+starts and leaves them, as a link an earlier start made is reused, and removes
+a link to a CLI it no longer aliases. The settings the aliases read, with the
+nonces that let a CLI's hooks speak for it, are a file in that folder that
+only your account can read; nothing you start in the Shell inherits them.
 
-On another machine (the form's **Machine** row) a Shell is that machine's login
-shell without lapis's aliases, as it has no session service there. A Shell has
+A Shell starts with the arguments you configured for `shell`
+(`harnessArguments`), after the flags that make it a login shell. On another
+machine (the form's **Machine** row) a Shell is that machine's login shell,
+with those arguments and without lapis's aliases, as it has no session service
+there. A Shell has
 no model, approval mode or Thread view of its own, and nothing to update or to
 resume.
 

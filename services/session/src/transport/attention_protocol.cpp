@@ -261,7 +261,23 @@ QString shell_diagnostic(const QString& front_cli, const QString& diagnostic) {
     QString line = QStringLiteral("lapis shell");
     if (!front_cli.isEmpty())
         line += QStringLiteral(": ") + front_cli;
-    return diagnostic.isEmpty() ? line : line + QLatin1Char('\n') + diagnostic;
+    if (diagnostic.isEmpty())
+        return line;
+    // A snapshot carries at most max_diagnostic_bytes (valid_snapshot), so the
+    // line is kept whole and the rest is cut, on a character's end.
+    const auto room = static_cast<qsizetype>(max_diagnostic_bytes) - line.toUtf8().size() - 1;
+    const auto bytes = diagnostic.toUtf8();
+    if (room <= 0)
+        return line;
+    if (bytes.size() <= room)
+        return line + QLatin1Char('\n') + diagnostic;
+    auto kept = bytes.left(room);
+    while (!kept.isEmpty() &&
+           (static_cast<unsigned char>(kept.back()) & 0xC0U) == 0x80U) // a cut-off continuation
+        kept.chop(1);
+    if (!kept.isEmpty() && (static_cast<unsigned char>(kept.back()) & 0xC0U) == 0xC0U)
+        kept.chop(1); // the lead byte of a character that did not fit
+    return line + QLatin1Char('\n') + QString::fromUtf8(kept);
 }
 
 std::optional<QString> shell_front(const QString& diagnostic) {

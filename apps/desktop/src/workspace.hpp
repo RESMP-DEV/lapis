@@ -426,6 +426,10 @@ struct WorkspaceOptions {
     bool updateHarnesses{};
     // CLIs pinned in lapis.json are known before constructor-started agents.
     QSet<QString> harnessUpdatesOff{};
+    // So are the configured arguments and the new-agent defaults, which a
+    // lapis Shell's aliases are made from as the agent starts.
+    QHash<QString, QStringList> harnessArguments{};
+    AgentDefaults agentDefaults{};
     // Production bounds. Tests inject short values so stuck-updater cleanup is
     // observable without waiting two minutes or leaving installer children.
     qint64 updateTimeoutMs{qint64{2} * 60 * 1000};

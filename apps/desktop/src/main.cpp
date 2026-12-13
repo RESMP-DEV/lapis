@@ -878,6 +878,8 @@ int main(int argc, char** argv) {
         config.load();
         auto options = workspace_options(parser, isolated);
         options.harnessUpdatesOff = config.harnessUpdatesOff();
+        options.harnessArguments = config.harnessArguments();
+        options.agentDefaults = config.agentDefaults();
         Workspace workspace(isolated ? WorkspaceMode::fixture : WorkspaceMode::live, options);
         const auto configure = [&] {
             workspace.setHarnessArguments(config.harnessArguments());

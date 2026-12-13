@@ -1,31 +1,22 @@
 #include "platform/posix/executable.hpp"
 #include "shell_alias.hpp"
+#include "shell_alias_support.hpp"
 #include "terminal_hooks.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
-#include <QProcess>
-#include <QProcessEnvironment>
+#include <QJsonObject>
 #include <QScopeGuard>
-#include <QTemporaryDir>
-#include <algorithm>
-#include <cerrno>
 #include <csignal>
-#include <cstring>
-#include <fcntl.h>
-#include <functional>
+#include <exception>
 #include <initializer_list>
 #include <iostream>
-#include <poll.h>
-#include <source_location>
 #include <stdexcept>
 #include <sys/wait.h>
-#include <unistd.h>
-#include <util.h>
 #include <utility>
 #include <vector>
 
@@ -35,150 +26,8 @@ using lapis::session::AliasSettings;
 using lapis::session::AliasTable;
 using lapis::session::TerminalHookChannel;
 using lapis::session::TerminalHookEvent;
-
-void require(bool value, std::source_location where = std::source_location::current()) {
-    if (!value)
-        throw std::runtime_error("shell-alias check failed at line " +
-                                 std::to_string(where.line()));
-}
-
-constexpr char nonce[] = "0123456789abcdef0123456789abcdef";
-// The approval mode the tests' settings give Codex, and Claude Code.
-QString mode() { return QStringLiteral("--yolo"); }
-QString skip() { return QStringLiteral("--dangerously-skip-permissions"); }
-
-// The value of `optional`, for a test that has just said it is there.
-template <typename T> [[nodiscard]] T& present(std::optional<T>& optional) {
-    if (!optional)
-        throw std::runtime_error("a value the test expected is missing");
-    return *optional;
-}
-
-// A folder only its owner can read, as lapis's runtime folder is.
-struct Folder {
-    QTemporaryDir temporary{QStringLiteral("/private/tmp/lapis-alias-XXXXXX")};
-    Folder() {
-        require(temporary.isValid());
-        require(
-            QFile::setPermissions(path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-    }
-    [[nodiscard]] QString path() const { return temporary.path(); }
-    [[nodiscard]] QString file(const QString& name) const { return QDir(path()).filePath(name); }
-};
-
-// Whether only the owner can read, write and enter the folder.
-bool owner_only(const QString& path) {
-    const auto permissions = QFile::permissions(path);
-    const auto everyones = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
-    const auto others = QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther |
-                        QFile::WriteOther | QFile::ExeOther;
-    return (permissions & everyones) == everyones && !(permissions & others);
-}
-
-AliasSettings alias(QStringList mode = {}, QString hooks = {}, QString nonce_value = {}) {
-    return AliasSettings{.arguments = {},
-                         .mode = std::move(mode),
-                         .mode_options = {},
-                         .program = QString(),
-                         .overlay = QString(),
-                         .hooks = std::move(hooks),
-                         .nonce = std::move(nonce_value)};
-}
-
-void write(const QString& path, const QByteArray& text, bool executable = false) {
-    require(QDir().mkpath(QFileInfo(path).absolutePath()));
-    QFile out(path);
-    require(out.open(QIODevice::WriteOnly) && out.write(text) == text.size());
-    out.close();
-    if (executable)
-        require(out.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-}
-
-void write_text(const QString& path, const QString& text) { write(path, text.toUtf8()); }
-
-QByteArray read(const QString& path) {
-    QFile in(path);
-    require(in.open(QIODevice::ReadOnly));
-    return in.readAll();
-}
-
-// A stand-in for a CLI: an executable script.
-QString stand_in(const QString& directory, const QString& name, const QByteArray& body) {
-    const auto path = QDir(directory).filePath(name);
-    write(path, "#!/bin/sh\n" + body, true);
-    return path;
-}
-
-// The window's settings, as the desktop writes them for the three CLIs.
-QString settings() {
-    return QStringLiteral(
-               R"({"codex":{"mode":["--yolo"],"modeOptions":["--full-auto","--yolo","--sandbox","--ask-for-approval"],"nonce":"%1"},)"
-               R"("claude":{"mode":["--dangerously-skip-permissions"],"modeOptions":["--permission-mode","--dangerously-skip-permissions"],"nonce":"%1"},)"
-               R"("pi":{"args":["--thinking","high"],"hooks":"omp","overlay":"/lapis/omp.js","modeOptions":["--tools"],"nonce":"%1"}})")
-        .arg(QLatin1String(nonce));
-}
-
-// The environment a lapis Shell's alias runs in: the real CLI is on PATH in a
-// folder of its own, behind the folder of lapis's links.
-struct Shell {
-    Folder runtime;
-    Folder real;
-    QString aliases = runtime.file(QStringLiteral("aliases"));
-    QString self = lapis::session::posix::executable_path();
-    QProcessEnvironment environment = [this] {
-        auto built = QProcessEnvironment::systemEnvironment();
-        built.insert(QStringLiteral("LAPIS_ALIASES"), settings());
-        built.insert(QStringLiteral("LAPIS_ALIAS_DIR"), aliases);
-        built.insert(QStringLiteral("LAPIS_HOOK_RELAY"), QStringLiteral("print(1)"));
-        built.insert(QStringLiteral("PATH"), real.path() + QStringLiteral(":/usr/bin:/bin"));
-        return built;
-    }();
-    // The plan for `typed`; the test fails where there is none.
-    [[nodiscard]] AliasPlan plan(const QString& cli, const QStringList& typed,
-                                 const QProcessEnvironment& in) const {
-        auto planned = lapis::session::plan_alias(cli, typed, in, self);
-        if (!planned)
-            throw std::runtime_error("no alias for " + cli.toStdString());
-        return *planned;
-    }
-    [[nodiscard]] AliasPlan plan(const QString& cli, const QStringList& typed) const {
-        return plan(cli, typed, environment);
-    }
-};
-
-bool adds(const AliasPlan& plan, const QString& flag) { return plan.arguments.contains(flag); }
-
-// The typed words end the command, after everything lapis added.
-bool typed_last(const AliasPlan& plan, const QStringList& typed) {
-    return plan.arguments.size() >= typed.size() && plan.arguments.last(typed.size()) == typed;
-}
-
-// lapis's Codex words come first: its update prompt off, then its notify
-// program.
-bool lapis_first(const AliasPlan& plan) {
-    return plan.arguments.size() >= 4 && plan.arguments.at(0) == QStringLiteral("-c") &&
-           plan.arguments.at(1) == QStringLiteral("check_for_update_on_startup=false") &&
-           plan.arguments.at(2) == QStringLiteral("-c") &&
-           plan.arguments.at(3).startsWith(QStringLiteral(R"(notify=["sh","-c","exec python3)"));
-}
-
-bool brings_notify(const AliasPlan& plan) {
-    return std::any_of(plan.arguments.cbegin(), plan.arguments.cend(), [](const auto& word) {
-        return word.startsWith(QStringLiteral(R"(notify=["sh")"));
-    });
-}
-
-// lapis's Claude Code words name hooks that report through the terminal.
-bool hook_settings(const AliasPlan& plan) {
-    const auto index = plan.arguments.indexOf(QStringLiteral("--settings"));
-    if (index < 0 || index + 1 >= plan.arguments.size())
-        return false;
-    const auto text = plan.arguments.at(index + 1);
-    const auto settings = QJsonDocument::fromJson(text.toUtf8());
-    // Every hook is lapis's relay, named for Claude Code.
-    return settings.isObject() && settings.object().value(QStringLiteral("hooks")).isObject() &&
-           text.contains(QStringLiteral(R"(python3 -c \"$LAPIS_HOOK_RELAY\" claude)"));
-}
+// The pieces the alias tests share.
+using namespace lapis::session::tests;
 
 // The keys a Codex command line sets, and the profile it names, before `--`;
 // the service reads the same of its own Codex agents.
@@ -334,9 +183,10 @@ void codex_commands() {
     // subcommand, and to a command that names its own mode. What they set is
     // kept, as a typed word's is.
     auto configured = shell.environment;
-    configured.insert(QStringLiteral("LAPIS_ALIASES"),
-                      QStringLiteral(R"({"codex":{"args":["-p","work"],"mode":["--yolo"],)"
-                                     R"("modeOptions":["--yolo","--full-auto"]}})"));
+    configured.insert(
+        QStringLiteral("LAPIS_ALIAS_DIR"),
+        shell.table(QStringLiteral(R"({"codex":{"args":["-p","work"],"mode":["--yolo"],)"
+                                   R"("modeOptions":["--yolo","--full-auto"]}})")));
     const auto after_lapis = [&](const QStringList& typed) {
         const auto words = shell.plan(QStringLiteral("codex"), typed, configured);
         require(lapis_first(words));
@@ -353,9 +203,9 @@ void codex_commands() {
                 .environment.value(QStringLiteral("LAPIS_CODEX_PROFILE")) ==
             QStringLiteral("work"));
     auto own_settings = configured;
-    own_settings.insert(QStringLiteral("LAPIS_ALIASES"),
-                        QStringLiteral(R"({"codex":{"args":["-c","notify=[\"true\"]"],)"
-                                       R"("mode":["--yolo"]}})"));
+    own_settings.insert(QStringLiteral("LAPIS_ALIAS_DIR"),
+                        shell.table(QStringLiteral(R"({"codex":{"args":["-c","notify=[\"true\"]"],)"
+                                                   R"("mode":["--yolo"]}})")));
     const auto kept = shell.plan(QStringLiteral("codex"), {}, own_settings);
     require(!brings_notify(kept) && kept.arguments.count(QStringLiteral("notify=[\"true\"]")) == 1);
 
@@ -383,8 +233,8 @@ void codex_commands() {
     require(missing.arguments == QStringList{QStringLiteral("--version")});
     // The program the window resolved stands in for a PATH that lacks the CLI.
     auto resolved = bare;
-    resolved.insert(QStringLiteral("LAPIS_ALIASES"),
-                    QStringLiteral(R"({"codex":{"program":"%1"}})").arg(real));
+    resolved.insert(QStringLiteral("LAPIS_ALIAS_DIR"),
+                    shell.table(QStringLiteral(R"({"codex":{"program":"%1"}})").arg(real)));
     const auto known = shell.plan(QStringLiteral("codex"), {}, resolved);
     require(known.program == real && known.front && !adds(known, mode()));
     require(!known.environment.contains(QStringLiteral("LAPIS_HOOK_NONCE")));
@@ -501,45 +351,11 @@ void the_real_program_is_found_behind_the_alias() {
                                          elsewhere.file(QStringLiteral("codex")))
                 .isEmpty());
     require(lapis::session::real_program(QStringLiteral("claude"), search, QString()).isEmpty());
+    // Without its own path nothing is looked up: this binary could not leave
+    // itself out, and the window's program is not returned in its place.
+    search.self = QString();
+    require(lapis::session::real_program(QStringLiteral("codex"), search, real).isEmpty());
 }
-
-// A pseudo-terminal of the test's, as the service's.
-struct Terminal {
-    int master{-1};
-    int slave{-1};
-    QString name;
-    Terminal() {
-        char buffer[128];
-        require(::openpty(&master, &slave, buffer, nullptr, nullptr) == 0);
-        name = QString::fromLocal8Bit(buffer);
-        require(::fcntl(master, F_SETFL, O_NONBLOCK) == 0);
-    }
-    ~Terminal() {
-        if (master >= 0)
-            ::close(master);
-        if (slave >= 0)
-            ::close(slave);
-    }
-    // What reached the terminal, until it is quiet for a moment.
-    [[nodiscard]] QByteArray taken() {
-        QByteArray bytes;
-        QElapsedTimer elapsed;
-        elapsed.start();
-        while (elapsed.elapsed() < 5000) {
-            struct pollfd ready{};
-            ready.fd = master;
-            ready.events = POLLIN;
-            if (::poll(&ready, 1, 200) <= 0)
-                break;
-            char chunk[4096];
-            const auto count = ::read(master, chunk, sizeof(chunk));
-            if (count <= 0)
-                break;
-            bytes += QByteArray(chunk, static_cast<qsizetype>(count));
-        }
-        return bytes;
-    }
-};
 
 // The alias's frames are hook events the service authenticates by the nonce
 // and strips from the screen; they reach the service through the terminal
@@ -585,24 +401,6 @@ void frames_reach_the_service_through_the_terminal() {
     require(write_alias_frame(terminal.name, started) && write_alias_frame(terminal.name, ended));
     events.clear();
     require(channel.filter(terminal.taken(), events).isEmpty() && events.size() == 2);
-}
-
-// What `work` ends with, said in a process of the test's own: the CLI may send
-// signals, or end by one.
-int in_child(const std::function<int()>& work) {
-    std::cout.flush();
-    std::cerr.flush();
-    const pid_t child = ::fork();
-    require(child >= 0);
-    if (child == 0) {
-        ::setsid();
-        std::cout.flush();
-        ::_exit(work());
-    }
-    int status = 0;
-    while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
-    }
-    return status;
 }
 
 // Run as an alias, the binary starts the real CLI with lapis's words, tells
@@ -689,10 +487,24 @@ void the_alias_runs_the_cli_and_reports_its_end() {
                          environment, shell.self);
     });
     require(WIFEXITED(other) && WEXITSTATUS(other) == 4);
+}
 
-    // The entry of the binary itself: reached through a link named after a
-    // CLI, or started as `--lapis-alias CLI`.
-    cli("exit 7\n");
+// The entry of the binary itself: reached through a link named after a CLI,
+// or started as `--lapis-alias CLI`; and a CLI typed with those words in its
+// own keeps them.
+void the_binary_is_entered_by_a_link_or_by_its_flag() {
+    using lapis::session::alias_invocation;
+    using lapis::session::prepare_alias_directory;
+    Shell shell;
+    auto table = lapis::session::parse_alias_settings(settings());
+    QString error;
+    require(prepare_alias_directory(shell.aliases, present(table), shell.self, &error) &&
+            error.isEmpty());
+    stand_in(shell.real.path(), QStringLiteral("codex"), "exit 7\n");
+    auto environment = shell.environment;
+    // The folder of lapis's links is first on PATH, as in a lapis Shell.
+    environment.insert(QStringLiteral("PATH"), shell.aliases + QLatin1Char(':') +
+                                                   environment.value(QStringLiteral("PATH")));
     QHash<QByteArray, QByteArray> previous;
     for (const auto& key : environment.keys()) {
         const auto name = key.toLocal8Bit();
@@ -708,18 +520,75 @@ void the_alias_runs_the_cli_and_reports_its_end() {
         }
     });
     char link[] = "codex";
+    char other_link[] = "claude";
     char program[] = "lapis_shell_alias_tests";
     char flag[] = "--lapis-alias";
     char word[] = "exec";
     char* as_link[] = {link, nullptr};
     char* as_self[] = {program, nullptr};
     char* named[] = {program, flag, link, word, nullptr};
+    // `codex --lapis-alias claude exec`: the person's words for Codex.
+    char* typed_flag[] = {link, flag, other_link, word, nullptr};
     require(!alias_invocation(1, as_self));
-    for (auto** words : {as_link, named}) {
+    for (auto** words : {as_link, named, typed_flag}) {
         const int count = words == as_link ? 1 : 4;
-        const auto entered = in_child([&] { return *alias_invocation(count, words); });
+        const auto entered = in_child([&] {
+            if (const auto status = alias_invocation(count, words))
+                return *status;
+            throw std::runtime_error("no alias for words the test expected one for");
+        });
         require(WIFEXITED(entered) && WEXITSTATUS(entered) == 7);
     }
+}
+
+// A name with a slash, or one a CLI cannot have, is looked up nowhere; and a
+// signal sent to the waiting alias process alone goes on to the CLI, whose
+// end is still reported.
+void a_name_is_only_a_name_and_a_signal_reaches_the_cli() {
+    using lapis::session::prepare_alias_directory;
+    using lapis::session::run_alias;
+    Shell shell;
+    auto table = lapis::session::parse_alias_settings(settings());
+    QString error;
+    require(prepare_alias_directory(shell.aliases, present(table), shell.self, &error) &&
+            error.isEmpty());
+    auto environment = shell.environment;
+    environment.insert(QStringLiteral("PATH"), shell.aliases + QLatin1Char(':') +
+                                                   environment.value(QStringLiteral("PATH")));
+    // A file where a name with a slash would lead.
+    write(shell.real.file(QStringLiteral("codex")), "exit 7\n", true);
+    for (const auto* name : {"../real/codex", "/bin/ls", "real/codex", "Codex", "co dex"})
+        require(lapis::session::real_program(QLatin1String(name),
+                                             {environment.value("PATH"), shell.aliases, shell.self},
+                                             shell.real.file(QStringLiteral("codex")))
+                    .isEmpty());
+
+    // The CLI, started, sends SIGTERM to the process waiting for it alone and
+    // goes on: the waiting goes on to the CLI, whose end is still reported,
+    // and the waiting ends as the CLI did. Not under ThreadSanitizer: its
+    // runtime, in a process forked from one with threads, runs the signal's
+    // handler only after the wait it interrupted (traced 2026-12-13), so the
+    // signal cannot reach the CLI in time there. The alias itself is never
+    // built with it.
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+    std::cout << "shell-alias: the signal case is not run under ThreadSanitizer\n";
+    return;
+#endif
+#endif
+    stand_in(shell.real.path(), QStringLiteral("codex"),
+             "waiting=$PPID\n(sleep 0.3; kill -TERM \"$waiting\") &\nsleep 3\n");
+    TerminalHookChannel channel;
+    require(channel.bind("codex", nonce));
+    Terminal terminal;
+    environment.insert(QStringLiteral("LAPIS_HOOK_TTY"), terminal.name);
+    const auto forwarding =
+        in_child([&] { return run_alias(QStringLiteral("codex"), {}, environment, shell.self); });
+    require(WIFSIGNALED(forwarding) && WTERMSIG(forwarding) == SIGTERM);
+    std::vector<TerminalHookEvent> events;
+    require(channel.filter(terminal.taken(), events).isEmpty() && events.size() == 2 &&
+            events.front().source.value("event") == QStringLiteral("start") &&
+            events.back().source.value("event") == QStringLiteral("end"));
 }
 
 // The folder of links and startup files is made once for all lapis Shells, is
@@ -738,9 +607,17 @@ void the_alias_folder_is_made_and_kept_safe() {
         return folder.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
     };
     require(prepare_alias_directory(directory, table, self, &error) && error.isEmpty());
-    require(entries().size() == 5);
+    require(entries().size() == 6);
     for (const auto& path : {directory, folder.filePath(QStringLiteral("zsh"))})
         require(owner_only(path));
+    // The settings, with their nonces, are a private file here and nowhere else.
+    const auto settings_file = folder.filePath(QStringLiteral("aliases.json"));
+    // 0600: reading and writing for the owner (which Qt reports again as the
+    // user), nothing for anyone else.
+    const auto secret = QFile::permissions(settings_file);
+    const auto allowed = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadUser | QFile::WriteUser;
+    require(!(secret & ~allowed) && read(settings_file).contains(nonce) &&
+            read(settings_file).contains("\"codex\"") && read(settings_file).contains("\"pi\""));
     require(
         read(folder.filePath(QStringLiteral("bashrc"))).contains("\"$LAPIS_ALIAS_DIR/env.sh\"") &&
         read(folder.filePath(QStringLiteral("bashrc"))).contains("\"$HOME/.bash_profile\"") &&
@@ -755,7 +632,21 @@ void the_alias_folder_is_made_and_kept_safe() {
     for (const auto* name : {"codex", "pi"})
         require(QFileInfo(folder.filePath(QLatin1String(name))).symLinkTarget() == self);
     // Again: nothing is left half-made, and the links stay as they were.
-    require(prepare_alias_directory(directory, table, self, &error) && entries().size() == 5);
+    require(prepare_alias_directory(directory, table, self, &error) && entries().size() == 6);
+
+    // A link of lapis's to a CLI no longer aliased, and a staged link left
+    // behind, go; a link of the person's stays.
+    table.remove(QStringLiteral("pi"));
+    const auto staged = folder.filePath(QStringLiteral("pi.new-123"));
+    const auto persons = folder.filePath(QStringLiteral("theirs"));
+    require(QFile::link(self, staged) && QFile::link(QStringLiteral("/bin/ls"), persons));
+    require(prepare_alias_directory(directory, table, self, &error) && entries().size() == 6);
+    require(!QFileInfo::exists(folder.filePath(QStringLiteral("pi"))) &&
+            !QFileInfo::exists(staged) &&
+            QFileInfo(persons).symLinkTarget() == QStringLiteral("/bin/ls") &&
+            QFileInfo(folder.filePath(QStringLiteral("codex"))).symLinkTarget() == self);
+    table.insert(QStringLiteral("pi"), alias({}, QStringLiteral("omp")));
+    require(QFile::remove(persons));
 
     // A file of the person's where a link goes is never replaced.
     const auto link = folder.filePath(QStringLiteral("codex"));
@@ -838,29 +729,11 @@ void shell_start_words() {
         fish.environment.value(QStringLiteral("PATH")).startsWith(directory + QLatin1Char(':')));
 }
 
-// What a shell printed, for the lines typed into it.
-QString run_shell(const QString& program, const QStringList& arguments,
-                  const QProcessEnvironment& environment, const QString& input) {
-    QProcess process;
-    process.setProcessEnvironment(environment);
-    process.start(program, arguments);
-    require(process.waitForStarted(5000));
-    process.write(input.toUtf8());
-    process.closeWriteChannel();
-    if (!process.waitForFinished(20000)) {
-        process.kill();
-        throw std::runtime_error("the shell did not end");
-    }
-    require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0);
-    return QString::fromUtf8(process.readAllStandardOutput());
-}
-
 // The shells of this Mac start a lapis Shell so that it reads the person's
 // own startup files and still finds the aliases first, though those put a
 // folder of their own first on PATH when the shell starts and again at every
 // prompt, as nvm, mise and direnv do.
 void shells_put_the_aliases_first() {
-    using lapis::session::alias_settings_text;
     using lapis::session::prepare_alias_directory;
     using lapis::session::shell_start;
     struct ShellOnThisMac {
@@ -911,7 +784,6 @@ void shells_put_the_aliases_first() {
         environment.insert(QStringLiteral("TERM"), QStringLiteral("dumb"));
         environment.insert(QStringLiteral("LAPIS_TEST_BIN"), real.path());
         environment.insert(QStringLiteral("LAPIS_ALIAS_DIR"), aliases);
-        environment.insert(QStringLiteral("LAPIS_ALIASES"), alias_settings_text(table));
         environment.insert(QStringLiteral("LAPIS_HOOK_RELAY"), QStringLiteral("print(1)"));
         for (auto entry = start.environment.cbegin(); entry != start.environment.cend(); ++entry)
             environment.insert(entry.key(), entry.value());
@@ -923,11 +795,17 @@ void shells_put_the_aliases_first() {
                                   "zprofile=$LAPIS_TEST_ZPROFILE "
                                   "zlogin=$LAPIS_TEST_ZLOGIN count=%1\"")
                        .arg(count);
-        const auto output = run_shell(
-            shell, start.arguments, environment,
-            QStringLiteral("command -v codex\ncodex --version\n:\n:\n:\n%1\nexit\n").arg(state));
+        const auto output =
+            run_shell(shell, start.arguments, environment,
+                      QStringLiteral("command -v codex\ncodex --version\n:\n:\n:\n%1\n"
+                                     "env | grep -q %2 && echo nonce-seen || echo nonce-private\n"
+                                     "exit\n")
+                          .arg(state, QLatin1String(nonce)));
         const auto lines = output.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        require(lines.size() == 3);
+        require(lines.size() == 4);
+        // The nonce is in the private file alone: a program started in the
+        // shell does not inherit it.
+        require(lines.at(3) == QStringLiteral("nonce-private"));
         require(lines.at(0) == QDir(aliases).filePath(QStringLiteral("codex")));
         require(lines.at(1).startsWith(
             QStringLiteral("real codex: -c check_for_update_on_startup=false -c notify=")));
@@ -945,7 +823,7 @@ void shells_put_the_aliases_first() {
 
 int main(int argc, char** argv) {
     // This binary is also the alias's link in the tests below.
-    if (const auto status = lapis::session::alias_invocation(argc, argv))
+    if (const auto status = lapis::session::alias_invocation(argc, argv); status)
         return *status;
     QCoreApplication application{argc, argv};
     try {
@@ -957,6 +835,8 @@ int main(int argc, char** argv) {
         the_real_program_is_found_behind_the_alias();
         frames_reach_the_service_through_the_terminal();
         the_alias_runs_the_cli_and_reports_its_end();
+        the_binary_is_entered_by_a_link_or_by_its_flag();
+        a_name_is_only_a_name_and_a_signal_reaches_the_cli();
         the_alias_folder_is_made_and_kept_safe();
         an_exposed_folder_is_refused();
         shell_start_words();

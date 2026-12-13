@@ -276,4 +276,9 @@ void write_resume_record(const QString& endpoint, const ResumeRecord& record) {
         throw std::runtime_error(
             QStringLiteral("Cannot write resume record: %1").arg(error).toStdString());
 }
+
+bool forget_resume_record(const QString& endpoint) {
+    const auto path = record_path(endpoint);
+    return safe_existing(path) && (QFile::remove(path) || !QFile::exists(path));
+}
 } // namespace lapis::session

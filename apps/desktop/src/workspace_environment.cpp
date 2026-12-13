@@ -125,7 +125,9 @@ QHash<QString, QString> Workspace::alias_environment() const {
     AliasSources sources;
     sources.fallback_mode = agent_defaults_.mode;
     sources.configured = harness_arguments_;
-    sources.omp_overlay = omp_overlay(QFileInfo(storage_path_).absolutePath());
+    // Before there is a private folder (an explicit launch) nothing is written.
+    sources.omp_overlay =
+        omp_overlay(storage_path_.isEmpty() ? QString() : QFileInfo(storage_path_).absolutePath());
     for (const auto& harness : harnesses())
         sources.programs.insert(harness.id, harness_program(harness.id));
     return {{QStringLiteral("LAPIS_ALIASES"), alias_settings(sources)}};

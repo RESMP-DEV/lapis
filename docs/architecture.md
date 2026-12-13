@@ -600,25 +600,44 @@ and line it prints are where the hook lives today.
 
 A `shell` agent (`AgentMode::shell`, the catalog's `shell` entry, the option
 `--shell`) is the person's login shell under the service's PTY, started as a
-login shell in the agent's folder. The window passes the aliases as one JSON
-object in `LAPIS_ALIASES`, keyed by the CLI name typed, for the CLIs whose
-turns lapis can report (Codex, Claude Code, OMP): `args` (the person's
-configured arguments, added first to every run), `mode` (the approval mode as
-that CLI's flags, added only when the typed command is the CLI's own screen
-and names no mode; `modeOptions` says which names one), `program` (the program
-as the window resolved it, for a `PATH` that lacks it), `hooks` (the adapter
-a CLI's frames arrive under: its own name, unless it goes by another),
-`overlay` (OMP) and `nonce` (made by the service). The service makes the
-nonces, puts the table with them into the environment only, and makes a folder
-beside the agent's endpoint, owner-only, holding a link named after each CLI
-to the service binary and the startup files bash and zsh read in place of the
-person's own. It never changes a CLI's configuration or the person's shell
-files, and refuses a folder that is a link, another account's, or readable by
-others instead of repairing it.
+login shell in the agent's folder (`-l -i`, before any configured argument;
+`$SHELL` is taken with or without its folder). The window passes the aliases
+as one JSON object in `LAPIS_ALIASES`, keyed by the CLI name typed, for the
+CLIs whose turns lapis can report (Codex, Claude Code, OMP): `args` (the
+person's configured arguments, added first to every run), `mode` (the approval
+mode as that CLI's flags, added only when the typed command is the CLI's own
+screen and names no mode; `modeOptions` says which names one), `program` (the
+program as the window resolved it, for a `PATH` that lacks it), `hooks` (the
+adapter a CLI's frames arrive under: its own name, unless it goes by
+another), `overlay` (OMP) and `nonce` (made by the service). The service makes
+the nonces, reads `LAPIS_ALIASES` once and unsets it, and writes the table with
+them to `aliases.json` in the alias folder, readable by the account alone:
+nothing the shell starts inherits a nonce, the CLI in front included, so none
+can speak for another CLI. The alias folder sits beside the agent's endpoint,
+owner-only, holding that file, a link named after each CLI to the service
+binary and the startup files bash and zsh read in place of the person's own. A
+link of lapis's to a CLI no longer aliasedthe person's own. A
+link of lapis's to a CLI no longer aliased is removed at the next start; a
+file or link of the person's is never replaced. It never changes a CLI's
+configuration or the person's shell files, and refuses a folder that is a
+link, another account's, or readable by others instead of repairing it. The
+window gives each list at most 32 words of 4096 bytes and the whole table 64
+KiB, as the service reads them: words that do not fit are left out, and the
+last CLIs' aliases go until the table fits. The window knows the configured
+arguments and the new-agent defaults before it starts any agent, a restored
+one or an explicit `--shell` launch included, so those Shells get the same
+aliases; and an OMP overlay is written only once there is a private folder.
 
 Run through a link, the service binary does not start a service: it plans the
 run (`plan_alias`) and takes the CLI's place behind it (`run_alias`), ending
-by the CLI's status or signal. lapis's own words go first, where each CLI
+by the CLI's status or signal. It ignores the interrupt and quit signals from
+before its start frame, and a termination or hangup sent to it alone goes on
+to the CLI before each wait, its end still reported; one that comes once the
+CLI is gone ends the alias itself. The name typed is a name: one with a
+slash, or one a CLI cannot have, is looked up nowhere. The binary's
+`--lapis-alias CLI` entry is read only when it was not started through a link
+named after an aliased CLI, so the person's own `codex --lapis-alias claude
+...` stays Codex's words. lapis's own words go first, where each CLI
 takes them before a subcommand too: Codex's update prompt off and notify
 program, Claude Code's `--settings` hooks, OMP's overlay in `PI_CONFIG_FILES`,
 then the configured arguments, the mode, and what was typed. A word the person
@@ -633,19 +652,25 @@ program and no words of lapis's.
 The PTY cannot say which CLI is in front of a Shell, so the alias does: before
 it starts the CLI, and after the CLI ends, it writes an OSC 7717 frame to the
 PTY device named by `LAPIS_HOOK_TTY` (`lapis-event`, its nonce,
-`{"type":"lapis-alias","event":"start"|"end"}`). The frames arrive on the
-terminal hook route, whose channel a service binds to one CLI at a time; for a
-Shell it is bound to every aliased adapter's name at once, each with its own
-nonce (at most eight). A start clears the previous CLI's attention state and
-begins the new adapter's; an end is honoured only from the CLI in front. The
-service then names the CLI in the first line of every attention snapshot's
-`diagnostic` (`lapis shell: codex`, or `lapis shell` for none), a carrier that
-needs no wire change: an older client shows the line and changes nothing else.
+`{"type":"lapis-alias","event":"start"|"end"}`), to a terminal alone
+(`isatty`), opened without blocking. The frames arrive on the terminal hook
+route, whose channel a service binds to one CLI at a time; for a Shell it is
+bound to every aliased adapter's name at once, each with its own nonce (at
+most eight). A start clears the previous CLI's attention state, its durable
+resume record included, and begins the new adapter's; an end, and every other
+hook event, is honoured only from the CLI in front, so one CLI's hooks cannot
+speak over another's. The service then names the CLI in the first line of
+every attention snapshot's `diagnostic` (`lapis shell: codex`, or `lapis
+shell` for none), a carrier that needs no wire change: an older client shows
+the line and changes nothing else. The line is kept whole and what follows it
+is cut to the snapshot's diagnostic bound (4096 bytes), on a character's end.
+The window sets the mark only for a CLI its catalog knows, clears it when the
+line names none, and keeps it when the agent's harness is set again.
 The agent's `harnessId` stays `shell`, because launch, resume and thread logic
 are keyed on that record; `frontHarness` and `markHarness` exist for the
 sidebar mark alone. A Shell has no thread view, model, approval mode, update
 or resume identity, and records no checkpoint. On another machine a Shell is
-that machine's login shell, without aliases.
+that machine's login shell with the configured arguments, without aliases.
 
 ### The workspace registry is a read contract
 

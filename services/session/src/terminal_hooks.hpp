@@ -59,8 +59,10 @@ class TerminalHookChannel {
     // sequences are ignored once anything is bound.
     bool bind(QByteArrayView cli, QByteArrayView nonce);
     [[nodiscard]] bool bound() const { return !bindings_.empty(); }
-    // The CLI of the first binding.
-    [[nodiscard]] const QString& cli() const { return bindings_.front().cli; }
+    // The CLI of the first binding, or empty when nothing is bound.
+    [[nodiscard]] QString cli() const {
+        return bindings_.empty() ? QString() : bindings_.front().cli;
+    }
 
   private:
     enum class DiscardResult : std::uint8_t { recover, partial, ready };

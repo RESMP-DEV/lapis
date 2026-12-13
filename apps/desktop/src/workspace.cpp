@@ -164,7 +164,8 @@ QString Workspace::defaultEndpoint() {
 }
 
 Workspace::Workspace(WorkspaceMode mode, WorkspaceOptions options)
-    : restore_agents_(options.restoreAgents), update_harnesses_(options.updateHarnesses),
+    : harness_arguments_(options.harnessArguments), agent_defaults_(options.agentDefaults),
+      restore_agents_(options.restoreAgents), update_harnesses_(options.updateHarnesses),
       headless_(options.headless), update_timeout_ms_(std::max(qint64{1}, options.updateTimeoutMs)),
       fixture_mode_(mode == WorkspaceMode::fixture) {
     transcript_ = new TranscriptModel(this);
@@ -1260,11 +1261,12 @@ QString Agent::agentName() const {
     return harness ? harness->label : QStringLiteral("Agent");
 }
 void Agent::setHarnessId(const QString& id) {
-    front_harness_.clear();
     if (harness_id_ == id) {
         emit identityChanged();
         return;
     }
+    // The CLI an alias has in front belongs to the harness set before.
+    front_harness_.clear();
     harness_id_ = id;
     emit identityChanged();
     emit statusChanged();
@@ -1575,7 +1577,7 @@ std::optional<Workspace::ResumeLaunch> Workspace::agentLaunch(const AgentRequest
     // A lapis Shell is the person's login shell of the folder, as the side
     // terminal's is of home.
     if (harness->adapter == HarnessAdapter::shell)
-        arguments += QStringList{QStringLiteral("-l"), QStringLiteral("-i")};
+        arguments = QStringList{QStringLiteral("-l"), QStringLiteral("-i")} + arguments;
     if (!request.machine.isEmpty()) {
         std::optional<session::LaunchSpec> launch;
         const auto refusal = remoteLaunch(request, harness->command, arguments, launch);

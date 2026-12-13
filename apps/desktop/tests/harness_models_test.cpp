@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QScopeGuard>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
 #include <iostream>
@@ -93,7 +94,13 @@ void shares_harness_identity_and_configuration() {
                 lapis::desktop::harnessModes(QStringLiteral("shell")).isEmpty(),
             "the Shell runs as the shell agent mode and takes no CLI words");
     const auto shell_env = qgetenv("SHELL");
-    const auto restore_shell = qScopeGuard([shell_env] { qputenv("SHELL", shell_env); });
+    const bool shell_set = qEnvironmentVariableIsSet("SHELL");
+    const auto restore_shell = qScopeGuard([shell_env, shell_set] {
+        if (shell_set)
+            qputenv("SHELL", shell_env);
+        else
+            qunsetenv("SHELL");
+    });
     qputenv("SHELL", "/bin/sh");
     require(lapis::desktop::harness_program(QStringLiteral("shell")) == QStringLiteral("/bin/sh") &&
                 lapis::desktop::login_shell_program() == QStringLiteral("/bin/sh"),
@@ -101,6 +108,16 @@ void shares_harness_identity_and_configuration() {
     qputenv("SHELL", "/no/such/shell");
     require(lapis::desktop::harness_program(QStringLiteral("shell")).isEmpty(),
             "a Shell cannot start without a login shell");
+    // A login shell named without its folder is looked up on PATH, as the
+    // other CLIs are.
+    qputenv("SHELL", "sh");
+    require(lapis::desktop::harness_program(QStringLiteral("shell")) ==
+                    QStandardPaths::findExecutable(QStringLiteral("sh")) &&
+                !QStandardPaths::findExecutable(QStringLiteral("sh")).isEmpty(),
+            "a Shell's login shell named alone is found on PATH");
+    qputenv("SHELL", "no-such-shell-xyz");
+    require(lapis::desktop::harness_program(QStringLiteral("shell")).isEmpty(),
+            "a login shell named alone that PATH lacks starts no Shell");
 }
 
 // A lapis Shell's aliases are what the session service's own parser accepts:
@@ -180,6 +197,44 @@ void makes_shell_aliases() {
                 short_enough.mode == QStringList({QStringLiteral("--permission-mode"),
                                                   QStringLiteral("acceptEdits")}),
             "a configured word too long for an alias is not passed; the mode stays");
+
+    // Each list is bounded as the service bounds it, 32 words; one more and
+    // the words are left out, the mode staying.
+    const auto words = [](qsizetype count) {
+        QStringList list;
+        for (qsizetype index = 0; index < count; ++index)
+            list << QStringLiteral("w%1").arg(index);
+        return list;
+    };
+    sources.configured.insert(QStringLiteral("claude"), words(32));
+    require(parse(sources).value(QStringLiteral("claude")).arguments == words(32),
+            "32 configured words reach the alias, as the service reads them");
+    sources.configured.insert(QStringLiteral("claude"), words(33));
+    const auto too_many = parse(sources).value(QStringLiteral("claude"));
+    require(too_many.arguments.isEmpty() &&
+                too_many.mode == QStringList({QStringLiteral("--permission-mode"),
+                                              QStringLiteral("acceptEdits")}),
+            "a 33rd word leaves the configured words out; the mode stays");
+
+    // The whole table is bounded too, at 64 KiB as the service reads it: the
+    // last CLI's alias goes until what is left fits, and the service reads
+    // that.
+    AliasSources large;
+    large.fallback_mode = QStringLiteral("full");
+    const QString long_word(4000, QLatin1Char('x'));
+    QStringList six_words;
+    for (int index = 0; index < 6; ++index)
+        six_words << long_word;
+    for (const auto* id : {"codex", "claude", "omp"})
+        large.configured.insert(QLatin1String(id), six_words);
+    const auto text = lapis::desktop::alias_settings(large);
+    const auto read = lapis::session::parse_alias_settings(text);
+    require(text.toUtf8().size() <= qsizetype{64} * 1024 && read.has_value() &&
+                read->value(QStringLiteral("codex")).arguments == six_words &&
+                read->value(QStringLiteral("claude")).arguments == six_words &&
+                !read->contains(QStringLiteral("omp")),
+            "aliases that do not fit together are left off the end, and the service still reads "
+            "the rest");
 }
 
 // Each CLI's own list, shaped as the installed CLIs gave them on September

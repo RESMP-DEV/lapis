@@ -263,6 +263,93 @@ for n, line in enumerate(sys.stdin, 1):
     }
 }
 
+// A local lapis Shell starts with the login and interactive flags first, as
+// its words go to another machine: after the `--` of configured arguments
+// they would be words for the shell to act on, not flags to start it with. A
+// stand-in login shell says what it was asked with.
+void aLocalShellTakesTheLoginFlagsFirst() {
+    using lapis::desktop::Agent;
+    QTemporaryDir directory(QStringLiteral("/tmp/lapis-shell-words-XXXXXX"));
+    require(directory.isValid(), "local Shell words directory");
+    const QDir root(QFileInfo(directory.path()).canonicalFilePath());
+    const auto home = root.filePath(QStringLiteral("home"));
+    const auto project = root.filePath(QStringLiteral("project"));
+    require(root.mkpath(home) && root.mkpath(project), "fixture folders");
+    writeExecutable(root.filePath(QStringLiteral("shell")),
+                    "#!/bin/sh\necho \"asked: $*\"\nwhile read -r line; do\n"
+                    "    [ \"$line\" = exit ] && exit 0\ndone\n");
+    struct Saved {
+        const char* name{};
+        QByteArray value{};
+        bool set{};
+    };
+    const auto keep = [](const char* name) {
+        return Saved{name, qgetenv(name), qEnvironmentVariableIsSet(name)};
+    };
+    const auto saved = {keep("HOME"), keep("SHELL")};
+    // The Shell's startup reads this home, so the person's own files are not.
+    qputenv("HOME", QFile::encodeName(home));
+    qputenv("SHELL", QFile::encodeName(root.filePath(QStringLiteral("shell"))));
+    const auto restore = qScopeGuard([&] {
+        for (const auto& variable : saved)
+            if (variable.set)
+                qputenv(variable.name, variable.value);
+            else
+                qunsetenv(variable.name);
+    });
+    WorkspaceOptions options;
+    options.storagePath = root.filePath(QStringLiteral("workspace.json"));
+    options.restoreAgents = true;
+    options.harnessArguments = {{QStringLiteral("shell"),
+                                 {QStringLiteral("--rcfile"), QStringLiteral("/the/other.rc"),
+                                  QStringLiteral("--"), QStringLiteral("kept word")}}};
+    const auto listening = [&root] {
+        for (const auto& name : root.entryList({QStringLiteral("*.sock")}, QDir::System)) {
+            QLocalSocket probe;
+            probe.connectToServer(root.filePath(name));
+            if (probe.waitForConnected(250))
+                return true;
+        }
+        return false;
+    };
+    {
+        Workspace workspace(WorkspaceMode::live, options);
+        // Session services outlive the window by design, so the test ends the
+        // one it started and waits for it to exit, on a failed requirement too.
+        const auto stop_services = qScopeGuard([&] {
+            if (!listening())
+                return;
+            // Only this fixture's directory names these processes.
+            qWarning() << "shell-words: stopping session services left in" << root.path();
+            QProcess::execute(QStringLiteral("/usr/bin/pkill"),
+                              {QStringLiteral("-f"), root.path() + QLatin1Char('/')});
+            static_cast<void>(waitFor([&] { return !listening(); }, 5000));
+        });
+        require(workspace.createAgent(project, QStringLiteral("words"), QStringLiteral("shell")),
+                "a lapis Shell with configured words");
+        auto* shell = workspace.focusedAgent();
+        require(shell != nullptr, "the Shell is the agent started");
+        const auto id = shell->agentId();
+        require(waitFor([shell] { return shell->inputReady(); }, 15000),
+                "the Shell's service attaches");
+        require(waitFor(
+                    [shell] {
+                        return screenText(shell->snapshot())
+                            .contains(QStringLiteral("asked: -l -i --rcfile /the/other.rc -- kept "
+                                                     "word"));
+                    },
+                    15000),
+                "the login and interactive flags come first, before the configured words");
+        require(shell->sendText("exit\n") &&
+                    waitFor([shell] { return shell->connectionState() == QStringLiteral("ended"); },
+                            15000),
+                "the Shell ends by what was typed");
+        require(workspace.closeAgent(id) &&
+                    waitFor([&workspace] { return closedFully(workspace); }, 10000),
+                "the Shell closes");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -270,6 +357,7 @@ int main(int argc, char** argv) {
     QCoreApplication::setApplicationName(QStringLiteral("lapis"));
     try {
         localShellRunsTheAlias();
+        aLocalShellTakesTheLoginFlagsFirst();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

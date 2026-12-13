@@ -158,9 +158,18 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_test(NAME shell-service COMMAND lapis_shell_service_tests)
     set_tests_properties(shell-service PROPERTIES TIMEOUT 20)
+    # What the alias tests share (tests/shell_alias_support.hpp).
+    # It names the alias's functions only: the test binary links them, with
+    # the alias's source, through lapis_shell_alias.
+    add_library(lapis_shell_alias_test_support STATIC tests/shell_alias_support.cpp)
+    target_link_libraries(lapis_shell_alias_test_support PRIVATE lapis_project_options
+        lapis_local_protocol lapis_session_platform Qt6::Core)
+    target_include_directories(lapis_shell_alias_test_support PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_executable(lapis_shell_alias_tests tests/shell_alias_test.cpp)
-    target_link_libraries(lapis_shell_alias_tests PRIVATE lapis_project_options lapis_shell_alias
-        lapis_claude_adapter lapis_local_protocol lapis_session_platform Qt6::Core)
+    target_link_libraries(lapis_shell_alias_tests PRIVATE lapis_project_options
+        lapis_shell_alias_test_support lapis_shell_alias lapis_claude_adapter lapis_local_protocol
+        lapis_session_platform Qt6::Core)
     add_test(NAME shell-alias COMMAND lapis_shell_alias_tests)
     set_tests_properties(shell-alias PROPERTIES TIMEOUT 20)
     add_executable(lapis_local_protocol_tests tests/local_protocol_test.cpp)

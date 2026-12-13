@@ -468,6 +468,15 @@ void shell_names_the_cli_in_front() {
     const auto decoded = decode_attention_snapshot(encode_attention_snapshot(original));
     require(decoded.diagnostic == original.diagnostic &&
             shell_front(decoded.diagnostic) == std::optional(QStringLiteral("codex")));
+    // The line is kept whole and what follows it is cut to the snapshot's
+    // bound, on a character's end: a long diagnostic still encodes.
+    auto long_state = snapshot();
+    long_state.diagnostic =
+        shell_diagnostic(QStringLiteral("codex"), QString(qsizetype{3000}, QChar(0x00E9)));
+    const auto cut = decode_attention_snapshot(encode_attention_snapshot(long_state));
+    require(cut.diagnostic.startsWith(QStringLiteral("lapis shell: codex\n")) &&
+            shell_front(cut.diagnostic) == std::optional(QStringLiteral("codex")) &&
+            cut.diagnostic.toUtf8().size() > 4000);
     // A snapshot with no attention source says only that.
     AttentionSnapshot none;
     none.attachment = original.attachment;

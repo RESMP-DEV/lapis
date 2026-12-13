@@ -13,7 +13,9 @@ namespace lapis::session {
 // real programs. Run that way the binary starts the real CLI with lapis's turn
 // reporting and tells the agent's session service which CLI is in front, with
 // the frames terminal_hooks.hpp documents. The window passes each alias's
-// settings in LAPIS_ALIASES, one JSON object keyed by CLI name:
+// settings in LAPIS_ALIASES to the agent's session service, which adds its
+// nonce and keeps the table in the alias folder's private file for the
+// aliases to read: one JSON object keyed by CLI name,
 //
 //   args          the person's configured arguments for that CLI, as a started
 //                 agent gets them; added first to every run of it

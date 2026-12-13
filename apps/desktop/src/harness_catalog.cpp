@@ -159,7 +159,10 @@ QString harness_program(const QString& id) {
     if (harness == nullptr)
         return QString();
     if (harness->adapter == HarnessAdapter::shell) {
-        const auto shell = login_shell_program();
+        auto shell = login_shell_program();
+        // A name without a folder is looked up on PATH, as the other CLIs are.
+        if (!QFileInfo(shell).isExecutable() && !shell.contains(QLatin1Char('/')))
+            shell = QStandardPaths::findExecutable(shell);
         return QFileInfo(shell).isExecutable() ? shell : QString();
     }
     return harnessExecutable(*harness);

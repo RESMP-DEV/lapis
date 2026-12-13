@@ -288,6 +288,9 @@ class SessionService final : public QObject {
             receive_alias(hook.cli, hook.source.value(QStringLiteral("event")).toString());
             return;
         }
+        // In a Shell only the CLI in front reports, not a process an earlier one left.
+        if (shell_ && (front_cli_.isEmpty() || hook.cli != front_adapter_))
+            return;
         if (hook.cli == QLatin1String("claude")) {
             begin_relayed_claude();
             claude_observer_->receiveRelayed(hook.source);
@@ -333,8 +336,7 @@ class SessionService final : public QObject {
             observer_changed();
         });
     }
-    // That of a CLI whose one real signal is a finished turn, arriving through
-    // this terminal.
+    // That of a CLI whose one real signal is a finished turn, through this terminal.
     void begin_notify(const char* source, const QString& label) {
         if (notify_turns_)
             return;
@@ -342,28 +344,22 @@ class SessionService final : public QObject {
             std::make_unique<attention::State>(identity_.session_id.toHex().toStdString(), source);
         notify_turns_ = std::make_unique<NotifyTurns>(*notify_state_, label);
     }
-    // An alias of a lapis Shell started `cli`, or `cli` ended and the shell is
-    // in front again (shell_alias.hpp). The service keeps the attention state
-    // it would for an agent it launched itself, and the window learns which
-    // CLI is in front from the first line of each attention snapshot's
-    // diagnostic (wire::shell_diagnostic).
+    // An alias of a lapis Shell started `cli`, or `cli` ended (shell_alias.hpp):
+    // a launched agent's attention state; snapshots name the CLI in front.
     void receive_alias(const QString& cli, const QString& event) {
-        if (event == QLatin1String("start")) {
-            clear_alias_state();
-            front_cli_ = cli;
-            if (cli == QLatin1String("claude"))
-                begin_relayed_claude();
-            else if (cli == QLatin1String("codex"))
-                begin_notify("codex-notify", QStringLiteral("Codex notify"));
-            else if (cli == QLatin1String("omp"))
-                begin_notify("omp-extension", QStringLiteral("OMP extension"));
-        } else if (event == QLatin1String("end") && front_cli_ == cli) {
-            clear_alias_state();
-            front_cli_.clear();
-            resume_ = {};
-        } else {
+        const bool starts = event == QLatin1String("start");
+        // An end counts only from the CLI in front.
+        if (!starts && !(event == QLatin1String("end") && front_cli_ == cli))
             return;
-        }
+        clear_alias_state();
+        front_cli_ = starts ? cli : QString();
+        front_adapter_ = alias_adapters_.value(cli, cli);
+        const bool codex = cli == QLatin1String("codex");
+        if (starts && cli == QLatin1String("claude"))
+            begin_relayed_claude();
+        else if (starts && (codex || cli == QLatin1String("omp")))
+            begin_notify(codex ? "codex-notify" : "omp-extension",
+                         codex ? QStringLiteral("Codex notify") : QStringLiteral("OMP extension"));
         alias_changed();
     }
     void clear_alias_state() {
@@ -373,10 +369,14 @@ class SessionService final : public QObject {
         claude_state_.reset();
         notify_turns_.reset();
         notify_state_.reset();
+        // The CLI that is gone, or replaced, leaves nothing of its own behind.
+        resume_ = {};
+        static_cast<void>(forget_resume_record(resume_endpoint_));
+        journaled_.clear();
+        decision_error_.clear();
+        subagent_threads_.clear();
     }
-    // The window learns which CLI is in front of a lapis Shell, or that none
-    // is, through an attention snapshot: the next one while an attention
-    // source exists, else one at once that says there is none.
+    // The CLI in front reaches the window with the next snapshot, or at once without one.
     void alias_changed() {
         if (!client_ || !ready_ || stopping_)
             return;
@@ -642,15 +642,14 @@ class SessionService final : public QObject {
         pty_.start(tui);
     }
     // A lapis Shell: the login shell of the folder asked for, in which the
-    // CLIs' names run lapis's aliases (shell_alias.hpp). The window passed
-    // each alias's settings in LAPIS_ALIASES; the service makes the nonce its
-    // frames carry and binds it, as for a local Codex agent, so nothing ever
-    // prints it. A Shell's Codex is this Mac's, so its notify events record
-    // the conversation. Without usable settings, or when the alias folder
-    // cannot be made, the shell is a plain one.
+    // CLIs' names run lapis's aliases (shell_alias.hpp). The window's settings
+    // arrive in this process's environment, are read once and unset (the shell
+    // inherits none) and are kept in the private alias folder with each frame's
+    // nonce. A Shell's Codex is this Mac's, so its notify events record it.
     void start_shell(const LaunchSpec& launch) {
         shell_ = true;
         auto table = parse_alias_settings(qEnvironmentVariable("LAPIS_ALIASES"));
+        qunsetenv("LAPIS_ALIASES");
         QMap<QString, QString> environment;
         const auto directory =
             QDir(QFileInfo(resume_endpoint_).absolutePath()).filePath(QStringLiteral("aliases"));
@@ -661,6 +660,7 @@ class SessionService final : public QObject {
                 entry->nonce = hook_nonce();
                 // A CLI's frames arrive under its adapter's name, as all hooks do.
                 const auto adapter = entry->hooks.isEmpty() ? entry.key() : entry->hooks;
+                alias_adapters_.insert(entry.key(), adapter);
                 if (!terminal_hooks_->bind(adapter.toLatin1(), entry->nonce.toLatin1())) {
                     // More CLIs than one terminal binds: this shell gets no
                     // aliases rather than some.
@@ -672,13 +672,14 @@ class SessionService final : public QObject {
             }
         }
         if (table && !table->isEmpty()) {
-            codex_notify_ = true;
             QString error;
-            if (!prepare_alias_directory(directory, *table, posix::executable_path(), &error))
+            if (!prepare_alias_directory(directory, *table, posix::executable_path(), &error)) {
+                // A plain shell's output is not filtered.
+                terminal_hooks_.reset();
                 qWarning().noquote() << "lapis aliases are off for this shell:" << error;
-            else {
+            } else {
                 aliases = true;
-                environment.insert(QStringLiteral("LAPIS_ALIASES"), alias_settings_text(*table));
+                codex_notify_ = true;
                 environment.insert(QStringLiteral("LAPIS_HOOK_RELAY"),
                                    QString::fromUtf8(kTerminalHookRelay));
                 environment.insert(QStringLiteral("LAPIS_ALIAS_DIR"), directory);
@@ -1692,6 +1693,8 @@ class SessionService final : public QObject {
         snapshot_in_flight_ = false;
         ack_timer_.stop();
         schedule_attention();
+        if (shell_ && !attention_state())
+            alias_changed();
         schedule();
     }
     void allow_decision_retry(wire::AttentionDecision decision) {
@@ -2305,8 +2308,11 @@ class SessionService final : public QObject {
     bool codex_notify_{};
     // A lapis Shell, whose attention snapshots name the CLI in front of it.
     bool shell_{};
-    // The CLI an alias has in front of a lapis Shell; empty for none.
+    // The CLI an alias has in front of a lapis Shell (empty for none), the name
+    // its hooks arrive under, and that name for every alias.
     QString front_cli_;
+    QString front_adapter_;
+    QHash<QString, QString> alias_adapters_;
     QSet<QString> subagent_threads_;
     QTimer attention_timer_;
     bool attention_dirty_{};
