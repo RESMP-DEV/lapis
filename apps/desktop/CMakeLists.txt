@@ -40,7 +40,7 @@ add_library(lapis_desktop_core STATIC
     src/harness_models.cpp src/harness_models.hpp
     src/attention_view.cpp
     src/workspace_environment.cpp
-    src/config.cpp src/config.hpp
+    src/config.cpp src/config.hpp src/config_agents.cpp
     src/shortcut_registry.cpp src/shortcut_registry.hpp
     src/interaction_log.cpp src/interaction_log.hpp
     src/interaction_recorder.cpp src/interaction_recorder.hpp
