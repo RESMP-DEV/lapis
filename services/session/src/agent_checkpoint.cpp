@@ -128,6 +128,10 @@ QString checkpoint_agent_for_launch(const LaunchSpec& launch) {
         return QStringLiteral("codex");
     case AgentMode::claude:
         return QStringLiteral("claude");
+    // Nothing printed in a lapis Shell is a conversation of the shell's; what
+    // a CLI typed there reports arrives authenticated instead.
+    case AgentMode::shell:
+        return {};
     case AgentMode::terminal:
         break;
     }

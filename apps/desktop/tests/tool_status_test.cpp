@@ -60,6 +60,7 @@ QString fixture(const QString& id) {
         {QStringLiteral("agy"), QString()},
         {QStringLiteral("kimi"), QStringLiteral("/usr/bin/true")},
         {QStringLiteral("gemini"), QStringLiteral("/usr/bin/true")},
+        {QStringLiteral("shell"), QStringLiteral("/bin/sh")},
     };
     return programs.value(id);
 }
@@ -149,6 +150,11 @@ void probes_report_their_own_answers() {
     const auto missing = rowFor(status, QStringLiteral("agy"));
     require(missing.value(QStringLiteral("state")).toString() == QStringLiteral("missing"),
             "an unresolved harness says missing without running a probe");
+    const auto shell = rowFor(status, QStringLiteral("shell"));
+    require(shell.value(QStringLiteral("state")).toString() == QStringLiteral("ok") &&
+                shell.value(QStringLiteral("resolved")).toString() == QStringLiteral("/bin/sh") &&
+                shell.value(QStringLiteral("probed")).toBool(),
+            "the Shell is asked with a command its login shell takes, not --version");
 }
 
 void answers_expire_to_stale_without_rewording() {

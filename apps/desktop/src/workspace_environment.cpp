@@ -104,6 +104,8 @@ void Workspace::prepareStart(AgentRecord& agent, Agent& item) {
         environment.insert(QStringLiteral("LAPIS_CHART_PALETTE"),
                            charts + QStringLiteral("/palette.json"));
     }
+    if (agent.harness == QLatin1String("shell") && !remoteCommand(agent.launch))
+        environment.insert(alias_environment());
     if (agent.harness == QLatin1String("omp") && !remoteCommand(agent.launch)) {
         const auto overlay = omp_overlay(QFileInfo(storage_path_).absolutePath());
         if (!overlay.isEmpty()) {
@@ -118,5 +120,14 @@ void Workspace::prepareStart(AgentRecord& agent, Agent& item) {
     if (remoteCommand(agent.launch))
         agent.launch.arguments.last().remove(retiredPlanPreamble());
     item.setServiceEnvironment(std::move(environment));
+}
+QHash<QString, QString> Workspace::alias_environment() const {
+    AliasSources sources;
+    sources.fallback_mode = agent_defaults_.mode;
+    sources.configured = harness_arguments_;
+    sources.omp_overlay = omp_overlay(QFileInfo(storage_path_).absolutePath());
+    for (const auto& harness : harnesses())
+        sources.programs.insert(harness.id, harness_program(harness.id));
+    return {{QStringLiteral("LAPIS_ALIASES"), alias_settings(sources)}};
 }
 } // namespace lapis::desktop

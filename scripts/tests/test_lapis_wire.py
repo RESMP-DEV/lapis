@@ -76,7 +76,7 @@ class FingerprintTests(unittest.TestCase):
         )
         self.assertEqual(directory, self.DIRECTORY)
         found = dict(re.findall(r'AgentMode::(\w+),\s*"([0-9a-f]{64})"', block[:2000]))
-        self.assertEqual(set(found), {"terminal", "codex", "claude"})
+        self.assertEqual(set(found), {"terminal", "codex", "claude", "shell"})
         return found
 
     def test_matches_the_cpp_pinned_fingerprints(self):

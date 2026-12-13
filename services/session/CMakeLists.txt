@@ -16,7 +16,7 @@ find_package(Qt6 6.11.2 EXACT REQUIRED COMPONENTS Core Network)
 # The service and the desktop write their owner-only files through private_file.
 add_library(lapis_session_platform STATIC
     src/platform/posix/unique_fd.cpp src/platform/posix/process_group_guard.cpp
-    src/platform/posix/private_file.cpp)
+    src/platform/posix/private_file.cpp src/platform/posix/executable.cpp)
 target_link_libraries(lapis_session_platform PRIVATE lapis_project_options PUBLIC Qt6::Core)
 target_include_directories(lapis_session_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -94,6 +94,12 @@ configure_file(src/terminal_hook_relay.hpp.in
 add_library(lapis_terminal_hook_relay INTERFACE)
 target_include_directories(lapis_terminal_hook_relay INTERFACE
     "${CMAKE_CURRENT_BINARY_DIR}/generated")
+# The aliases a lapis Shell runs in place of its CLIs (shell_alias.hpp): part
+# of the service binary, which they run, and of its tests. The source is
+# compiled into each, which links what the rest of the service needs already.
+add_library(lapis_shell_alias INTERFACE)
+target_sources(lapis_shell_alias INTERFACE src/shell_alias.cpp)
+target_include_directories(lapis_shell_alias INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_library(lapis_pty_process STATIC src/platform/posix/pty_process.cpp src/platform/posix/pty_process.hpp)
 target_link_libraries(lapis_pty_process PRIVATE lapis_project_options PUBLIC lapis_session_platform lapis_terminal lapis_session_launch Qt6::Core)
 add_library(lapis_history STATIC src/history_store.cpp src/history_worker.cpp)
@@ -103,8 +109,8 @@ target_include_directories(lapis_history PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src
 add_executable(lapis_session_service src/session_service.cpp src/service_options.cpp)
 target_link_libraries(lapis_session_service PRIVATE lapis_project_options
     lapis_session_platform lapis_session_launch lapis_terminal lapis_attention
-    lapis_local_protocol lapis_pty_process lapis_history lapis_attention_journal
-    lapis_terminal_hook_relay Qt6::Core Qt6::Network)
+    lapis_local_protocol lapis_shell_alias lapis_pty_process lapis_history
+    lapis_attention_journal lapis_terminal_hook_relay Qt6::Core Qt6::Network)
 if(BUILD_TESTING)
     add_executable(lapis_history_store_tests tests/history_store_test.cpp)
     target_link_libraries(lapis_history_store_tests PRIVATE lapis_project_options lapis_history)
@@ -133,12 +139,30 @@ if(BUILD_TESTING)
     add_executable(lapis_attention_service_tests tests/attention_service_test.cpp)
     target_link_libraries(lapis_attention_service_tests PRIVATE lapis_project_options
         lapis_session_platform lapis_session_launch lapis_terminal lapis_attention
-        lapis_local_protocol lapis_pty_process lapis_history lapis_attention_journal
-        lapis_terminal_hook_relay lapis_claude_adapter Qt6::Core Qt6::Network)
+        lapis_local_protocol lapis_shell_alias lapis_pty_process lapis_history
+        lapis_attention_journal lapis_terminal_hook_relay lapis_claude_adapter Qt6::Core
+        Qt6::Network)
     target_include_directories(lapis_attention_service_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_test(NAME attention-service COMMAND lapis_attention_service_tests)
     set_tests_properties(attention-service PROPERTIES TIMEOUT 20)
+    # A lapis Shell through the real service, in its own binary: it compiles
+    # the service translation unit, as the attention service test does.
+    add_executable(lapis_shell_service_tests tests/shell_service_test.cpp)
+    target_link_libraries(lapis_shell_service_tests PRIVATE lapis_project_options
+        lapis_session_platform lapis_session_launch lapis_terminal lapis_attention
+        lapis_local_protocol lapis_shell_alias lapis_pty_process lapis_history
+        lapis_attention_journal lapis_terminal_hook_relay lapis_claude_adapter Qt6::Core
+        Qt6::Network)
+    target_include_directories(lapis_shell_service_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_test(NAME shell-service COMMAND lapis_shell_service_tests)
+    set_tests_properties(shell-service PROPERTIES TIMEOUT 20)
+    add_executable(lapis_shell_alias_tests tests/shell_alias_test.cpp)
+    target_link_libraries(lapis_shell_alias_tests PRIVATE lapis_project_options lapis_shell_alias
+        lapis_claude_adapter lapis_local_protocol lapis_session_platform Qt6::Core)
+    add_test(NAME shell-alias COMMAND lapis_shell_alias_tests)
+    set_tests_properties(shell-alias PROPERTIES TIMEOUT 20)
     add_executable(lapis_local_protocol_tests tests/local_protocol_test.cpp)
     target_link_libraries(lapis_local_protocol_tests PRIVATE lapis_project_options lapis_local_protocol)
     add_test(NAME local-protocol COMMAND lapis_local_protocol_tests)

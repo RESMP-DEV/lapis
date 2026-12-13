@@ -64,6 +64,13 @@ class Agent final : public QObject {
     Q_PROPERTY(QString statusKind READ statusKind NOTIFY statusChanged)
     Q_PROPERTY(QString agentName READ agentName NOTIFY identityChanged)
     Q_PROPERTY(QString harnessId READ harnessId NOTIFY identityChanged)
+    // A lapis Shell only: the CLI its alias has in front, or empty for the
+    // shell itself. It follows each attention snapshot; the agent's own
+    // harness, which launches and resumes it, stays the Shell's.
+    Q_PROPERTY(QString frontHarness READ frontHarness NOTIFY identityChanged)
+    // The harness the agent is shown as: the CLI in front of a lapis Shell,
+    // else its own.
+    Q_PROPERTY(QString markHarness READ markHarness NOTIFY identityChanged)
     Q_PROPERTY(QString directory READ directory CONSTANT)
     Q_PROPERTY(QString activity READ activity NOTIFY snapshotChanged)
     Q_PROPERTY(bool live READ live CONSTANT)
@@ -231,6 +238,11 @@ class Agent final : public QObject {
     [[nodiscard]] QString agentName() const;
     [[nodiscard]] const QString& harnessId() const { return harness_id_; }
     void setHarnessId(const QString& id);
+    [[nodiscard]] const QString& frontHarness() const { return front_harness_; }
+    void setFrontHarness(const QString& id);
+    [[nodiscard]] const QString& markHarness() const {
+        return front_harness_.isEmpty() ? harness_id_ : front_harness_;
+    }
     void rename(const QString& title) {
         title_ = title;
         emit identityChanged();
@@ -288,6 +300,7 @@ class Agent final : public QObject {
   private:
     std::unique_ptr<LiveConnection> live_;
     QString harness_id_{QStringLiteral("codex")};
+    QString front_harness_;
     QString agent_id_;
     QMap<QString, QString> requests_;
     std::optional<session::wire::AttentionSnapshot> attention_;
@@ -1051,6 +1064,9 @@ class Workspace final : public QObject {
     // overlay in the card's service environment. A remote command saved with
     // a retired plan preamble loses it, so the machine's own sign-in is used.
     void prepareStart(AgentRecord& agent, Agent& item);
+    // What the service of a lapis Shell on this Mac needs beside the ordinary
+    // environment: the settings of the CLIs its aliases run.
+    [[nodiscard]] QHash<QString, QString> alias_environment() const;
     // Agents asked to end so they can start again.
     QSet<QString> reloading_;
     enum class ReloadOutcome : std::uint8_t { requested, kept, failed };

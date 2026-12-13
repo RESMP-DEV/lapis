@@ -114,9 +114,11 @@ adapter's runtime behavior.
 ## Development fixtures
 
 `--ui-preview` runs the same category UI with synthetic data; it is never added
-to a real workspace. Standalone shells need `--development-shell` and are not
-offered in the product. The managed probes keep `--codex --socket ... --cwd ...
--- codex` and `--claude ... -- claude`; leaving out `--codex` and `--claude` is a
+to a real workspace. A standalone shell for development needs
+`--development-shell`; the product's Shell is an agent
+([agents](agents.md#shell)). The managed probes keep `--codex --socket ... --cwd
+... -- codex`, `--claude ... -- claude` and `--shell ... -- <shell>`; leaving
+out `--codex`, `--claude` and `--shell` is a
 plain terminal launch that passes agent options through as given and installs
 no hooks or approval settings. Existing v6 endpoints are neither adopted nor
 ended by the category registry. No hooks are ever installed into a CLI's own

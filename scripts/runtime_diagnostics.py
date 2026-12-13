@@ -32,7 +32,7 @@ from lapis_wire import WIRE_VERSION  # noqa: E402
 SCHEMA_VERSION = 1
 REGISTRY_VERSIONS = frozenset((1, 2))
 KNOWN_HARNESSES = frozenset(
-    ("claude", "codex", "opencode", "grok", "omp", "agy", "kimi", "gemini")
+    ("claude", "codex", "opencode", "grok", "omp", "agy", "kimi", "gemini", "shell")
 )
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_CATEGORIES = 32

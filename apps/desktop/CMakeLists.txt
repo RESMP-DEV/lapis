@@ -233,7 +233,12 @@ if(BUILD_TESTING)
     add_test(NAME cell-shapes COMMAND lapis_cell_shapes_tests)
     set_tests_properties(cell-shapes PROPERTIES TIMEOUT 20)
     add_executable(lapis_harness_models_tests tests/harness_models_test.cpp)
-    target_link_libraries(lapis_harness_models_tests PRIVATE lapis_project_options lapis_desktop_core)
+    # The alias settings the window makes are read back by the service's own
+    # parser (shell_alias.cpp), so both sides of LAPIS_ALIASES are checked. The
+    # core links the Claude adapter privately; this target compiles the parser
+    # and needs its headers.
+    target_link_libraries(lapis_harness_models_tests PRIVATE lapis_project_options lapis_desktop_core
+        lapis_shell_alias lapis_claude_adapter)
     add_test(NAME harness-models COMMAND lapis_harness_models_tests)
     set_tests_properties(harness-models PROPERTIES TIMEOUT 60)
     add_executable(lapis_next_prompt_tests tests/next_prompt_test.cpp)
@@ -278,6 +283,14 @@ if(BUILD_TESTING)
     # A local Codex stand-in through the real session service; windowless.
     add_test(NAME workspace-local-codex COMMAND lapis_workspace_tests --case local-codex)
     set_tests_properties(workspace-local-codex PROPERTIES TIMEOUT 90
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # A lapis Shell through the real session service and a real bash: typing a
+    # CLI's name runs lapis's alias of the installed stand-in; windowless.
+    add_executable(lapis_shell_workspace_tests tests/shell_workspace_test.cpp)
+    target_link_libraries(lapis_shell_workspace_tests PRIVATE lapis_project_options lapis_desktop_core)
+    add_dependencies(lapis_shell_workspace_tests lapis_session_service lapis_desktop)
+    add_test(NAME workspace-local-shell COMMAND lapis_shell_workspace_tests)
+    set_tests_properties(workspace-local-shell PROPERTIES TIMEOUT 90
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The sidebar's walk and category colours; no process or window.
     add_test(NAME workspace-sidebar COMMAND lapis_workspace_tests --case sidebar)

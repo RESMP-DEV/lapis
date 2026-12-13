@@ -257,6 +257,24 @@ AttentionItem request(Reader& reader) {
 }
 } // namespace
 
+QString shell_diagnostic(const QString& front_cli, const QString& diagnostic) {
+    QString line = QStringLiteral("lapis shell");
+    if (!front_cli.isEmpty())
+        line += QStringLiteral(": ") + front_cli;
+    return diagnostic.isEmpty() ? line : line + QLatin1Char('\n') + diagnostic;
+}
+
+std::optional<QString> shell_front(const QString& diagnostic) {
+    const auto line = diagnostic.section(QLatin1Char('\n'), 0, 0);
+    constexpr QLatin1String none{"lapis shell"};
+    if (line == none)
+        return QString();
+    constexpr QLatin1String named{"lapis shell: "};
+    if (!line.startsWith(named))
+        return std::nullopt;
+    return line.mid(named.size());
+}
+
 QByteArray encode_attention_snapshot(const AttentionSnapshot& snapshot, bool observation_phase) {
     check(valid_snapshot(snapshot));
     QByteArray bytes;

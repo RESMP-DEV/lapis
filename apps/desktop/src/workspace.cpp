@@ -200,6 +200,8 @@ Workspace::Workspace(WorkspaceMode mode, WorkspaceOptions options)
             const AgentRecord agent{active_category_, endpoint, launch, harness};
             items_.front()->setHarnessId(harness);
             items_.front()->setStatusSource(statusSource(agent));
+            if (launch.agent == session::AgentMode::shell)
+                items_.front()->setServiceEnvironment(alias_environment());
             agents_.insert(QStringLiteral("shell"), agent);
             watch(items_.front().get());
             update_log_directory_ = QFileInfo(endpoint).absolutePath();
@@ -1258,11 +1260,22 @@ QString Agent::agentName() const {
     return harness ? harness->label : QStringLiteral("Agent");
 }
 void Agent::setHarnessId(const QString& id) {
-    if (harness_id_ == id)
+    front_harness_.clear();
+    if (harness_id_ == id) {
+        emit identityChanged();
         return;
+    }
     harness_id_ = id;
     emit identityChanged();
     emit statusChanged();
+}
+// A lapis Shell shows the CLI its alias has in front, and the shell again
+// when the CLI is gone (wire::shell_front, in each attention snapshot).
+void Agent::setFrontHarness(const QString& id) {
+    if (front_harness_ == id)
+        return;
+    front_harness_ = id;
+    emit identityChanged();
 }
 QString configured_model_label(const QString& id) {
     static const QRegularExpression glm(QStringLiteral(R"(^glm-(\d+(?:\.\d+)?)(.*)$)"),
@@ -1559,6 +1572,10 @@ std::optional<Workspace::ResumeLaunch> Workspace::agentLaunch(const AgentRequest
         arguments += generated;
     else
         arguments = arguments.first(literal) + generated + arguments.sliced(literal);
+    // A lapis Shell is the person's login shell of the folder, as the side
+    // terminal's is of home.
+    if (harness->adapter == HarnessAdapter::shell)
+        arguments += QStringList{QStringLiteral("-l"), QStringLiteral("-i")};
     if (!request.machine.isEmpty()) {
         std::optional<session::LaunchSpec> launch;
         const auto refusal = remoteLaunch(request, harness->command, arguments, launch);

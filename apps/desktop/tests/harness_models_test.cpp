@@ -1,4 +1,5 @@
 #include "harness_models.hpp"
+#include "shell_alias.hpp"
 #include "transcript.hpp"
 #include "workspace.hpp"
 #include "workspace_launch.hpp"
@@ -9,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QThread>
 #include <iostream>
@@ -44,11 +46,12 @@ void shares_harness_identity_and_configuration() {
     QStringList order;
     for (const auto& harness : lapis::desktop::harnesses())
         order << harness.id;
-    require(order == QStringList({QStringLiteral("claude"), QStringLiteral("codex"),
-                                  QStringLiteral("opencode"), QStringLiteral("grok"),
-                                  QStringLiteral("omp"), QStringLiteral("agy"),
-                                  QStringLiteral("kimi"), QStringLiteral("gemini")}),
-            "the shared catalog keeps the CLI order, including retired Gemini");
+    require(
+        order ==
+            QStringList({QStringLiteral("claude"), QStringLiteral("codex"), QStringLiteral("shell"),
+                         QStringLiteral("opencode"), QStringLiteral("grok"), QStringLiteral("omp"),
+                         QStringLiteral("agy"), QStringLiteral("kimi"), QStringLiteral("gemini")}),
+        "the shared catalog keeps the CLI order, including retired Gemini");
 
     require(lapis::desktop::find_harness(QStringLiteral("not-a-cli")) == nullptr,
             "an unknown external harness has no descriptor");
@@ -78,6 +81,105 @@ void shares_harness_identity_and_configuration() {
 
     require(codex->modelArguments(QString()).isEmpty(),
             "a default model starts without the model flag");
+
+    // The Shell is the person's login shell: no CLI of its own to command, to
+    // update or to resume, and no model to choose.
+    const auto* shell = lapis::desktop::find_harness(QStringLiteral("shell"));
+    require(shell != nullptr && shell->offered && shell->label == QStringLiteral("Shell") &&
+                shell->command.isEmpty() && shell->updateCommand.isEmpty() &&
+                shell->resumeOption.isEmpty() && shell->defaultArguments().isEmpty() &&
+                shell->adapter == lapis::desktop::HarnessAdapter::shell &&
+                lapis::desktop::launchMode(*shell) == lapis::session::AgentMode::shell &&
+                lapis::desktop::harnessModes(QStringLiteral("shell")).isEmpty(),
+            "the Shell runs as the shell agent mode and takes no CLI words");
+    const auto shell_env = qgetenv("SHELL");
+    const auto restore_shell = qScopeGuard([shell_env] { qputenv("SHELL", shell_env); });
+    qputenv("SHELL", "/bin/sh");
+    require(lapis::desktop::harness_program(QStringLiteral("shell")) == QStringLiteral("/bin/sh") &&
+                lapis::desktop::login_shell_program() == QStringLiteral("/bin/sh"),
+            "the Shell's program is the login shell");
+    qputenv("SHELL", "/no/such/shell");
+    require(lapis::desktop::harness_program(QStringLiteral("shell")).isEmpty(),
+            "a Shell cannot start without a login shell");
+}
+
+// A lapis Shell's aliases are what the session service's own parser accepts:
+// one entry for each CLI whose turns lapis can report, holding the words a new
+// agent of that CLI starts with and no model, an effort or a conversation, the
+// options by which a typed command chooses its own mode, and the program as
+// this Mac resolved it.
+void makes_shell_aliases() {
+    using lapis::desktop::AliasSources;
+    AliasSources sources;
+    sources.fallback_mode = QStringLiteral("full");
+    sources.configured.insert(QStringLiteral("codex"),
+                              {QStringLiteral("-p"), QStringLiteral("work")});
+    sources.programs.insert(QStringLiteral("codex"), QStringLiteral("/tools/codex"));
+    sources.omp_overlay = QStringLiteral("/runtime/omp-overlay.json");
+    const auto parse = [](const AliasSources& what) {
+        const auto table =
+            lapis::session::parse_alias_settings(lapis::desktop::alias_settings(what));
+        require(table.has_value(), "the service's parser accepts the window's alias settings");
+        return *table;
+    };
+    const auto table = parse(sources);
+    QStringList names;
+    for (auto entry = table.cbegin(); entry != table.cend(); ++entry)
+        names << entry.key();
+    names.sort();
+    require(names == QStringList({QStringLiteral("claude"), QStringLiteral("codex"),
+                                  QStringLiteral("omp")}),
+            "Codex, Claude Code and OMP are aliased, as the CLIs that report their turns");
+    const auto& codex = table.value(QStringLiteral("codex"));
+    require(codex.arguments == QStringList({QStringLiteral("-p"), QStringLiteral("work")}) &&
+                codex.mode ==
+                    QStringList({QStringLiteral("--dangerously-bypass-approvals-and-sandbox")}),
+            "Codex's alias holds the configured arguments and the approval mode");
+    require(codex.program == QStringLiteral("/tools/codex") && codex.hooks.isEmpty() &&
+                codex.overlay.isEmpty() && codex.nonce.isEmpty(),
+            "Codex's alias names its program and reports under its own name");
+    for (const auto* option : {"--dangerously-bypass-approvals-and-sandbox", "--ask-for-approval",
+                               "--sandbox", "--full-auto"})
+        require(codex.mode_options.contains(QLatin1String(option)),
+                "each way a typed Codex command chooses its mode is known");
+    require(!codex.mode_options.contains(QStringLiteral("check_for_update_on_startup")),
+            "a setting that chooses no mode is not one");
+    const auto& claude = table.value(QStringLiteral("claude"));
+    require(claude.arguments.isEmpty() &&
+                claude.mode == QStringList({QStringLiteral("--permission-mode"),
+                                            QStringLiteral("bypassPermissions")}) &&
+                claude.program.isEmpty() &&
+                claude.mode_options.contains(QStringLiteral("--dangerously-skip-permissions")),
+            "Claude Code's alias takes the approval mode alone when none is configured");
+    const auto& omp = table.value(QStringLiteral("omp"));
+    require(omp.arguments.isEmpty() &&
+                omp.mode == QStringList({QStringLiteral("--approval-mode=yolo")}) &&
+                omp.overlay == sources.omp_overlay && omp.hooks.isEmpty(),
+            "OMP's alias takes its mode and lapis's overlay");
+
+    // The mode is the one a new agent of that CLI would start with. A
+    // configured mode of its own is kept, as the arguments to every run, and
+    // no other is added.
+    sources.fallback_mode = QStringLiteral("edits");
+    sources.configured.insert(QStringLiteral("claude"),
+                              {QStringLiteral("--permission-mode"), QStringLiteral("plan")});
+    const auto chosen = parse(sources);
+    require(chosen.value(QStringLiteral("codex")).mode ==
+                QStringList({QStringLiteral("-a"), QStringLiteral("on-request"),
+                             QStringLiteral("-s"), QStringLiteral("workspace-write")}),
+            "the configured default approval mode reaches Codex's alias");
+    require(chosen.value(QStringLiteral("claude")).arguments ==
+                    QStringList({QStringLiteral("--permission-mode"), QStringLiteral("plan")}) &&
+                chosen.value(QStringLiteral("claude")).mode.isEmpty(),
+            "Claude Code's own configured mode is kept and no other is added");
+
+    // Words that do not fit an alias are left out; the mode stays.
+    sources.configured.insert(QStringLiteral("claude"), {QString(5000, QLatin1Char('x'))});
+    const auto short_enough = parse(sources).value(QStringLiteral("claude"));
+    require(short_enough.arguments.isEmpty() &&
+                short_enough.mode == QStringList({QStringLiteral("--permission-mode"),
+                                                  QStringLiteral("acceptEdits")}),
+            "a configured word too long for an alias is not passed; the mode stays");
 }
 
 // Each CLI's own list, shaped as the installed CLIs gave them on September
@@ -333,10 +435,10 @@ cat >/dev/null
     QStringList order;
     for (const auto& item : workspace.availableHarnesses())
         order << item.toMap().value(QStringLiteral("id")).toString();
-    require(order ==
-                QStringList({QStringLiteral("claude"), QStringLiteral("codex"),
-                             QStringLiteral("opencode"), QStringLiteral("grok"),
-                             QStringLiteral("omp"), QStringLiteral("agy"), QStringLiteral("kimi")}),
+    require(order == QStringList({QStringLiteral("claude"), QStringLiteral("codex"),
+                                  QStringLiteral("shell"), QStringLiteral("opencode"),
+                                  QStringLiteral("grok"), QStringLiteral("omp"),
+                                  QStringLiteral("agy"), QStringLiteral("kimi")}),
             "the pickers' order, without Gemini");
 }
 
@@ -634,6 +736,7 @@ int main(int argc, char** argv) {
         asks_each_installed_cli();
         refreshes_without_restart();
         knows_what_an_agent_runs();
+        makes_shell_aliases();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

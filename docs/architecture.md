@@ -63,6 +63,7 @@ that uses `lapis_project_options`.
 | Session wire | Internal version 6 framing with epochs, generations, history paging, and attention messages | Incompatible changes need rejection/migration tests and a private endpoint |
 | Codex route | Ordinary TUI under the service's PTY; Codex's notify program reports finished turns through the terminal, as for a remote agent | Observation only: requests are answered in Codex's terminal; there is no per-agent app-server, approval ping or interrupted-turn signal. The desktop's short-lived app-server model-list probe is outside this agent route |
 | Claude route | Hook/terminal observation with explicit answers in Claude's terminal | No GUI response routing until a supported protocol is version-pinned and qualified |
+| Shell route | A lapis Shell is a `shell` agent mode: the person's login shell under the service's PTY with lapis's aliases ahead of the real CLIs, so a typed CLI name starts it with lapis's words first and its turns reported; the alias tells the service which CLI is in front | Nothing is written into a CLI's configuration or the person's shell files; the alias folder is owner-only and holds links to the service binary only; bash and zsh keep the aliases first at every prompt, other shells get `PATH` only ([the aliases](#a-lapis-shells-aliases)) |
 | Process birth | The window (or the windowless host) starts one detached session service per agent; agents survive window quitting only where the OS permits background execution, and the login helper restarts those whose services died with the Mac | Restart of a crashed session service is not implemented: the agent keeps its last screen until it is restarted or lapis next opens; macOS 27 also requires the Allow in the Background conditions in [install](install.md) |
 | Settings | Tracked `lapis.json` defaults plus private runtime workspace/window state | Machine-local state never becomes a portable credential or session transcript |
 | Native browser surfaces | CEF 156.0.30 / Chromium 156.0.8078.96 passed the isolated hidden W0 probe | Product and service wiring wait for R1/R4; each later W checkpoint needs its named receipt |
@@ -594,6 +595,57 @@ Every debug hook is indexed in [debugging](debugging.md) and enforced by
 without an index row fails the gate, and an index row whose switch is gone
 fails it too. The check compares identifiers, not line numbers, so the file
 and line it prints are where the hook lives today.
+
+### A lapis Shell's aliases
+
+A `shell` agent (`AgentMode::shell`, the catalog's `shell` entry, the option
+`--shell`) is the person's login shell under the service's PTY, started as a
+login shell in the agent's folder. The window passes the aliases as one JSON
+object in `LAPIS_ALIASES`, keyed by the CLI name typed, for the CLIs whose
+turns lapis can report (Codex, Claude Code, OMP): `args` (the person's
+configured arguments, added first to every run), `mode` (the approval mode as
+that CLI's flags, added only when the typed command is the CLI's own screen
+and names no mode; `modeOptions` says which names one), `program` (the program
+as the window resolved it, for a `PATH` that lacks it), `hooks` (the adapter
+a CLI's frames arrive under: its own name, unless it goes by another),
+`overlay` (OMP) and `nonce` (made by the service). The service makes the
+nonces, puts the table with them into the environment only, and makes a folder
+beside the agent's endpoint, owner-only, holding a link named after each CLI
+to the service binary and the startup files bash and zsh read in place of the
+person's own. It never changes a CLI's configuration or the person's shell
+files, and refuses a folder that is a link, another account's, or readable by
+others instead of repairing it.
+
+Run through a link, the service binary does not start a service: it plans the
+run (`plan_alias`) and takes the CLI's place behind it (`run_alias`), ending
+by the CLI's status or signal. lapis's own words go first, where each CLI
+takes them before a subcommand too: Codex's update prompt off and notify
+program, Claude Code's `--settings` hooks, OMP's overlay in `PI_CONFIG_FILES`,
+then the configured arguments, the mode, and what was typed. A word the person
+supplied that already chooses one of these (a `notify`, a `--settings`, a mode)
+is kept and lapis's is not added. The real program is the first executable of
+that name on `PATH` past the alias folder and the service binary itself,
+identified through `_NSGetExecutablePath` and never `argv[0]`, which a shell
+may set to the typed word. `LAPIS_ALIAS_ACTIVE` in the environment marks a
+nested run (a script the CLI runs, a shell it opens): it gets the plain
+program and no words of lapis's.
+
+The PTY cannot say which CLI is in front of a Shell, so the alias does: before
+it starts the CLI, and after the CLI ends, it writes an OSC 7717 frame to the
+PTY device named by `LAPIS_HOOK_TTY` (`lapis-event`, its nonce,
+`{"type":"lapis-alias","event":"start"|"end"}`). The frames arrive on the
+terminal hook route, whose channel a service binds to one CLI at a time; for a
+Shell it is bound to every aliased adapter's name at once, each with its own
+nonce (at most eight). A start clears the previous CLI's attention state and
+begins the new adapter's; an end is honoured only from the CLI in front. The
+service then names the CLI in the first line of every attention snapshot's
+`diagnostic` (`lapis shell: codex`, or `lapis shell` for none), a carrier that
+needs no wire change: an older client shows the line and changes nothing else.
+The agent's `harnessId` stays `shell`, because launch, resume and thread logic
+are keyed on that record; `frontHarness` and `markHarness` exist for the
+sidebar mark alone. A Shell has no thread view, model, approval mode, update
+or resume identity, and records no checkpoint. On another machine a Shell is
+that machine's login shell, without aliases.
 
 ### The workspace registry is a read contract
 

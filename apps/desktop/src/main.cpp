@@ -64,6 +64,9 @@ void add_options(QCommandLineParser& parser) {
     parser.addOption({lapis::session::agent_mode_option(AgentMode::claude),
                       QStringLiteral("Use Claude Code hook attention (requires an explicit "
                                      "Claude executable)")});
+    parser.addOption({lapis::session::agent_mode_option(AgentMode::shell),
+                      QStringLiteral("Start a lapis Shell: typing a CLI's name in it runs lapis's "
+                                     "alias of that CLI (requires an explicit shell executable)")});
     parser.addOption({QStringLiteral("restore-agents"),
                       QStringLiteral("Without a window, restart agents whose services are gone "
                                      "(after a reboot), wait until they answer, and exit.")});
@@ -119,20 +122,22 @@ void add_options(QCommandLineParser& parser) {
                                  QStringLiteral("[PROGRAM ARG...]"));
 }
 bool valid_connection_options(const QCommandLineParser& parser) {
-    const bool codex = parser.isSet(lapis::session::agent_mode_option(AgentMode::codex));
-    const bool claude = parser.isSet(lapis::session::agent_mode_option(AgentMode::claude));
-    if (codex && claude) {
-        qCritical().noquote() << QStringLiteral("%1 and %2 are mutually exclusive")
-                                     .arg(lapis::session::agent_mode_flag(AgentMode::codex),
-                                          lapis::session::agent_mode_flag(AgentMode::claude));
+    const auto asked = lapis::desktop::asked_agent_flags(parser);
+    if (asked.size() > 1) {
+        qCritical().noquote()
+            << QStringLiteral("%1 and %2 are mutually exclusive").arg(asked.at(0), asked.at(1));
         return false;
     }
-    if ((codex || claude) && parser.positionalArguments().isEmpty()) {
-        qCritical().noquote()
-            << (codex ? QStringLiteral("%1 requires a Codex executable after --")
-                            .arg(lapis::session::agent_mode_flag(AgentMode::codex))
-                      : QStringLiteral("%1 requires a Claude executable after --")
-                            .arg(lapis::session::agent_mode_flag(AgentMode::claude)));
+    if (!asked.isEmpty() && parser.positionalArguments().isEmpty()) {
+        qCritical().noquote() << QStringLiteral("%1 requires %2 after --")
+                                     .arg(asked.front(),
+                                          asked.front() ==
+                                                  lapis::session::agent_mode_flag(AgentMode::codex)
+                                              ? QStringLiteral("a Codex executable")
+                                          : asked.front() ==
+                                                  lapis::session::agent_mode_flag(AgentMode::claude)
+                                              ? QStringLiteral("a Claude executable")
+                                              : QStringLiteral("a shell executable"));
         return false;
     }
     const bool create = parser.isSet(QStringLiteral("new-session"));
@@ -153,17 +158,16 @@ bool valid_connection_options(const QCommandLineParser& parser) {
     return true;
 }
 bool valid_agent_launch(const QCommandLineParser& parser, bool preview) {
-    if (!preview && !parser.isSet(lapis::session::agent_mode_option(AgentMode::codex)) &&
-        !parser.isSet(lapis::session::agent_mode_option(AgentMode::claude)) &&
+    if (!preview && lapis::desktop::asked_agent_flags(parser).isEmpty() &&
         !parser.isSet(QStringLiteral("development-shell")) &&
         !parser.isSet(QStringLiteral("smoke-input")) &&
         (!parser.positionalArguments().isEmpty() || parser.isSet(QStringLiteral("socket")) ||
          parser.isSet(QStringLiteral("cwd")))) {
-        qCritical().noquote() << QStringLiteral("Unqualified workspace launches are rejected; "
-                                                "use %1, %2, --development-shell or --smoke-input "
-                                                "to qualify the launch")
-                                     .arg(lapis::session::agent_mode_flag(AgentMode::codex),
-                                          lapis::session::agent_mode_flag(AgentMode::claude));
+        qCritical().noquote() << QStringLiteral(
+                                     "Unqualified workspace launches are rejected; use %1, "
+                                     "--development-shell or --smoke-input to qualify the launch")
+                                     .arg(lapis::desktop::agent_mode_flags().join(
+                                         QStringLiteral(", ")));
         return false;
     }
     return true;

@@ -163,6 +163,10 @@ QVariantList Agent::attentionRequests() const {
     return values;
 }
 void Agent::applyAttention(session::wire::AttentionSnapshot snapshot) {
+    // A lapis Shell's snapshot says in its first diagnostic line which CLI its
+    // alias has in front; the agent is shown as that CLI until it is gone.
+    if (const auto front = session::wire::shell_front(snapshot.diagnostic))
+        setFrontHarness(*front);
     // Claude Code's idle notice follows a finished turn and has no response;
     // the finished turn already marks the agent, so only actionable requests
     // count toward attention, the Requests list and the unseen mark.

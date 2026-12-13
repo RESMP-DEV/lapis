@@ -4207,7 +4207,7 @@ ApplicationWindow {
                         height: Math.max(16, window.readoutFont + 4)
                         spacing: 6
                         AgentMark {
-                            harnessId: agentTab.modelData.harnessId
+                            harnessId: agentTab.modelData.markHarness
                             visible: !workspace.fixtureMode
                             ink: agentTab.marked ? window.chrome.text : window.chrome.muted
                             Layout.preferredWidth: 12

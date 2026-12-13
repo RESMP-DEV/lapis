@@ -56,6 +56,10 @@ the build is configured, and a rebuild is the only way to change them.
 | `LAPIS_HOOK_NONCE` | `services/session/src/terminal_hook_relay.py:45` | Set by the session service (`services/session/src/session_service.cpp:629`) | The one-shot nonce the relay stamps into the terminal frame; the relay drops anything that does not carry it | No, the product sets it |
 | `LAPIS_HOOK_RELAY` | `services/session/src/session_service.cpp:630` | Set by the session service; the agent's `notify` command reads it | The relay source that the notify program runs | No, the product sets it |
 | `LAPIS_HOOK_TTY` | `services/session/src/terminal_hook_relay.py:59` | Set by the session service (`services/session/src/session_service.cpp:632`) | The terminal the relay writes to; the relay refuses a path that is not the agent's own character device | No, the product sets it |
+| `LAPIS_ALIASES` | `services/session/src/shell_alias.cpp:524` | Set by the desktop for a lapis Shell's service, which adds each alias's nonce | The CLIs a lapis Shell aliases and the words each alias adds ([agents](agents.md#shell)) | No, the product sets it |
+| `LAPIS_ALIAS_DIR` | `services/session/src/session_service.cpp:684` | Set by the session service for a lapis Shell | The owner-only folder of the aliases and of the shell's lapis startup files, first on the shell's `PATH` | No, the product sets it |
+| `LAPIS_ALIAS_ACTIVE` | `services/session/src/shell_alias.cpp:547` | Set by an alias for the CLI it starts | Marks a run lapis's alias started, so a CLI that calls its own name gets the plain program | No, the product sets it |
+| `LAPIS_USER_ZDOTDIR` | `services/session/src/shell_alias.cpp:811` | Set by lapis's zsh startup files, which a lapis Shell reads in place of the person's | Where the person's own zsh startup files are | No, the product sets it |
 | `LAPIS_CHART_PALETTE` | `apps/desktop/src/workspace.cpp:3024` | Set by the desktop for the agent it starts | The palette file (`~/.lapis/visual/palette.json`) that a chart the agent draws reads | No, the product sets it |
 | `LAPIS_GHOSTTY_PREFIX` | `cmake/Ghostty.cmake:5` | `export LAPIS_GHOSTTY_PREFIX=...` before configuring | The pinned Ghostty VT build the terminal probe compiles against. The same name is a cache variable, listed above | Yes |
 | `LAPIS_LLVM_BIN` | `scripts/probe_terminal.py:372` | `export LAPIS_LLVM_BIN=/path/to/llvm` | The LLVM toolchain the terminal probe builds the pinned Ghostty VT against | Yes |
@@ -82,6 +86,7 @@ the build is configured, and a rebuild is the only way to change them.
 | `LAPIS_CODEX_FIXTURE` | `apps/ios/LapisUITests/LapisUITests.swift:716` | Set by `scripts/check_ios_remote.py` when the run drives Codex | Promises the run a Codex fixture agent, so its absence fails the test instead of skipping it | No, the harness sets it |
 | `LAPIS_TEST_STARTS` | `apps/desktop/tests/workspace_test.cpp:3324` | Set by the workspace test for the agent it starts | The agent starts the workspace test records | No, test only |
 | `LAPIS_TEST_THREAD` | `apps/desktop/tests/workspace_test.cpp:3329` | Set by the workspace test for the agent it starts | The thread name the fixture agent answers on | No, test only |
+| `LAPIS_TEST_BIN` | `services/session/tests/shell_alias_test.cpp:913` | Set by the shell alias test for the shells it starts | The folder of its stand-in CLI, which those shells run by name | No, test only |
 | `LAPIS_TEST_VALUE` | `services/session/tests/pty_process_test.cpp:91` | Set by the pty test for the shell it starts | The value the child shell prints, so the test sees what the environment carried | No, test only |
 | `LAPIS_TEST_TTY` | `services/session/tests/pty_process_test.cpp:92` | Set by the pty test for the shell it starts | The character device the child shell reports as its terminal | No, test only |
 | `LAPIS_TEST_KEY` | `scripts/tests/test_next_prompt.py:1809` | Set by the next-prompt test only | A stand-in for the environment variable a provider's `apiKeyEnv` field names. The production code reads whatever name that field holds (`apps/desktop/src/next_prompt.cpp:207`), so this is a test spelling, not a lapis switch | No, test only |
@@ -103,17 +108,20 @@ adding it to this page in the same change.
 
 The desktop app takes these flags
 (`apps/desktop/src/main.cpp:57`): `--development-shell`, `--codex`,
-`--claude`, `--restore-agents`, `--serve`, `--registry`, `--new-session`,
-`--discover`, `--no-harness-updates`, `--socket`, `--cwd`, `--ui-preview`,
-`--qml`, `--compact`, `--screen`, `--reduced-motion`, `--scenario`,
-`--capture`, `--capture-delay`, `--trace`, `--smoke-input`. The capture and
-preview flags need the isolated preview, and `--smoke-input` is refused there.
+`--claude`, `--shell`, `--restore-agents`, `--serve`, `--registry`,
+`--new-session`, `--discover`, `--no-harness-updates`, `--socket`, `--cwd`,
+`--ui-preview`, `--qml`, `--compact`, `--screen`, `--reduced-motion`,
+`--scenario`, `--capture`, `--capture-delay`, `--trace`, `--smoke-input`. The
+capture and preview flags need the isolated preview, and `--smoke-input` is
+refused there.
 
 The session service reads `--session-id`, `--session-epoch`, `--codex`,
-`--claude`, `--size` and `--claude-hook`
+`--claude`, `--shell`, `--size` and `--claude-hook`
 (`services/session/src/service_options.cpp`), plus Codex's own
 `-c`/`--config` and `-p`/`--profile`, which it reads to find the notify hook
-that a profile layers in.
+that a profile layers in. Reached through a link named after a CLI, or started
+as `--lapis-alias CLI [ARG ...]`, it is that CLI's lapis alias instead and
+never starts a service ([agents](agents.md#shell)).
 
 The measurement binaries take their own flags:
 `lapis_switch_benchmark` takes `--agents`, `--categories`, `--switches`,

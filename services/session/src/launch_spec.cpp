@@ -19,6 +19,9 @@ namespace {
 void validate_agent(const LaunchSpec& launch) {
     switch (launch.agent) {
     case AgentMode::terminal:
+    case AgentMode::shell:
+        // The shell runs the program as given; what lapis adds is its
+        // environment (shell_alias.hpp), not its arguments.
         return;
     case AgentMode::claude:
         for (const auto& argument : launch.arguments) {
@@ -179,7 +182,10 @@ QByteArray launch_fingerprint(const LaunchSpec& launch) {
     stream.setByteOrder(QDataStream::BigEndian);
     stream << launch.program << launch.arguments << launch.directory;
     switch (launch.agent) {
+    // A lapis Shell runs the program as given, like a plain terminal, so it
+    // also attaches to a service an earlier lapis started for it.
     case AgentMode::terminal:
+    case AgentMode::shell:
         return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     case AgentMode::codex:
         bytes.prepend(QByteArrayLiteral("lapis-codex-v1\0"));

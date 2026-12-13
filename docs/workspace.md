@@ -636,7 +636,8 @@ Command-` (or Control-`, as in VS Code) shows a plain shell over the stage's
 right half for a quick command, and hides it again. Command-~ picks its machine:
 this Mac or an ssh host. It is never an agent: one shell per machine, in no
 category and with no alerts, which keeps running when lapis closes and ends when
-you type `exit`.
+you type `exit`. For a shell that is an agent, in a category and with the
+alerts of the CLIs you start in it, start a [Shell](agents.md#shell) instead.
 
 ## In the terminal
 
