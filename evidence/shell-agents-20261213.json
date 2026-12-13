@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-13T12:40:00Z",
+  "agent": "ZCode, one session, no subagents",
+  "base_revision": "39861cb291fc6757cb7f46cfb91bbe832840e8ff",
+  "source_revision": "7eec82fd411b425d3a20219638f65538d1496d7e",
+  "runtime_validation_revision": "7eec82fd411b425d3a20219638f65538d1496d7e",
+  "scope": "A Shell agent: the person's login shell under a session service with lapis's aliases ahead of the real CLIs, so a CLI's name typed in it starts the installed CLI with lapis's words first and its turns and requests reach lapis. Two commits from the base: a0d02a50 moves option parsing, AgentRequest, the service environment and the agent-mode option helpers into their own units (the line-count budget), and 7eec82fd is the feature.",
+  "changed_source_manifest": {
+    "algorithm": "shasum -a 256 of: git diff --binary --full-index 39861cb2..7eec82fd -- ':(exclude)evidence/*'",
+    "digest": "4e03db22bec70429a67bdff06d948fc8feedaba53d95b1a5817a542b0dcac51b",
+    "changed_paths": 55
+  },
+  "platform": "macOS 26.7.1 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every UI check ran offscreen with the software scene graph: no native GPU presentation, window or input was exercised.",
+  "validation": [
+    {
+      "command": "python3 scripts/lapis.py quality",
+      "result": "passed; repository contracts, the debug hook index (50 hooks), the line-count budget (333 tracked sources), clang-format, Ruff lint and format, diff whitespace and 695 Python unit tests; two skipped as designed (an aged switch-frame budget receipt, an inotify test)",
+      "receipt": "build/reports/quality/receipt.json",
+      "revision": "tree equal to 7eec82fd"
+    },
+    {
+      "command": "cmake --build --preset desktop && ctest --test-dir build/desktop -j 4",
+      "result": "passed; warning-free build, 64 of 64 enabled tests, 8 disabled as at the base",
+      "revision": "7eec82fd411b425d3a20219638f65538d1496d7e"
+    },
+    {
+      "command": "cmake --build --preset dev && ctest --test-dir build/dev -j 4",
+      "result": "19 of 20; the failure is attention-service at line 943, the 50 ms bound of bulk_output_parses_fast_at_two_hundred_columns, which fails the same way on the base commit in this build type (three runs)",
+      "revision": "7eec82fd411b425d3a20219638f65538d1496d7e"
+    },
+    {
+      "command": "python3 scripts/lapis.py ui-review",
+      "result": "passed; configure, build, ui-full-background, ui-shortcuts-background and terminal-input-background",
+      "receipt": "build/reports/ui-review/20261213T120808Z-xljbbz4z/receipt.json",
+      "revision": "tree equal to 7eec82fd"
+    },
+    {
+      "command": "python3 scripts/check_cli_launch.py --build-dir build/desktop --output build/qa/cli-launch-shell-agents.json",
+      "result": "passed; all 17 cases that need no window or installed agent, including codex-notify-arguments, attention-publication-pacing and codex-notify-reattachment",
+      "receipt": "build/qa/cli-launch-shell-agents.json",
+      "revision": "7eec82fd411b425d3a20219638f65538d1496d7e"
+    },
+    {
+      "command": "clang-tidy -p build/desktop on every changed or new translation unit (26 files)",
+      "result": "no finding, except main in apps/desktop/tests/workspace_test.cpp (cognitive complexity 33 against 25), which the base commit also reports; that file only lost lines",
+      "revision": "tree equal to 7eec82fd"
+    },
+    {
+      "command": "cppcheck --project=<the desktop compile database> --library=qt --enable=warning,performance,portability --error-exitcode=1 --inline-suppr",
+      "result": "passed over 135 first-party files (exit 0)",
+      "revision": "tree equal to 7eec82fd"
+    },
+    {
+      "command": "cmake --preset asan; build and run shell-alias, shell-service, terminal-hooks, launch-spec, attention-protocol, pty-process and attention-service under AddressSanitizer and UndefinedBehaviorSanitizer",
+      "result": "six of seven passed with no sanitizer report; attention-service failed on its wall-clock pacing assertions (lines 567, 576 and 943 across four runs), where the base commit fails too under ASan (line 567 in six of six runs, line 943 in three of three earlier runs)",
+      "revision": "tree equal to 7eec82fd"
+    },
+    {
+      "command": "cmake --preset tsan; the same seven suites under ThreadSanitizer",
+      "result": "six of seven passed with no ThreadSanitizer report; attention-service failed at line 567, where the base commit fails too under TSan (three of three runs)",
+      "revision": "tree equal to 7eec82fd"
+    },
+    {
+      "command": "cmake --preset desktop at a0d02a50 in a separate worktree; build lapis_desktop, lapis_session_service and five test targets; run them",
+      "result": "the pure-move commit builds; workspace, harness-models, attention-service, tool-status and agent-state pass there",
+      "revision": "a0d02a50"
+    }
+  ],
+  "what_the_tests_show": {
+    "shell-alias": "the settings read back and drift refused; Codex, Claude Code and OMP words for the CLI's own screen, a subcommand and a command that names its own mode; the person's configured arguments first to every run; the real program found past the alias folder; exit status 127, 126 and the CLI's signal; the alias folder owner-only and a link or exposed folder refused; bash 3.2, bash 5.3 and zsh starting with the aliases first and keeping them first at each prompt",
+    "shell-service": "through the real service: the window's settings bound per CLI, printed bytes cannot name a CLI, an alias's start and end frames, turns recorded as a started agent's, the conversation kept and cleared, a second CLI of the same shell",
+    "workspace-local-shell": "the real window, service, bash and a Codex stand-in: lapis's settings, the configured arguments, the approval mode, then the typed words; no mode added when the command names one; one ping per turn; the person's own notify program still runs; the mark follows the CLI and returns",
+    "harness-models": "the Shell's catalog row and the alias settings the window makes, parsed by the service's own parser"
+  },
+  "non_claims": [
+    "No installed Codex, Claude Code or OMP was typed in a Shell on a tracked run: every CLI is a stand-in. The status page's note that bash and zsh startup were tried live is an observation without a receipt.",
+    "No native window, GPU presentation, macOS input routing or IME was exercised.",
+    "Shells other than bash and zsh get the aliases when they start only.",
+    "The full analysis stage of `just check` and `just desktop` (clang-tidy over every source) was not run to completion: it stops on the base commit's own findings and on the Debug timing test. clang-tidy ran over every file this change touched and cppcheck over the whole tree.",
+    "Not run: `just ui-check`, `just native-input`, the launch runner's `gui` and `codex-terminal` cases, `just ios-check`, `just profile`, any Linux host.",
+    "The Debug attention-service timing failure and the sanitizer pacing failures are recorded as they were seen; they are not shown to be independent of machine load, only present at the base commit."
+  ]
+}
