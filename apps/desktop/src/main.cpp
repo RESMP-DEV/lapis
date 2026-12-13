@@ -5,6 +5,7 @@
 #include "config.hpp"
 #include "conversation_index.hpp"
 #include "desktop_actions.hpp"
+#include "folder_search.hpp"
 #include "gui_state.hpp"
 #include "interaction_recorder.hpp"
 #include "launch_options.hpp"
@@ -880,11 +881,15 @@ int main(int argc, char** argv) {
         options.harnessUpdatesOff = config.harnessUpdatesOff();
         options.harnessArguments = config.harnessArguments();
         options.agentDefaults = config.agentDefaults();
+        // Before the workspace, so it outlives the configure connection below.
+        FolderLibrary folders(QDir::homePath());
         Workspace workspace(isolated ? WorkspaceMode::fixture : WorkspaceMode::live, options);
         const auto configure = [&] {
             workspace.setHarnessArguments(config.harnessArguments());
             workspace.setHarnessUpdatesOff(config.harnessUpdatesOff());
             workspace.setAgentDefaults(config.agentDefaults());
+            // The isolated fixture searches nothing, so its rows are the same on every Mac.
+            folders.setRoots(isolated ? QStringList{} : config.agentDefaults().folderRoots);
             workspace.setTabAway(config.tabAway());
             workspace.setVisualKeep(config.visualKeepMB(), config.visualKeepThreads(),
                                     config.visualAll());
@@ -929,6 +934,8 @@ int main(int argc, char** argv) {
         std::optional<lapis::desktop::AgentStatePublisher> agentState;
         keep_agent_state(agentState, workspace, nextPrompt, isolated);
         const auto conversations = conversation_index(workspace);
+        // The folders agents work in come first in the folder search.
+        folders.setHeat([index = conversations.get()] { return index->folderHeat(); });
         if (!isolated) {
             follow_conversation_titles(workspace, *conversations);
             conversations->refresh();
@@ -946,6 +953,7 @@ int main(int argc, char** argv) {
                                    .desktop = &desktop,
                                    .conversations = conversations.get(),
                                    .terminals = terminals.get(),
+                                   .folders = &folders,
                                    .nextPrompt = nextForQml,
                                    .guiState = guiState.get(),
                                    .persistGeometry = !isolated && !options.launch &&

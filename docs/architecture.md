@@ -64,6 +64,7 @@ that uses `lapis_project_options`.
 | Codex route | Ordinary TUI under the service's PTY; Codex's notify program reports finished turns through the terminal, as for a remote agent | Observation only: requests are answered in Codex's terminal; there is no per-agent app-server, approval ping or interrupted-turn signal. The desktop's short-lived app-server model-list probe is outside this agent route |
 | Claude route | Hook/terminal observation with explicit answers in Claude's terminal | No GUI response routing until a supported protocol is version-pinned and qualified |
 | Shell route | A lapis Shell is a `shell` agent mode: the person's login shell under the service's PTY with lapis's aliases ahead of the real CLIs, so a typed CLI name starts it with lapis's words first and its turns reported; the alias tells the service which CLI is in front | Nothing is written into a CLI's configuration or the person's shell files; the alias folder is owner-only and holds links to the service binary only; bash and zsh keep the aliases first at every prompt, other shells get `PATH` only ([the aliases](#a-lapis-shells-aliases)) |
+| Folder search | The new-agent form's folder field lists the typed folder's children and searches every folder below `newAgent.folderRoots` (the home folder until the config names them) off the UI thread, folders where agents work first; Return starts the agent in the highlighted row | The walk is breadth-first and bounded (40,000 folders, 1.5 s); another machine's folders are not searched ([the search](#the-new-agent-forms-folder-search)) |
 | Process birth | The window (or the windowless host) starts one detached session service per agent; agents survive window quitting only where the OS permits background execution, and the login helper restarts those whose services died with the Mac | Restart of a crashed session service is not implemented: the agent keeps its last screen until it is restarted or lapis next opens; macOS 27 also requires the Allow in the Background conditions in [install](install.md) |
 | Settings | Tracked `lapis.json` defaults plus private runtime workspace/window state | Machine-local state never becomes a portable credential or session transcript |
 | Native browser surfaces | CEF 156.0.30 / Chromium 156.0.8078.96 passed the isolated hidden W0 probe | Product and service wiring wait for R1/R4; each later W checkpoint needs its named receipt |
@@ -671,6 +672,55 @@ are keyed on that record; `frontHarness` and `markHarness` exist for the
 sidebar mark alone. A Shell has no thread view, model, approval mode, update
 or resume identity, and records no checkpoint. On another machine a Shell is
 that machine's login shell with the configured arguments, without aliases.
+
+### The new-agent form's folder search
+
+The form's folder field asks one object for its rows (`FolderLibrary`, QML's
+`folders`) and lists nothing itself. What the field holds is read three ways
+(`parse_folder_query`): a path names the folder whose children are offered
+and its partial name after the last slash; a path's partial name and each
+word after a space are search words, lowercased; text that is not a path is
+all search words, split at slashes and spaces. A searched folder's path must
+have every search word, each after the previous one.
+
+The rows come in two groups (`rank_folder_matches`). First the children of
+the typed folder whose names start with its partial name, in the order the
+form always used (`conversations::order_children`: the most active first,
+work in a folder below a child counting for it, then by name with `_folders`
+last), at most sixty. Then, only when the field has words, the searched
+folders that have them: the most active first (`conversations::folderHeat`,
+so a folder where an agent runs now or a conversation is recent comes before
+a cold one), then the nearest to its root, then by name. At most a hundred
+rows in all, and a child already listed is not repeated. A child shows its
+name; a search result shows its path from the home folder (`~/src/lapis/`).
+
+The searched folders are those below `newAgent.folderRoots`, the home folder
+by default. A walk runs off the UI thread, breadth-first, so the folders
+nearest a root are always found and a budget spent cuts the deepest level
+rather than a wide one; it stops at 40,000 folders or 1.5 s, whichever comes
+first. Those bounds come from `lapis_folder_walk_probe` on a developer Mac on
+2026-12-13: a home folder held about 22,000 folders through five levels and
+46,000 through six; one walk found 29,344 in the 1.5 s with cold caches and
+all 40,000 in 0.4 to 0.9 s once warm, so the five nearest levels were always
+covered. They bound what one walk may spend, not what a person may do. A walk does not enter a hidden folder, a
+link, or a folder named `node_modules`, `Library`, `Caches`, `DerivedData`,
+`Pods`, `__pycache__`, `site-packages` or `venv`. Each level's folders are
+published as the level ends (a long list only when the walk ends), and the
+form asks again when they change, so rows fill in while the person types. A
+walk is fresh for sixty seconds and the form asks for one each time it opens;
+the isolated fixture has no roots, so its rows are the same on every Mac. The
+listing of a folder's children and the matching run off the UI thread too;
+only the model assignment is on it, and a search's answer is applied only
+while it is the latest one asked for. The walk reads a directory entry by
+entry (`platform::folder_entries`), using each entry's own type, and asks
+between entries whether its budget is spent or the library is being
+destroyed, so one slow or large folder cannot carry the walk far past its
+budget.
+
+Return with a row highlighted starts the agent in that row's folder; Tab
+completes the row into the field and keeps the form open. Return with no row
+highlighted starts in the folder as typed, as before. Another machine's
+folders are not listed: a remote listing needs its own contract.
 
 ### The workspace registry is a read contract
 

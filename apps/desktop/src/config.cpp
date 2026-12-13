@@ -932,6 +932,19 @@ bool Config::setSetting(const QString& path, const QVariant& value) {
         if (!mode.isEmpty() && !validApprovalMode(mode))
             return false;
         stored = mode.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(mode);
+    } else if (section_name == QLatin1String("newAgent") && key == QLatin1String("folderRoots")) {
+        // Folders as written; a list with nothing in it searches nothing.
+        if (value.typeId() != QMetaType::QStringList && value.typeId() != QMetaType::QVariantList)
+            return false;
+        QJsonArray roots;
+        for (const auto& item : value.toList()) {
+            if (!plain_text(item, 4096))
+                return false;
+            const auto root = item.toString().trimmed();
+            if (!root.isEmpty() && roots.size() < kMaximumFolderRoots)
+                roots.append(root);
+        }
+        stored = roots;
     } else if ((section_name == QLatin1String("nextPrompt") && key == QLatin1String("auto")) ||
                (section_name == QLatin1String("interactionLog") &&
                 key == QLatin1String("enabled"))) {
@@ -990,6 +1003,7 @@ QVariantMap Config::settings() const {
     return {{QStringLiteral("newAgent.harness"), agent_defaults_.harness},
             {QStringLiteral("newAgent.folder"), agent_defaults_.folder},
             {QStringLiteral("newAgent.mode"), agent_defaults_.mode},
+            {QStringLiteral("newAgent.folderRoots"), agent_defaults_.folderRoots},
             {QStringLiteral("nextPrompt.auto"), next_prompt_.automatic},
             {QStringLiteral("interactionLog.enabled"), interaction_log_.enabled},
             {QStringLiteral("tabAway.overdueHours"), tab_away_.overdueHours},

@@ -582,9 +582,12 @@ QVariantList ConversationIndex::recent(const QString& query, int limit) const {
     return rows;
 }
 
+QHash<QString, double> ConversationIndex::folderHeat() const {
+    return conversations::folder_heat(all_, QDateTime::currentMSecsSinceEpoch(),
+                                      open_folders_ ? open_folders_() : QStringList{});
+}
+
 QStringList ConversationIndex::orderFolders(const QString& parent, const QStringList& names) const {
-    const auto heat = conversations::folder_heat(all_, QDateTime::currentMSecsSinceEpoch(),
-                                                 open_folders_ ? open_folders_() : QStringList{});
-    return conversations::order_children(heat, parent, names);
+    return conversations::order_children(folderHeat(), parent, names);
 }
 } // namespace lapis::desktop

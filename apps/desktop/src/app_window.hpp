@@ -2,6 +2,7 @@
 #define LAPIS_DESKTOP_APP_WINDOW_HPP
 
 #include "config.hpp"
+#include "folder_search.hpp"
 #include "media_actions.hpp"
 #include "workspace.hpp"
 #include <QKeySequence>
@@ -37,6 +38,7 @@ struct AppWindowOptions {
     QObject* desktop{};       // exposed to QML as `desktop`
     QObject* conversations{}; // exposed to QML as `conversations`
     QObject* terminals{};     // exposed to QML as `terminals`
+    QObject* folders{};       // exposed to QML as `folders`
     QObject* nextPrompt{};    // exposed to QML as `nextPrompt`
     QObject* guiState{};      // exposed to QML as `guiState` (a restart keeps it)
     // Only the normal workspace restores user geometry; tests opt in with an isolated path.
@@ -105,6 +107,8 @@ class AppWindow final : public QObject {
     std::unique_ptr<Config> defaults_config_;
     // What the visual view does with a file it shows; QML's `mediaActions`.
     MediaActions media_actions_;
+    // The folder search when the caller passed none; QML's `folders`.
+    FolderLibrary folder_library_;
     std::unique_ptr<QQmlApplicationEngine> engine_;
     QPointer<QQuickWindow> window_;
     QString diagnostics_;

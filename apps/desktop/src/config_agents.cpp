@@ -17,6 +17,16 @@ void Config::load_agent_defaults(const QJsonValue& value) {
     };
     agent_defaults_.harness = text(section.value(QStringLiteral("harness")));
     agent_defaults_.folder = text(section.value(QStringLiteral("folder")));
+    agent_defaults_.folderRoots = {QStringLiteral("~")};
+    const auto roots = section.value(QStringLiteral("folderRoots"));
+    if (roots.isArray()) {
+        agent_defaults_.folderRoots.clear();
+        for (const auto& item : roots.toArray()) {
+            const auto root = text(item);
+            if (!root.isEmpty() && agent_defaults_.folderRoots.size() < kMaximumFolderRoots)
+                agent_defaults_.folderRoots << root;
+        }
+    }
     const auto mode = text(section.value(QStringLiteral("mode")));
     if (validApprovalMode(mode))
         agent_defaults_.mode = mode;
