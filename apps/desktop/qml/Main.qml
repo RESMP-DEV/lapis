@@ -1904,53 +1904,6 @@ ApplicationWindow {
         ColorAnimation { duration: window.colorDuration; easing.type: Easing.OutCubic }
     }
 
-    component StatusMark: Item {
-        id: mark
-
-        required property string kind
-        // Drawn this many pixels across; it grows with the text beside it.
-        property int size: 8
-        readonly property string shape: window.statusShape(kind)
-        // Status marks live in the chrome beside the stage (sidebar, strip).
-        readonly property color tone: window.statusTone(kind, window.chrome)
-        readonly property real stroke: Math.max(1.5, size / 6)
-
-        implicitWidth: size
-        implicitHeight: size
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "dot" || mark.shape === "ring" || mark.shape === "square"
-                     || mark.shape === "box"
-            width: mark.size
-            height: mark.size
-            radius: mark.shape === "dot" || mark.shape === "ring" ? mark.size / 2 : 0
-            antialiasing: true
-            color: mark.shape === "dot" || mark.shape === "square" ? mark.tone : "transparent"
-            border.width: mark.shape === "ring" || mark.shape === "box" ? mark.stroke : 0
-            border.color: mark.tone
-            ColorEase on color {}
-            ColorEase on border.color {}
-        }
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "diamond"
-            width: Math.round(mark.size * 0.82)
-            height: width
-            rotation: 45
-            antialiasing: true
-            color: mark.tone
-            ColorEase on color {}
-        }
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "dash"
-            width: mark.size
-            height: Math.max(2, Math.round(mark.stroke))
-            color: mark.tone
-            ColorEase on color {}
-        }
-    }
-
     component FormField: TextField {
         id: field
 
@@ -2948,6 +2901,7 @@ ApplicationWindow {
             }
             // The agent's own status, as the sidebar draws it.
             StatusMark {
+                windowController: window
                 id: stageTitleStatus
                 objectName: "stageTitleStatus"
                 anchors.verticalCenter: parent.verticalCenter
@@ -4169,6 +4123,7 @@ ApplicationWindow {
                             Layout.preferredHeight: 12
                         }
                         StatusMark {
+                            windowController: window
                             objectName: "statusMark_" + agentTab.modelData.agentId
                             kind: agentTab.modelData.statusKind
                             size: window.statusMarkSize
