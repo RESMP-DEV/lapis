@@ -74,7 +74,8 @@ inline constexpr qsizetype kFolderChildRows = 60;
 // into.
 class FolderLibrary final : public QObject {
     Q_OBJECT
-    // ready: something was found. walking: a walk is running now.
+    // ready: a walk has handed folders over, whether or not there are any.
+    // walking: a walk is running now.
     Q_PROPERTY(bool ready READ ready NOTIFY changed)
     Q_PROPERTY(bool walking READ walking NOTIFY changed)
   public:
@@ -94,14 +95,16 @@ class FolderLibrary final : public QObject {
     ~FolderLibrary() override;
     [[nodiscard]] bool ready() const { return ready_; }
     [[nodiscard]] bool walking() const { return walking_->load(); }
-    // `~` is the home folder. An empty list searches nothing. What was found
-    // is dropped; the next refresh() walks the new roots.
+    // `~` is the home folder, and a relative root is read from there. An
+    // empty list searches nothing. What was found is dropped. A walk of the
+    // roots replaced ends without publishing, and the roots set since are
+    // walked once it has ended.
     Q_INVOKABLE void setRoots(const QStringList& roots);
     // Walks the roots again unless a walk is running or one finished lately.
     Q_INVOKABLE void refresh();
     // The rows for what the field holds, at most `limit`. `matched` follows
-    // on this object's thread with the same number, unless a later search
-    // has been asked for first.
+    // on this object's thread with the same number. A search that a later one
+    // has superseded is not answered: it ends before it reads a folder.
     Q_INVOKABLE int search(const QString& text, int limit = 100);
     // How active each folder is, read on this object's thread when a search
     // starts.
@@ -119,7 +122,10 @@ class FolderLibrary final : public QObject {
 
   private:
     void walk();
-    void publish(std::vector<SearchedFolder> found);
+    // `wanted`: the walk handing over is still of the roots set. One whose
+    // roots were replaced while it ran publishes nothing, and the roots set
+    // since are walked once it has ended (`last`).
+    void publish(std::vector<SearchedFolder> found, bool last, bool wanted);
 
     QString home_;
     QStringList roots_;
@@ -128,7 +134,6 @@ class FolderLibrary final : public QObject {
     std::chrono::milliseconds fresh_for_{kFreshFor};
     QElapsedTimer since_walk_{};
     int walks_{};
-    int requests_{};
     bool ready_{};
     std::function<QHash<QString, double>()> heat_;
     mutable QMutex searched_lock_;
@@ -138,6 +143,12 @@ class FolderLibrary final : public QObject {
     QThreadPool pool_;
     std::shared_ptr<std::atomic_bool> walking_{std::make_shared<std::atomic_bool>(false)};
     std::shared_ptr<std::atomic_bool> alive_{std::make_shared<std::atomic_bool>(true)};
+    // The latest search asked for, which a search reads on the pool's thread.
+    std::shared_ptr<std::atomic_int> latest_{std::make_shared<std::atomic_int>(0)};
+    // True while the walk running now is of the roots set. setRoots turns it
+    // off for the roots it replaces, as the destructor does for the walk that
+    // is running, so that walk ends between two entries of the folder it reads.
+    std::shared_ptr<std::atomic_bool> current_{std::make_shared<std::atomic_bool>(false)};
 };
 } // namespace lapis::desktop
 

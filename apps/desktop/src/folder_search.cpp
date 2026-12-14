@@ -29,12 +29,23 @@ constexpr std::array<QStringView, 8> kSkipped{u"node_modules",  u"Library", u"Ca
                                               u"site-packages", u"venv"};
 // The children a field lists at most, as the folder list model did.
 constexpr qsizetype kListedChildren = 4096;
-// A level's folders are handed over while there are this few of them, so the
-// first rows come at once; a long list is handed over once, when the walk ends.
-constexpr std::size_t kEarlyRows = 10'000;
+// The levels whose folders are handed over as each ends, so the first rows
+// come at once; the rest once, when the walk ends.
+constexpr int kEarlyLevels = 3;
 
 bool skipped(const QString& name) {
     return std::find(kSkipped.cbegin(), kSkipped.cend(), QStringView(name)) != kSkipped.cend();
+}
+
+// `name` below `path`. The disk's own folder ends in a slash already.
+QString child_of(const QString& path, const QString& name) {
+    return path.endsWith(QLatin1Char('/')) ? path + name : path + QLatin1Char('/') + name;
+}
+
+// Whether `path` is `folder` or below it. The disk's own folder ends in a
+// slash already.
+bool inside(const QString& path, const QString& folder) {
+    return path.startsWith(folder.endsWith(QLatin1Char('/')) ? folder : folder + QLatin1Char('/'));
 }
 
 // The words of `text`, lowercased: a word ends at a space or a slash.
@@ -68,8 +79,8 @@ bool has_words(QStringView path, const QStringList& words) {
 }
 
 // The folders below `roots`, one level at a time, until `maximum` folders
-// were found or `time` passed. `publish` receives what was found as each
-// small level ends. A budget spent or `alive` turning false ends the walk
+// were found or `time` passed. `publish` receives what was found as each of
+// the first levels ends. A budget spent or `alive` turning false ends the walk
 // between two entries of the folder being read.
 std::vector<SearchedFolder>
 walk_roots(const QStringList& roots, int maximum, qint64 time, const std::atomic_bool& alive,
@@ -85,6 +96,7 @@ walk_roots(const QStringList& roots, int maximum, qint64 time, const std::atomic
                !alive.load();
     };
     while (!level.empty() && !spent()) {
+        const int level_depth = level.front().second;
         std::deque<std::pair<QString, int>> next;
         while (!level.empty() && !spent()) {
             const auto [path, depth] = level.front();
@@ -100,12 +112,13 @@ walk_roots(const QStringList& roots, int maximum, qint64 time, const std::atomic
                     continue;
                 if (static_cast<int>(found.size()) >= maximum)
                     return found;
-                const auto child = path + QLatin1Char('/') + name;
+                const auto child = child_of(path, name);
                 found.push_back({child, child.toLower(), depth + 1});
                 next.emplace_back(child, depth + 1);
             }
         }
-        if (!next.empty() && found.size() <= kEarlyRows)
+        // The nearest levels come at once; a deeper one only when the walk ends.
+        if (!next.empty() && level_depth + 1 <= kEarlyLevels)
             publish(found);
         level = std::move(next);
     }
@@ -191,14 +204,17 @@ QList<FolderMatch> rank_folder_matches(const FolderQuery& query, const QHash<QSt
     });
     QSet<QString> shown;
     for (const auto& row : rows)
-        shown.insert(row.path);
+        shown.insert(row.path.toLower());
     for (const auto index : found) {
         if (rows.size() >= limit)
             break;
         const auto& folder = searched[index];
-        // A child already listed is not listed again as a search result.
-        if (!shown.contains(folder.path))
+        // A folder already listed is not listed again as a search result,
+        // however its root spelled it.
+        if (!shown.contains(folder.folded)) {
             rows.append({folder.path, folder_label(folder.path, home)});
+            shown.insert(folder.folded);
+        }
     }
     return rows;
 }
@@ -212,6 +228,7 @@ FolderLibrary::FolderLibrary(const QString& home, QObject* parent)
 
 FolderLibrary::~FolderLibrary() {
     alive_->store(false);
+    current_->store(false);
     pool_.waitForDone();
 }
 
@@ -220,9 +237,14 @@ void FolderLibrary::setRoots(const QStringList& roots) {
     for (const auto& root : roots) {
         if (root.isEmpty())
             continue;
-        const auto path = root == QLatin1String("~")             ? home_
-                          : root.startsWith(QLatin1String("~/")) ? home_ + root.mid(1)
-                                                                 : root;
+        // `~` and a relative root are read from the home folder.
+        auto path = root;
+        if (root == QLatin1String("~"))
+            path = home_;
+        else if (root.startsWith(QLatin1String("~/")))
+            path = home_ + root.mid(1);
+        else if (QDir::isRelativePath(root))
+            path = home_ + QLatin1Char('/') + root;
         const auto clean = QDir::cleanPath(path);
         if (QFileInfo(clean).isDir())
             resolved.append(clean);
@@ -233,11 +255,13 @@ void FolderLibrary::setRoots(const QStringList& roots) {
     QStringList kept;
     for (const auto& root : resolved)
         if (std::none_of(kept.cbegin(), kept.cend(),
-                         [&root](const QString& outer) { return root.startsWith(outer + '/'); }))
+                         [&root](const QString& outer) { return inside(root, outer); }))
             kept.append(root);
     if (kept == roots_)
         return;
     roots_ = kept;
+    // A walk of the roots replaced publishes nothing.
+    current_->store(false);
     since_walk_.invalidate();
     {
         const QMutexLocker lock(&searched_lock_);
@@ -256,7 +280,7 @@ void FolderLibrary::refresh() {
 }
 
 int FolderLibrary::search(const QString& text, int limit) {
-    const auto request = ++requests_;
+    const auto request = latest_->fetch_add(1) + 1;
     const auto query = parse_folder_query(text, home_);
     auto heat = heat_ ? heat_() : QHash<QString, double>{};
     std::shared_ptr<const std::vector<SearchedFolder>> searched;
@@ -265,11 +289,16 @@ int FolderLibrary::search(const QString& text, int limit) {
         searched = searched_;
     }
     // The snapshot is never written to, so the worker reads it without a lock.
-    pool_.start(platform::PublishedTask([self = this, alive = alive_, request, query,
-                                         heat = std::move(heat), searched = std::move(searched),
-                                         home = home_, limit] {
+    pool_.start(platform::PublishedTask([self = this, alive = alive_, latest = latest_, request,
+                                         query, heat = std::move(heat),
+                                         searched = std::move(searched), home = home_, limit] {
+        // The pool's threads are the walk's too: a search that a later one has
+        // superseded ends here, before it reads a folder.
+        const auto superseded = [&] { return !alive->load() || latest->load() != request; };
+        if (superseded())
+            return;
         const auto children = list_children(query);
-        if (!alive->load())
+        if (superseded())
             return;
         QVariantList rows;
         for (const auto& row : rank_folder_matches(query, heat, children, *searched, home, limit))
@@ -296,20 +325,22 @@ void FolderLibrary::walk() {
     since_walk_.start();
     ++walks_;
     emit changed();
+    const auto current = current_ = std::make_shared<std::atomic_bool>(true);
     pool_.start(platform::PublishedTask([roots = roots_, maximum = maximum_, time = budget_.count(),
-                                         busy = walking_, alive = alive_, self = this] {
+                                         busy = walking_, alive = alive_, current, self = this] {
         // A snapshot reaches the owner through Qt's queue; only the walk's
         // last one ends the walk. The owner is destroyed only after this pool
         // is joined, and a queued callback is discarded with its receiver.
-        const auto hand_over = [self, alive, busy](std::vector<SearchedFolder>&& found, bool last) {
+        const auto hand_over = [self, alive, busy, current](std::vector<SearchedFolder>&& found,
+                                                            bool last) {
             const auto queued = QMetaObject::invokeMethod(
                 self,
                 platform::PublishedTask(
-                    [self, alive, busy, found = std::move(found), last]() mutable {
+                    [self, alive, busy, current, found = std::move(found), last]() mutable {
                         if (last)
                             busy->store(false);
                         if (alive->load())
-                            self->publish(std::move(found));
+                            self->publish(std::move(found), last, current->load());
                     }),
                 Qt::QueuedConnection);
             if (!queued && last)
@@ -319,7 +350,7 @@ void FolderLibrary::walk() {
         const auto levels = [&hand_over](const std::vector<SearchedFolder>& found) {
             hand_over(std::vector(found), false);
         };
-        auto found = walk_roots(roots, maximum, time, *alive, levels);
+        auto found = walk_roots(roots, maximum, time, *current, levels);
         if (alive->load())
             hand_over(std::move(found), true);
         else
@@ -327,7 +358,14 @@ void FolderLibrary::walk() {
     }));
 }
 
-void FolderLibrary::publish(std::vector<SearchedFolder> found) {
+void FolderLibrary::publish(std::vector<SearchedFolder> found, bool last, bool wanted) {
+    if (!wanted) {
+        // The roots changed while this walk ran, so what it found is not
+        // looked through. Now that it has ended, the roots set since are walked.
+        if (last && alive_->load())
+            walk();
+        return;
+    }
     {
         const QMutexLocker lock(&searched_lock_);
         searched_ = std::make_shared<const std::vector<SearchedFolder>>(std::move(found));

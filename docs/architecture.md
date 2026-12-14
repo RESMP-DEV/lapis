@@ -691,11 +691,17 @@ last), at most sixty. Then, only when the field has words, the searched
 folders that have them: the most active first (`conversations::folderHeat`,
 so a folder where an agent runs now or a conversation is recent comes before
 a cold one), then the nearest to its root, then by name. At most a hundred
-rows in all, and a child already listed is not repeated. A child shows its
-name; a search result shows its path from the home folder (`~/src/lapis/`).
+rows in all, and a folder already listed is not repeated, however its root
+spelled it. A child shows its name; a search result shows its path from the
+home folder (`~/src/lapis/`). Each label ends in a slash, and the row adds
+none.
 
 The searched folders are those below `newAgent.folderRoots`, the home folder
-by default. A walk runs off the UI thread, breadth-first, so the folders
+by default. A root is absolute, or read from the home folder (`~/dev`, or
+`dev`), and a root inside another adds nothing. The roots may change while a
+walk runs: that walk then publishes nothing and ends between two entries of
+the folder it is reading, and the roots set since are walked once it has
+ended. A walk runs off the UI thread, breadth-first, so the folders
 nearest a root are always found and a budget spent cuts the deepest level
 rather than a wide one; it stops at 40,000 folders or 1.5 s, whichever comes
 first. Those bounds come from `lapis_folder_walk_probe` on a developer Mac on
@@ -704,14 +710,18 @@ first. Those bounds come from `lapis_folder_walk_probe` on a developer Mac on
 all 40,000 in 0.4 to 0.9 s once warm, so the five nearest levels were always
 covered. They bound what one walk may spend, not what a person may do. A walk does not enter a hidden folder, a
 link, or a folder named `node_modules`, `Library`, `Caches`, `DerivedData`,
-`Pods`, `__pycache__`, `site-packages` or `venv`. Each level's folders are
-published as the level ends (a long list only when the walk ends), and the
-form asks again when they change, so rows fill in while the person types. A
+`Pods`, `__pycache__`, `site-packages` or `venv`. The first three levels'
+folders are published as each level ends and the rest once when the walk
+ends, and the form asks again when they change, so rows fill in while the
+person types. `ready` means a walk has handed folders over, whether or not
+there are any; `walking` that one runs now. A
 walk is fresh for sixty seconds and the form asks for one each time it opens;
 the isolated fixture has no roots, so its rows are the same on every Mac. The
 listing of a folder's children and the matching run off the UI thread too;
-only the model assignment is on it, and a search's answer is applied only
-while it is the latest one asked for. The walk reads a directory entry by
+only the model assignment is on it. A search's answer is applied only while
+it is the latest one asked for, and a search a later one has superseded ends
+on the pool before it reads a folder: the pool's two threads are the walk's
+too. The walk reads a directory entry by
 entry (`platform::folder_entries`), using each entry's own type, and asks
 between entries whether its budget is spent or the library is being
 destroyed, so one slow or large folder cannot carry the walk far past its
@@ -720,7 +730,10 @@ budget.
 Return with a row highlighted starts the agent in that row's folder; Tab
 completes the row into the field and keeps the form open. Return with no row
 highlighted starts in the folder as typed, as before. Another machine's
-folders are not listed: a remote listing needs its own contract.
+folders are not listed: a remote listing needs its own contract. The window
+offers QML a library of its own when its host passes none (`AppWindow`); it
+has no roots, so only the typed folder's children are listed. The launch
+passes its own, with the config's roots and the conversations' heat.
 
 ### The workspace registry is a read contract
 

@@ -38,9 +38,13 @@ struct AppWindowOptions {
     QObject* desktop{};       // exposed to QML as `desktop`
     QObject* conversations{}; // exposed to QML as `conversations`
     QObject* terminals{};     // exposed to QML as `terminals`
-    QObject* folders{};       // exposed to QML as `folders`
-    QObject* nextPrompt{};    // exposed to QML as `nextPrompt`
-    QObject* guiState{};      // exposed to QML as `guiState` (a restart keeps it)
+    // The folder search, exposed to QML as `folders`. A host that passes none
+    // gets one with no roots: the form lists the children of the folder typed
+    // and searches nothing below roots, so a test's rows are the same on every
+    // Mac. The launch passes its own, with the config's roots.
+    QObject* folders{};
+    QObject* nextPrompt{}; // exposed to QML as `nextPrompt`
+    QObject* guiState{};   // exposed to QML as `guiState` (a restart keeps it)
     // Only the normal workspace restores user geometry; tests opt in with an isolated path.
     bool persistGeometry{};
     QString geometryPath{};

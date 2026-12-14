@@ -2476,7 +2476,8 @@ ApplicationWindow {
                         width: folderResults.width
                         height: 34
                         focusPolicy: Qt.NoFocus
-                        text: modelData.name + "/"
+                        // The label ends in a slash already (folder_label).
+                        text: modelData.name
                         font.family: window.monoFamily
                         contentItem: PlainText {
                             text: parent.text

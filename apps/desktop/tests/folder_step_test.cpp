@@ -16,6 +16,7 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QLocalSocket>
+#include <QMap>
 #include <QProcess>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -91,6 +92,19 @@ QStringList rowPaths(QQuickWindow& window) {
     for (const auto& row : rows)
         paths.append(row.toMap().value(QStringLiteral("path")).toString());
     return paths;
+}
+
+// What the folder rows show, the first row first.
+QStringList rowLabels(QQuickWindow& window) {
+    QMap<int, QString> labels;
+    const auto content = requiredVisual(window, QStringLiteral("folderResults"))
+                             ->property("contentItem")
+                             .value<QQuickItem*>();
+    require(content != nullptr, "the folder rows' list has a content item");
+    for (auto* row : content->childItems())
+        if (row->property("text").isValid())
+            labels.insert(row->property("index").toInt(), row->property("text").toString());
+    return labels.values();
 }
 
 // The forms' second step for the Shell, with the field holding `text`.
@@ -208,6 +222,10 @@ void returnStartsTheAgentInTheHighlightedFolder() {
         reachTheFolderStep(*window, *dialog, work + QStringLiteral("/lapis"));
         require(until([&] { return rowPaths(*window).size() == 2; }), "two search results");
         require(rowPaths(*window) == QStringList{notes, target}, "the warm folder first");
+        require(until([&] { return rowLabels(*window).size() == 2; }) &&
+                    rowLabels(*window) ==
+                        QStringList{folder_label(notes, home), folder_label(target, home)},
+                "a row shows its label, which ends in one slash");
         auto* field = requiredVisual(*window, QStringLiteral("agentDirectoryField"));
         sendKey(*window, Qt::Key_Down);
         sendKey(*window, Qt::Key_Return);
@@ -242,6 +260,10 @@ void returnStartsTheAgentInTheHighlightedFolder() {
                                                             work + QStringLiteral("/c")};
                 }),
                 "the children of the typed folder, the warm one first");
+        require(until([&] { return rowLabels(*window).size() == 3; }) &&
+                    rowLabels(*window) == QStringList{QStringLiteral("b/"), QStringLiteral("a/"),
+                                                      QStringLiteral("c/")},
+                "a child's row shows its name and one slash");
         require(QMetaObject::invokeMethod(dialog, "close"), "the form closes");
         waitPopup(*dialog, false);
         window->close();
@@ -273,7 +295,6 @@ int main(int argc, char** argv) {
     QCoreApplication::setAttribute(Qt::AA_MacDontSwapCtrlAndMeta);
     QGuiApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
-    QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
     QCoreApplication::setApplicationName(QStringLiteral("lapis-folder-step-tests"));
     QCoreApplication::setOrganizationName(QStringLiteral("lapis"));
     QQuickStyle::setStyle(QStringLiteral("Basic"));

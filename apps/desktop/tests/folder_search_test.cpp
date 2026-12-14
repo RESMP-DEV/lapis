@@ -145,6 +145,10 @@ void a_child_is_not_listed_twice() {
                             searched({"/h/b/proxy", "/h/b/proxy/deep"}), QStringLiteral("/h"));
     require(paths(rows) == QStringList{"/h/b/proxy", "/h/b/proxy/deep"},
             "the child once, then what is below");
+    const auto spelled = rank_folder_matches(
+        parsed("/h/pro"), {}, {}, searched({"/h/B/Proxy", "/h/b/proxy"}), QStringLiteral("/h"));
+    require(paths(spelled) == QStringList{"/h/B/Proxy"},
+            "a folder two roots spelled differently is listed once");
 }
 
 void words_are_found_in_order_anywhere_in_a_path() {
@@ -326,6 +330,64 @@ void a_search_answers_with_the_fields_rows() {
             "the children of the typed folder, the warm one first; a link to a folder is one");
 }
 
+QStringList paths(const std::vector<SearchedFolder>& folders) {
+    QStringList found;
+    for (const auto& folder : folders)
+        found.append(folder.path);
+    return found;
+}
+
+// A relative root is read from the home folder. The disk's own root ends in a
+// slash already, and holds every other root.
+void roots_are_read_from_the_home_folder() {
+    Tree tree;
+    FolderLibrary library(tree.home);
+    library.setRoots({QStringLiteral("work")});
+    library.refresh();
+    require(until([&] { return !library.walking(); }) && library.ready(), "the walk ends");
+    require(paths(library.searchedForTesting()) ==
+                QStringList{tree.work + QStringLiteral("/a"), tree.work + QStringLiteral("/b"),
+                            tree.work + QStringLiteral("/a/lapis-search-target")},
+            "a relative root is the folder of that name under the home folder");
+
+    // The disk's own root: its children have one slash before their names, and
+    // a root inside it adds nothing. The walk reads the disk's own top folders.
+    library.setBudgetForTesting(60, std::chrono::milliseconds{10000});
+    library.setRoots({QStringLiteral("/"), tree.work + QStringLiteral("/a")});
+    library.refresh();
+    require(until([&] { return !library.walking(); }) && library.ready(), "the walk ends");
+    const auto found = library.searchedForTesting();
+    require(!found.empty(), "the disk's own root has folders");
+    require(std::none_of(found.cbegin(), found.cend(),
+                         [](const SearchedFolder& folder) {
+                             return folder.path.startsWith(QStringLiteral("//"));
+                         }),
+            "a child of the disk's own root is not joined with a second slash");
+    require(std::none_of(found.cbegin(), found.cend(),
+                         [&tree](const SearchedFolder& folder) {
+                             return folder.depth == 1 && folder.path.startsWith(tree.home);
+                         }),
+            "a root inside the disk's own adds none of its folders as a first level");
+}
+
+// The roots set while a walk runs: that walk publishes nothing, and the roots
+// set since are walked once it has ended.
+void a_walk_of_replaced_roots_is_dropped() {
+    Tree tree;
+    FolderLibrary library(tree.home);
+    library.setRoots({QStringLiteral("~")});
+    library.refresh();
+    require(library.walking(), "the walk of the home folder runs");
+    library.setRoots({tree.work + QStringLiteral("/a")});
+    require(!library.ready(), "nothing of the roots replaced is shown");
+    require(until([&] { return !library.walking(); }), "the walk of the roots set since ends");
+    require(library.ready() && library.walksForTesting() == 2,
+            "the roots set while a walk ran are walked at once, once that walk has ended");
+    require(paths(library.searchedForTesting()) ==
+                QStringList{tree.work + QStringLiteral("/a/lapis-search-target")},
+            "only the folders of the roots set since");
+}
+
 // A config names the roots; until it does the home folder is the one root.
 void the_config_names_the_roots() {
     QTemporaryDir directory;
@@ -382,6 +444,18 @@ void the_config_names_the_roots() {
     require(written.size() == 2 && written.at(0).toString() == QStringLiteral("~/a"),
             "the roots are written as written");
     auto config = load(R"({"folderRoots": ["~/a"]})");
+    // More roots than the most are refused, not left out: what Settings reads
+    // back is what it set.
+    QStringList seventeen;
+    for (qsizetype index = 0; index <= kMaximumFolderRoots; ++index)
+        seventeen.append(QStringLiteral("~/r%1").arg(index));
+    require(!config->setSetting(QStringLiteral("newAgent.folderRoots"), seventeen),
+            "seventeen roots are refused");
+    require(config->agentDefaults().folderRoots == QStringList{QStringLiteral("~/a")},
+            "and the roots are as they were");
+    require(config->setSetting(QStringLiteral("newAgent.folderRoots"),
+                               QStringList{QStringLiteral(" "), QString(), QStringLiteral("~/b")}),
+            "blanks among the roots are no roots");
     require(!config->setSetting(QStringLiteral("newAgent.folderRoots"),
                                 QString(5000, QLatin1Char('x'))),
             "one long string is not a list of roots");
@@ -396,23 +470,43 @@ void the_config_names_the_roots() {
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
+    // Each word given names the cases to run, by part of its name
+    // (lapis_folder_search_tests walk config); none runs them all.
+    QStringList wanted;
+    for (int index = 1; index < argc; ++index)
+        wanted.append(QString::fromLocal8Bit(argv[index]));
+    const std::pair<const char*, void (*)()> cases[] = {
+        {"a field's text reads as a folder and words", a_fields_text_reads_as_a_folder_and_words},
+        {"a row shows the home folder as a tilde", a_row_shows_the_home_folder_as_a_tilde},
+        {"rows put the typed folder's children first", rows_put_the_typed_folders_children_first},
+        {"a child is not listed twice", a_child_is_not_listed_twice},
+        {"words are found in order anywhere in a path",
+         words_are_found_in_order_anywhere_in_a_path},
+        {"nothing typed shows only the children", nothing_typed_shows_only_the_children},
+        {"work in a folder below a child counts for it",
+         work_in_a_folder_below_a_child_counts_for_it},
+        {"rows stop at their limits", rows_stop_at_their_limits},
+        {"a hidden partial name lists hidden children",
+         a_hidden_partial_name_lists_hidden_children},
+        {"roots are read from the home folder", roots_are_read_from_the_home_folder},
+        {"a walk of replaced roots is dropped", a_walk_of_replaced_roots_is_dropped},
+        {"a walk finds the folders below the roots", a_walk_finds_the_folders_below_the_roots},
+        {"a search answers with the field's rows", a_search_answers_with_the_fields_rows},
+        {"the config names the roots", the_config_names_the_roots},
+    };
     try {
-        a_fields_text_reads_as_a_folder_and_words();
-        a_row_shows_the_home_folder_as_a_tilde();
-        rows_put_the_typed_folders_children_first();
-        a_child_is_not_listed_twice();
-        words_are_found_in_order_anywhere_in_a_path();
-        nothing_typed_shows_only_the_children();
-        work_in_a_folder_below_a_child_counts_for_it();
-        rows_stop_at_their_limits();
-        a_hidden_partial_name_lists_hidden_children();
-        a_walk_finds_the_folders_below_the_roots();
-        a_search_answers_with_the_fields_rows();
-        the_config_names_the_roots();
-        std::cout << "folder_search_test: text, rows, walk, search and config roots\n";
-        return EXIT_SUCCESS;
+        for (const auto& [name, run] : cases) {
+            if (std::any_of(wanted.cbegin(), wanted.cend(), [name](const QString& word) {
+                    return !QString::fromLatin1(name).contains(word);
+                }))
+                continue;
+            run();
+            std::cout << "ok " << name << '\n';
+        }
     } catch (const std::exception& error) {
-        std::cerr << "folder_search_test: " << error.what() << '\n';
+        std::cerr << "FAIL " << error.what() << '\n';
         return EXIT_FAILURE;
     }
+    std::cout << "folder_search_test: text, rows, walk, search and config roots\n";
+    return EXIT_SUCCESS;
 }

@@ -941,8 +941,13 @@ bool Config::setSetting(const QString& path, const QVariant& value) {
             if (!plain_text(item, 4096))
                 return false;
             const auto root = item.toString().trimmed();
-            if (!root.isEmpty() && roots.size() < kMaximumFolderRoots)
-                roots.append(root);
+            // More roots than the most are refused, not left out: what Settings
+            // reads back is what it set.
+            if (root.isEmpty())
+                continue;
+            if (roots.size() >= kMaximumFolderRoots)
+                return false;
+            roots.append(root);
         }
         stored = roots;
     } else if ((section_name == QLatin1String("nextPrompt") && key == QLatin1String("auto")) ||
