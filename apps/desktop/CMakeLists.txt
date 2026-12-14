@@ -43,6 +43,7 @@ add_library(lapis_desktop_core STATIC
     src/workspace_environment.cpp
     src/config.cpp src/config.hpp src/config_agents.cpp
     src/folder_search.cpp src/folder_search.hpp
+    src/entry.cpp src/entry.hpp
     src/shortcut_registry.cpp src/shortcut_registry.hpp
     src/interaction_log.cpp src/interaction_log.hpp
     src/interaction_recorder.cpp src/interaction_recorder.hpp
@@ -308,6 +309,17 @@ if(BUILD_TESTING)
     add_dependencies(lapis_shell_launch_tests lapis_session_service)
     add_test(NAME shell-launch COMMAND lapis_shell_launch_tests)
     set_tests_properties(shell-launch PROPERTIES TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # The outside-in entry: what `lapis [FOLDER]` is read as, the window's
+    # answer over its own socket, and two real desktop binaries offscreen
+    # handing a folder from one to the other.
+    add_executable(lapis_entry_tests tests/entry_test.cpp)
+    target_link_libraries(lapis_entry_tests PRIVATE lapis_project_options lapis_desktop_core)
+    target_compile_definitions(lapis_entry_tests PRIVATE
+        LAPIS_DESKTOP_PATH="$<TARGET_FILE:lapis_desktop>")
+    add_dependencies(lapis_entry_tests lapis_session_service lapis_desktop)
+    add_test(NAME outside-in-entry COMMAND lapis_entry_tests)
+    set_tests_properties(outside-in-entry PROPERTIES TIMEOUT 240 RESOURCE_LOCK "qt_gui"
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The sidebar's walk and category colours; no process or window.
     add_test(NAME workspace-sidebar COMMAND lapis_workspace_tests --case sidebar)

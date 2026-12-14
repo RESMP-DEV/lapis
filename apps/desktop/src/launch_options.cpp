@@ -67,9 +67,11 @@ void add_options(QCommandLineParser& parser) {
     parser.addOption(
         {QStringLiteral("smoke-input"),
          QStringLiteral("Send a test command to the live shell (never allowed in UI preview)")});
-    parser.addPositionalArgument(QStringLiteral("program"),
-                                 QStringLiteral("Program and literal arguments after --"),
-                                 QStringLiteral("[PROGRAM ARG...]"));
+    parser.addPositionalArgument(
+        QStringLiteral("folder"),
+        QStringLiteral("The folder to open an agent in, before --; a program and its literal "
+                       "arguments after --"),
+        QStringLiteral("[FOLDER] [-- PROGRAM ARG...]"));
 }
 
 QStringList asked_agent_flags(const QCommandLineParser& parser) {

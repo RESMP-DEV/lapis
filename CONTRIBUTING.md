@@ -443,7 +443,9 @@ built SDK with
 already selects another Qt, unset it so the built SDK is the one selected. See
 [Build the Mac app](#build-the-mac-app) for the release context. `just desktop`
 uses an optimized build with symbols;
-`just run` opens `build/desktop/apps/desktop/lapis_desktop.app`. The app locates its
+`just run` opens `build/desktop/apps/desktop/lapis_desktop.app`; `just run .`
+hands the folder to a lapis already holding the checkout's workspace, or opens
+one on it ([the outside-in entry](architecture.md#the-outside-in-entry)). The app locates its
 service using the build path; copying the bundle alone is not a portable install.
 
 For a repeatable visual/input check:
@@ -584,6 +586,9 @@ mode, `--new-session` starts and `--discover` adopts a service. Both flags are
 mutually exclusive and unavailable in fixture mode.
 Use `--socket PATH --cwd DIRECTORY -- PROGRAM ARG...` for that explicit launch.
 Arguments are literal; use `--` to separate lapis options from the child's options.
+A program before `--` goes with an agent mode's option or a qualification;
+without either a word there is the folder to open (`lapis .`), for the
+[outside-in entry](architecture.md#the-outside-in-entry).
 Repeat the same launch without `--new-session` to reattach; changing executable/argv/cwd on an occupied
 endpoint is rejected. A socket parent must be owned by you and private (0700).
 Existing directories/files are not repurposed. The launcher creates a missing
@@ -1123,6 +1128,7 @@ and `native GUI only` means it is registered only with
 | `shell-launch` | Desktop-enabled, offscreen | What a lapis Shell starts with: the login flags first here and on another machine, the aliases of a Shell the window starts itself holding the configured words and writing nothing before it has a private folder, and the mark of the CLI in front read, cleared and kept |
 | `folder-search` | Headless and desktop | The folder field's text read as a folder and words; rows ranked (the typed folder's children, then the warm, then the nearest); a walk of a temporary tree (a level at a time, no hidden folder, link or node_modules; freshness; the folder and time budgets; nested roots); a search's rows and number; the config's `folderRoots` |
 | `folder-step-ui` | Desktop-enabled, offscreen | The new-agent form's folder step in the real window with a live workspace: a search lists the folder with agent work first, Return starts a Shell in the highlighted folder, Tab completes it without starting, and the list with nothing typed is unchanged |
+| `outside-in-entry` | Desktop-enabled, offscreen | `lapis [FOLDER]` read through the production parser (a folder before `--`, `.` and a relative folder, an agent mode's word a program's, each refusal with its reason); the window's `open` over its own socket with a live workspace (an agent started with the configured CLI, else the first installed; shown again, also through a link; the window asked forward each time; refusals); the windowless host's answer; and two real desktop binaries handing a folder from one to the other, with stand-in CLIs |
 | `workspace-sidebar` | Desktop-enabled, offscreen | The sidebar's walk and category colours; no process or window |
 | `workspace-visual-files` | Desktop-enabled, offscreen | The visual view's files, with stand-in processes and a restore through the real session service |
 | `workspace-agent-links` | Desktop-enabled, offscreen | Links that name an agent, and a registry with the retired homeAgent pin |

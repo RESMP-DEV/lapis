@@ -65,6 +65,7 @@ that uses `lapis_project_options`.
 | Claude route | Hook/terminal observation with explicit answers in Claude's terminal | No GUI response routing until a supported protocol is version-pinned and qualified |
 | Shell route | A lapis Shell is a `shell` agent mode: the person's login shell under the service's PTY with lapis's aliases ahead of the real CLIs, so a typed CLI name starts it with lapis's words first and its turns reported; the alias tells the service which CLI is in front | Nothing is written into a CLI's configuration or the person's shell files; the alias folder is owner-only and holds links to the service binary only; bash and zsh keep the aliases first at every prompt, other shells get `PATH` only ([the aliases](#a-lapis-shells-aliases)) |
 | Folder search | The new-agent form's folder field lists the typed folder's children and searches every folder below `newAgent.folderRoots` (the home folder until the config names them) off the UI thread, folders where agents work first; Return starts the agent in the highlighted row | The walk is breadth-first and bounded (40,000 folders, 1.5 s); another machine's folders are not searched ([the search](#the-new-agent-forms-folder-search)) |
+| Outside-in entry | `lapis` typed in another terminal asks the lapis holding the workspace, over `workspace-control.sock`, to bring its window forward and to show the agent open in the folder named (`lapis .` for the terminal's own) or start one there; with no lapis running, the one typed opens the window and does it itself | A word before `--` is a folder only for a plain launch; only agents on this Mac are matched; whether the system makes the window the active app is not lapis's to decide ([the entry](#the-outside-in-entry)) |
 | Process birth | The window (or the windowless host) starts one detached session service per agent; agents survive window quitting only where the OS permits background execution, and the login helper restarts those whose services died with the Mac | Restart of a crashed session service is not implemented: the agent keeps its last screen until it is restarted or lapis next opens; macOS 27 also requires the Allow in the Background conditions in [install](install.md) |
 | Settings | Tracked `lapis.json` defaults plus private runtime workspace/window state | Machine-local state never becomes a portable credential or session transcript |
 | Native browser surfaces | CEF 156.0.30 / Chromium 156.0.8078.96 passed the isolated hidden W0 probe | Product and service wiring wait for R1/R4; each later W checkpoint needs its named receipt |
@@ -721,6 +722,52 @@ Return with a row highlighted starts the agent in that row's folder; Tab
 completes the row into the field and keeps the form open. Return with no row
 highlighted starts in the folder as typed, as before. Another machine's
 folders are not listed: a remote listing needs its own contract.
+
+### The outside-in entry
+
+`lapis` is also typed in a terminal. A plain launch, with none of the options
+that change what lapis starts (`--socket`, `--cwd`, `--new-session`,
+`--discover`, `--ui-preview`, `--capture`, `--serve`, `--restore-agents`) and
+with no agent mode or qualification, reads one word before `--` as the folder
+to open: absolute, or relative to the terminal's own folder, so `lapis .` is
+the common case. With an agent mode (`--codex`, `--claude`, `--shell`) or a
+qualification (`--development-shell`, `--smoke-input`) the word is a program's
+first, as it always was. Options come before the folder, as every option does
+on this command line. A folder that is not one, a second word, or a folder
+named to one of those launches ends the typed lapis with its reason (exit 2)
+before anything starts (`read_entry` in `entry.cpp`).
+
+A plain launch asks the lapis that already holds its workspace over
+`workspace-control.sock` (`hand_to_owner`): one version 1 request, `open`,
+with the folder, or an empty string for the window alone. The window answers
+once it has shown the agent already open in that folder (compared through
+every link, so a path by a symlink is the same folder) or started one there,
+and then brings itself forward (`showRequested`: shown, raised, activated).
+A started agent is as the new-agent form starts one with nothing chosen: in
+the active category, named after the folder, with `newAgent.harness` when it
+is installed and else the first CLI the picker offers that is, the CLI's own
+model, the mode `newAgent.mode` gives, and its conversation's title in place
+of the folder's once there is one. The typed lapis exits 0 on the answer and
+starts nothing itself.
+
+When no lapis holds the workspace, or only the windowless host does (which
+answers that it has no window), the typed lapis opens a window and opens the
+folder there as the window opens (`finish_entry`); with a host, it takes the
+workspace over as any window does. Agents on another machine are never
+matched: their folders are there.
+
+This is a request the person typed, not something an agent's output asked
+for. The focus policy's deferral of automatic changes, during typing, held
+keys or a paste, is for changes nobody asked for; this one selects its agent
+at once and brings the window forward, where lapis never takes the focus from
+another application on its own. It approves nothing. Whether the window also
+becomes the active application is for macOS to allow: lapis orders it front
+and asks.
+
+`open` is the only request a typed lapis makes of the window; the rest are
+the phone's. That `lapis` is on a terminal's PATH is the person's or the
+package's to arrange: the command is the app's own executable,
+`Lapis.app/Contents/MacOS/lapis` ([agents](agents.md#starting-one)).
 
 ### The workspace registry is a read contract
 

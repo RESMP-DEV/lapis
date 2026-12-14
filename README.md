@@ -34,7 +34,8 @@ updates. See
   may do without asking, on this Mac. The machine picker also offers hosts from
   your ssh config, but remote sessions are outside the early-access support
   slice until remote reconnect and fan-out qualification passes. Each CLI uses
-  the sign-in its machine already has.
+  the sign-in its machine already has. From a terminal, `lapis .` opens the
+  folder you are in the same way.
   [Agents](docs/agents.md)
 - **Categories** group agents. The sidebar lists each category, in its colour,
   with its agents under it; click one, or step through them all with

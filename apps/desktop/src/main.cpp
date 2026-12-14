@@ -5,6 +5,7 @@
 #include "config.hpp"
 #include "conversation_index.hpp"
 #include "desktop_actions.hpp"
+#include "entry.hpp"
 #include "folder_search.hpp"
 #include "gui_state.hpp"
 #include "interaction_recorder.hpp"
@@ -91,12 +92,12 @@ bool valid_connection_options(const QCommandLineParser& parser) {
     }
     return true;
 }
-bool valid_agent_launch(const QCommandLineParser& parser, bool preview) {
+bool valid_agent_launch(const QCommandLineParser& parser, const QStringList& typed, bool preview) {
     if (!preview && lapis::desktop::asked_agent_flags(parser).isEmpty() &&
         !parser.isSet(QStringLiteral("development-shell")) &&
         !parser.isSet(QStringLiteral("smoke-input")) &&
-        (!parser.positionalArguments().isEmpty() || parser.isSet(QStringLiteral("socket")) ||
-         parser.isSet(QStringLiteral("cwd")))) {
+        (!lapis::desktop::launch_words(parser, typed).isEmpty() ||
+         parser.isSet(QStringLiteral("socket")) || parser.isSet(QStringLiteral("cwd")))) {
         qCritical().noquote() << QStringLiteral(
                                      "Unqualified workspace launches are rejected; use %1, "
                                      "--development-shell or --smoke-input to qualify the launch")
@@ -120,12 +121,12 @@ bool valid_preview_agent(const QCommandLineParser& parser, bool preview) {
     }
     return true;
 }
-bool valid_options(const QCommandLineParser& parser) {
+bool valid_options(const QCommandLineParser& parser, const QStringList& typed) {
     const bool preview = parser.isSet(QStringLiteral("ui-preview"));
-    if (!valid_preview_agent(parser, preview) || !valid_agent_launch(parser, preview))
+    if (!valid_preview_agent(parser, preview) || !valid_agent_launch(parser, typed, preview))
         return false;
-    const bool explicit_launch =
-        !parser.positionalArguments().isEmpty() || parser.isSet(QStringLiteral("cwd"));
+    const bool explicit_launch = !lapis::desktop::launch_words(parser, typed).isEmpty() ||
+                                 parser.isSet(QStringLiteral("cwd"));
     if (parser.isSet(QStringLiteral("socket")) &&
         parser.value(QStringLiteral("socket")).isEmpty()) {
         qCritical("--socket requires a path");
@@ -186,7 +187,7 @@ void headless_options(const QCommandLineParser& parser, lapis::desktop::Workspac
 }
 
 lapis::desktop::WorkspaceOptions workspace_options(const QCommandLineParser& parser,
-                                                   bool isolated) {
+                                                   const QStringList& typed, bool isolated) {
     lapis::desktop::WorkspaceOptions options;
     if (isolated) {
         headless_options(parser, options);
@@ -198,7 +199,7 @@ lapis::desktop::WorkspaceOptions workspace_options(const QCommandLineParser& par
         options.mode = lapis::session::wire::AttachMode::discover;
     if (parser.isSet(QStringLiteral("socket")))
         options.endpoint = QFileInfo(parser.value(QStringLiteral("socket"))).absoluteFilePath();
-    const auto positional = parser.positionalArguments();
+    const auto positional = lapis::desktop::launch_words(parser, typed);
     if (!positional.isEmpty()) {
         options.launch = lapis::session::LaunchSpec{
             .program = positional.front(),
@@ -788,7 +789,11 @@ int main(int argc, char** argv) {
     QCoreApplication::setOrganizationName(QStringLiteral("lapis"));
     keep_app_log();
     parser.process(arguments);
-    if (!valid_options(parser) || !valid_connection_options(parser))
+    // `lapis [FOLDER]` typed in another terminal (entry.hpp).
+    lapis::desktop::Entry entry;
+    if (const auto exit = lapis::desktop::read_entry(parser, arguments, entry))
+        return *exit;
+    if (!valid_options(parser, arguments) || !valid_connection_options(parser))
         return 2;
     // Before any agent, session service or CLI probe inherits the environment.
     lapis::desktop::adopt_login_environment();
@@ -810,10 +815,13 @@ int main(int argc, char** argv) {
         // reaches new agents at once, with or without a window.
         Config config;
         config.load();
-        auto options = workspace_options(parser, isolated);
+        auto options = workspace_options(parser, arguments, isolated);
         options.harnessUpdatesOff = config.harnessUpdatesOff();
         options.harnessArguments = config.harnessArguments();
         options.agentDefaults = config.agentDefaults();
+        // The lapis that already runs shows what was asked for and comes forward.
+        if (const auto exit = lapis::desktop::hand_to_owner(options, entry))
+            return *exit;
         // Before the workspace, so it outlives the configure connection below.
         FolderLibrary folders(QDir::homePath());
         Workspace workspace(isolated ? WorkspaceMode::fixture : WorkspaceMode::live, options);
@@ -910,6 +918,7 @@ int main(int argc, char** argv) {
         });
         if (!view.load())
             return 1;
+        lapis::desktop::finish_entry(control ? &*control : nullptr, workspace, view, entry);
         shown = view.window();
         watch_window(recorder.get(), view.window());
         route_terminal_keys(view, config);

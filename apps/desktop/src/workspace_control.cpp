@@ -2,6 +2,7 @@
 #include "conversation_index.hpp"
 
 #include "config.hpp"
+#include "entry.hpp"
 #include "platform/posix/local_endpoint.hpp"
 #include "terminals.hpp"
 #include "workspace.hpp"
@@ -110,6 +111,7 @@ QByteArray WorkspaceControl::answer(const QByteArray& line) {
         {"renameAgent", &WorkspaceControl::agent},
         {"placeAgent", &WorkspaceControl::agent},
         {"restartAgent", &WorkspaceControl::agent},
+        {"open", &WorkspaceControl::open},
         {"openTerminal", &WorkspaceControl::terminal},
         {"closeTerminal", &WorkspaceControl::terminal},
         {"settings", &WorkspaceControl::settings},
@@ -135,6 +137,29 @@ QByteArray WorkspaceControl::harnesses(const QString& /*kind*/, const QJsonObjec
          {QStringLiteral("harnesses"),
           QJsonArray::fromVariantList(workspace_.availableHarnesses())},
          {QStringLiteral("defaults"), QJsonObject::fromVariantMap(workspace_.agentDefaults())}});
+}
+
+// A terminal's `lapis [FOLDER]` (entry.hpp): the window comes forward with the
+// agent open in that folder, or a new one there. The windowless host has no
+// window and says so, so that lapis opens one and takes the workspace over.
+QByteArray WorkspaceControl::open(const QString& /*kind*/, const QJsonObject& request) {
+    if (host_)
+        return reply(
+            {{QStringLiteral("ok"), false},
+             {QStringLiteral("error"), QStringLiteral("The windowless host has no window")},
+             {QStringLiteral("host"), true}});
+    if (!request.value(QStringLiteral("directory")).isString())
+        return refusal(QStringLiteral("Missing directory"));
+    QString id;
+    const auto directory = request.value(QStringLiteral("directory")).toString().trimmed();
+    if (!directory.isEmpty()) {
+        QString error;
+        id = open_folder(workspace_, directory, &error);
+        if (id.isEmpty())
+            return error.isEmpty() ? refused() : refusal(error);
+    }
+    QTimer::singleShot(0, this, &WorkspaceControl::showRequested);
+    return reply({{QStringLiteral("ok"), true}, {QStringLiteral("id"), id}});
 }
 
 QByteArray WorkspaceControl::handover(const QString& /*kind*/, const QJsonObject& /*request*/) {

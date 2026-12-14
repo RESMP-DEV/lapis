@@ -38,6 +38,18 @@ double seconds_since_input() {
                                                   kCGAnyInputEventType);
 }
 
+void activate_app() {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    // Before macOS 14 the call took an argument; from 14 on it does not, and
+    // the system decides from the person's own activity.
+    if (@available(macOS 14.0, *))
+        [NSApp activate];
+    else
+        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+}
+
 bool reveal_in_file_manager(const QString& path) {
     NSURL* const url = [NSURL fileURLWithPath:path.toNSString()];
     if (url == nil)

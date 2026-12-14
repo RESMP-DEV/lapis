@@ -19,7 +19,8 @@ class Workspace;
 // model, mode, effort and resume), "createCategory" (name), "renameCategory" (id, name),
 // "removeCategory" (id), "placeCategory" (id, index), "closeAgent" (id),
 // "renameAgent" (id, title), "placeAgent" (id, category, index),
-// "restartAgent" (id), "openTerminal" (machine, "" for this Mac),
+// "restartAgent" (id), "open" (directory, or "" for the window alone: a
+// terminal's `lapis`, see entry.hpp), "openTerminal" (machine, "" for this Mac),
 // "closeTerminal" (id), "settings", "changeSettings" (settings: the names
 // and values to change) and "handover", which only the windowless host
 // honours.
@@ -45,6 +46,8 @@ class WorkspaceControl final : public QObject {
 
   signals:
     void handoverRequested();
+    // A terminal's `lapis` asked: the window comes forward.
+    void showRequested();
 
   private:
     void accept();
@@ -57,6 +60,7 @@ class WorkspaceControl final : public QObject {
     QByteArray terminal(const QString& kind, const QJsonObject& request);
     QByteArray settings(const QString& kind, const QJsonObject& request);
     QByteArray handover(const QString& kind, const QJsonObject& request);
+    QByteArray open(const QString& kind, const QJsonObject& request);
     // Refuses with the workspace's reason, which then leaves the window: the
     // phone asked, so the phone shows it.
     QByteArray refused();
