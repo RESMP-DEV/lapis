@@ -1121,6 +1121,8 @@ and `native GUI only` means it is registered only with
 | `workspace-local-codex` | Desktop-enabled, offscreen | A stand-in `codex` through the real service: notify turns ping once, no hook bytes on screen, the person's own notify still runs, the thread is saved and a restart resumes it |
 | `workspace-local-shell` | Desktop-enabled, offscreen | A lapis Shell through the real service and a real bash: a typed CLI name starts the stand-in with lapis's words first, a finished turn pings, the person's own notify still runs, the mark follows the CLI in front, and a Shell starts with the login flags before its configured words |
 | `shell-launch` | Desktop-enabled, offscreen | What a lapis Shell starts with: the login flags first here and on another machine, the aliases of a Shell the window starts itself holding the configured words and writing nothing before it has a private folder, and the mark of the CLI in front read, cleared and kept |
+| `folder-search` | Headless and desktop | The folder field's text read as a folder and words; rows ranked (the typed folder's children, then the warm, then the nearest); a walk of a temporary tree (a level at a time, no hidden folder, link or node_modules; freshness; the folder and time budgets; nested roots, the disk's own included; a root read from the home folder; a walk of replaced roots dropped and the roots set since walked; a folder two roots spelled differently listed once); a search's rows and number; the config's `folderRoots`, more than sixteen refused |
+| `folder-step-ui` | Desktop-enabled, offscreen | The new-agent form's folder step in the real window with a live workspace: a search lists the folder with agent work first, Return starts a Shell in the highlighted folder, Tab completes it without starting, the list with nothing typed is unchanged, and each row shows its label with one slash |
 | `workspace-sidebar` | Desktop-enabled, offscreen | The sidebar's walk and category colours; no process or window |
 | `workspace-visual-files` | Desktop-enabled, offscreen | The visual view's files, with stand-in processes and a restore through the real session service |
 | `workspace-agent-links` | Desktop-enabled, offscreen | Links that name an agent, and a registry with the retired homeAgent pin |
@@ -1163,6 +1165,12 @@ service-owned processes: it creates, detaches, reopens and closes agents through
 the production workspace without a GUI, prompt, trust response or model turn.
 The category workspace replaced the earlier Milestone 3 supervisor, carousel and
 flat manifest; their receipts remain dated evidence of that design.
+
+`lapis_folder_walk_probe [root] [runs]` measures the new-agent form's folder
+walk through a real tree with the production budgets (time to the first rows,
+to the walk's end, folders found, deepest level), one JSON line per run. It is
+opt-in and not in CTest: the numbers depend on the machine's disks and
+folders, and they are the basis of the walk's limits, not a timing gate.
 
 `just native-input` adds OS-delivered keyboard, Option, bracketed paste and native
 IME ownership checks. Deterministic model tests, real-window Qt guards,

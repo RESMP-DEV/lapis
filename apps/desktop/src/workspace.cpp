@@ -1521,6 +1521,7 @@ QVariantMap Workspace::agentDefaults() const {
     return {{QStringLiteral("harness"), agent_defaults_.harness},
             {QStringLiteral("folder"), agent_defaults_.folder},
             {QStringLiteral("mode"), agent_defaults_.mode},
+            {QStringLiteral("folderRoots"), agent_defaults_.folderRoots},
             {QStringLiteral("machines"), machines}};
 }
 // Cohesive parser/test flow; branching stays local.

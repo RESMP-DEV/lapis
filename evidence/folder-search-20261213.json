@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-13T16:10:00Z",
+  "agent": "ZCode, one session, no subagents",
+  "base_revision": "67512ec39b01f790d6577d3bc691ceb9d4262042",
+  "source_revision": "6be782881a6a4d5444160b03e46d439da19e4363",
+  "runtime_validation_revision": "6be782881a6a4d5444160b03e46d439da19e4363",
+  "scope": "The new-agent form's folder search: typing in the folder field searches the folders below newAgent.folderRoots (~ alone by default), the children of a folder the field names first and then folders whose path holds the typed words with the ones agents work in first; Return starts the agent in the highlighted folder and Tab completes it into the field. Two commits from the reviewed Shell agents head: e2f2b560 moves the new-agent defaults parsing into config_agents.cpp (the line-count budget), 6be78288 is the feature. Desktop only: no session, adapter or wire change.",
+  "changed_source_manifest": {
+    "algorithm": "shasum -a 256 of: git diff --binary --full-index 67512ec3..6be78288 -- ':(exclude)evidence/*'",
+    "digest": "89eda62e5b7f66bdbb8d8d81a1f867b5007978d4501e6ca233faa3f874cbb1a7",
+    "changed_paths": 23
+  },
+  "platform": "macOS 26.7.4 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every UI check ran offscreen with the software scene graph: no native GPU presentation, window or input was exercised.",
+  "validation": [
+    {
+      "command": "cmake --build --preset desktop -j 12 && QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop -j 4 --output-on-failure",
+      "result": "passed; 67 of 67 enabled tests (65 from the base and the two new suites), 8 disabled as at the base, on the tree rebased onto the reviewed Shell agents head",
+      "receipt": "build/folder-step/closeout/ctest-desktop.log",
+      "revision": "6be782881a6a4d5444160b03e46d439da19e4363"
+    },
+    {
+      "command": "python3 scripts/lapis.py quality",
+      "result": "passed; repository contracts, the debug hook index, the line-count budget, clang-format, git diff whitespace, Ruff lint and format and the Python unit tests",
+      "receipt": "build/reports/quality/receipt.json",
+      "revision": "tree equal to 6be78288"
+    },
+    {
+      "command": "python3 scripts/lapis.py ui-review",
+      "result": "passed; configure, build, ui-full-background, ui-shortcuts-background and terminal-input-background",
+      "receipt": "build/reports/ui-review/20261213T152546Z-ozwo7_ad/receipt.json",
+      "revision": "tree equal to 6be78288"
+    },
+    {
+      "command": "clang-tidy -p build/desktop on each of the 11 translation units the branch changed or added; cppcheck over the 153 first-party entries of the desktop compile database",
+      "result": "clang-tidy: no finding; cppcheck: exit 0",
+      "receipt": "build/folder-step/closeout/static.log",
+      "revision": "6be782881a6a4d5444160b03e46d439da19e4363"
+    },
+    {
+      "command": "cmake --preset tsan -B build/desktop-tsan -DLAPIS_BUILD_DESKTOP=ON; build; folder-search, folder-step-ui, config and conversation-index under ThreadSanitizer",
+      "result": "four of four passed with no report",
+      "receipt": "build/folder-step/closeout/desktop-tsan.log",
+      "revision": "6be782881a6a4d5444160b03e46d439da19e4363"
+    },
+    {
+      "command": "cmake --preset asan -B build/desktop-asan -DLAPIS_BUILD_DESKTOP=ON; the same four suites under AddressSanitizer",
+      "result": "four of four passed with no report",
+      "receipt": "build/folder-step/closeout/desktop-asan.log",
+      "revision": "6be782881a6a4d5444160b03e46d439da19e4363"
+    },
+    {
+      "command": "cmake --preset dev; cmake --build --preset dev; ctest --test-dir build/dev -j 4 --output-on-failure",
+      "result": "19 of 20; the failure is attention-service at line 943, the 50 ms bound that fails on the base commit in the Debug build. Run before the rebase, at the same desktop sources; not run again after it, as the branch changes no session source",
+      "receipt": "build/folder-step/ctest-dev-final2.log",
+      "revision": "6f4479f9 on db4a1616, the same change before it was rebased"
+    },
+    {
+      "command": "lapis_folder_walk_probe ~ 3 (opt-in, not in CTest)",
+      "result": "run 1: 29,344 folders in 1502 ms, first rows at 2 ms, deepest 6; runs 2 and 3: 40,000 folders in 867 ms and 363 ms",
+      "receipt": "build/folder-step/walk-home.jsonl",
+      "revision": "tree equal to 6be78288 in apps/desktop/src/folder_search.cpp and platform/folder_entries.cpp"
+    }
+  ],
+  "what_the_tests_show": {
+    "folder-search": "the field's text read as a parent folder, a prefix and words, or as words alone; labels relative to home; rows ranked with the typed folder's children first by the work below them, then searched folders by heat, depth and name, each once, the words in order and only paths that hold them; the row limit; a walk of a temporary tree that skips hidden folders, links and dependency folders and ends within its budget; a stale list walked again; an answer applied only to the field's latest request; the roots read from lapis.json with ~ alone by default, an explicit empty list searching nothing, and a non-list, a too-long root or a seventeenth root refused",
+    "folder-step-ui": "the production QML in a real window over a live workspace: typing a folder and a word lists the folder with agent work in it before another that holds the word; Down and Return starts a Shell in the highlighted folder, not in what the field said; Tab completes the highlighted folder into the field and starts nothing; an empty query lists the children of the typed folder, the one with work below it first",
+    "config": "the existing suite, which the branch does not extend: the roots' parsing is covered in folder-search",
+    "conversation-index": "the existing suite, which the branch does not extend: folder heat is exercised through folder-search and folder-step-ui"
+  },
+  "non_claims": [
+    "No native window, GPU presentation, macOS input routing or IME was exercised: folder-step-ui runs offscreen with the software scene graph.",
+    "The walk's numbers are this Mac's observation of one home folder with cold and warm caches, not a bound: a tree past 40,000 folders or 1.5 s is listed in part, with the first rows published early and the rest at the next walk.",
+    "Folders on another machine are not searched: the form's Machine row keeps its typed path.",
+    "No setting for the folder a new agent starts in was added: the existing newAgent.folder stays the field's starting folder.",
+    "The Debug preset and the headless sanitizer presets were not run again after the rebase: the branch changes no session source, and the desktop-enabled sanitizer builds cover its four suites.",
+    "ui-preview is disabled by the project's CMake in sanitizer builds, so the form's other steps have no sanitizer run.",
+    "just ui-check, just native-input, just ios-check, Linux and the full analysis stage of just check and just desktop were not run; the last stops on the base commit's own findings and on the Debug timing test."
+  ]
+}

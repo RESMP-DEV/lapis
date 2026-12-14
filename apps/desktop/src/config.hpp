@@ -77,13 +77,21 @@ struct Theme {
 inline constexpr int kTerminalFontSizeDefault = 14;
 inline constexpr int kTerminalFontSizeMinimum = 10;
 inline constexpr int kTerminalFontSizeMaximum = 32;
+// Roots of the new-agent form's folder search: a search through more would
+// only be slower to walk.
+inline constexpr qsizetype kMaximumFolderRoots = 16;
 
 // Defaults for new agents, from the config's "newAgent" section: the CLI,
-// the folder to start in on this Mac and on each ssh machine, and the models
-// offered per CLI; a configured list replaces the CLI's own list.
+// the folder to start in on this Mac and on each ssh machine, the models
+// offered per CLI (a configured list replaces the CLI's own list), and the
+// folders the new-agent form searches through.
 struct AgentDefaults {
     QString harness;
     QString folder;
+    // Roots of the folder search, as written (~ is the home folder): the
+    // home folder alone until the config names them, none when it names
+    // an empty list.
+    QStringList folderRoots;
     QString mode; // edits, auto or full; empty until the config names one
     QHash<QString, QString> machineFolders;
     // Names a CLI offers instead of the models it lists itself.

@@ -72,6 +72,9 @@ class ConversationIndex final : public QObject {
     // order_children() for `parent`, with this index's activity.
     Q_INVOKABLE [[nodiscard]] QStringList orderFolders(const QString& parent,
                                                        const QStringList& names) const;
+    // How active each folder is (conversations::folder_heat), for other
+    // pickers: read on this object's thread.
+    [[nodiscard]] QHash<QString, double> folderHeat() const;
     // The folders of the agents running now, which also count as activity.
     void setOpenFolders(std::function<QStringList()> open) { open_folders_ = std::move(open); }
     // A conversation's title by its id, or empty.

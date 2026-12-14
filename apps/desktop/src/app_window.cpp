@@ -175,7 +175,8 @@ constexpr int kMaximumDiagnosticsLength = 4096;
 } // namespace
 
 AppWindow::AppWindow(Workspace& workspace, AppWindowOptions options, QObject* parent)
-    : QObject(parent), workspace_(workspace), options_(std::move(options)) {
+    : QObject(parent), workspace_(workspace), options_(std::move(options)),
+      folder_library_(QDir::homePath()) {
     if (options_.config == nullptr) {
         defaults_config_ = std::make_unique<Config>(Config::DefaultsOnly{});
         options_.config = defaults_config_.get();
@@ -491,12 +492,13 @@ void AppWindow::exposeObjects(QQmlContext& context) {
     context.setContextProperty(QStringLiteral("app"), this);
     context.setContextProperty(QStringLiteral("config"), options_.config);
     context.setContextProperty(QStringLiteral("mediaActions"), &media_actions_);
-    const std::array<std::pair<const char*, QObject*>, 7> optional{{
+    const std::array<std::pair<const char*, QObject*>, 8> optional{{
         {"alerts", options_.alerts},
         {"tools", options_.tools},
         {"desktop", options_.desktop},
         {"conversations", options_.conversations},
         {"terminals", options_.terminals},
+        {"folders", options_.folders != nullptr ? options_.folders : &folder_library_},
         {"nextPrompt", options_.nextPrompt},
         {"guiState", options_.guiState},
     }};

@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import Qt.labs.folderlistmodel
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as NativeDialogs
@@ -928,6 +927,8 @@ ApplicationWindow {
         agentDialog.preferredMode = window.lastMode.length > 0 ? window.lastMode :
                                     defaults.mode && defaults.mode.length > 0 ? defaults.mode :
                                     workspace.defaultApprovalMode
+        // The list is walked again unless that was done lately.
+        folders.refresh()
         openFresh(agentDialog)
     }
     // Command-W, as in a browser: the side terminal's panel if it shows (its
@@ -990,16 +991,18 @@ ApplicationWindow {
         openFresh(renameAgentDialog)
     }
 
-    function commitNewAgent() {
-        const folder = agentDirectoryField.text.trim()
+    // `inFolder`: a folder the person highlighted, in place of the field's text.
+    function commitNewAgent(inFolder) {
+        const typed = inFolder || agentDirectoryField.text
+        const folder = typed.trim()
         const title = projectTitle(folder)
-        const folderIssue = directoryProblem(agentDirectoryField.text)
+        const folderIssue = directoryProblem(typed)
         if (folderIssue.length > 0) {
             agentDialog.localError = folderIssue
             return
         }
         const model = agentDialog.chosenModel && !agentDialog.chosenModel.default ? agentDialog.chosenModel.id : ""
-        if (!workspace.createAgent(agentDirectoryField.text.trim(), title, agentDialog.selectedHarness,
+        if (!workspace.createAgent(folder, title, agentDialog.selectedHarness,
                                    model, agentDialog.selectedMode, agentDialog.selectedMachine, false)) {
             agentDialog.localError = workspace.workspaceError.length > 0 ? workspace.workspaceError :
                                                                           qsTr("Could not start %1.").arg(agentDialog.harnessName)
@@ -1007,6 +1010,7 @@ ApplicationWindow {
         }
         agentDialog.localError = ""
         agentDirectoryField.text = ""
+        folderResults.model = []
         agentDialog.close()
     }
 
@@ -2236,62 +2240,40 @@ ApplicationWindow {
         onClosed: {
             agentDialog.localError = ""
             folderSearch.stop()
-            directoryModel.folder = ""
         }
 
         function completeFolder() {
             const index = folderResults.currentIndex >= 0 ? folderResults.currentIndex : 0
             if (index < folderResults.count) {
-                agentDirectoryField.text = folderResults.model[index].path
+                agentDirectoryField.text = folderResults.model[index].path + "/"
                 agentDirectoryField.cursorPosition = agentDirectoryField.text.length
             }
             agentDirectoryField.forceActiveFocus()
         }
-        property string folderParent: ""
-        property string folderPrefix: ""
-        // The folders with the most recent and frequent agent work come
-        // first, then the rest by name with _folders last.
-        function refreshFolders() {
-            if (!folderResults) return
-            const names = []
-            if (directoryModel.status === FolderListModel.Ready) {
-                for (let i = 0; i < Math.min(directoryModel.count, 4096); ++i) {
-                    const name = directoryModel.get(i, "fileName")
-                    const path = directoryModel.get(i, "filePath")
-                    if (path.slice(0, path.lastIndexOf("/") + 1) === folderParent
-                            && name.toLowerCase().startsWith(folderPrefix.toLowerCase()))
-                        names.push(name)
-                }
-            }
-            const ordered = window.conversationsAvailable ? conversations.orderFolders(folderParent, names) : names
-            folderResults.model = ordered.slice(0, 100).map(name => ({name: name, path: folderParent + name + "/"}))
-            folderResults.currentIndex = -1
-        }
-        FolderListModel {
-            id: directoryModel
-            showFiles: false
-            showDirs: true
-            showDotAndDotDot: false
-            showHidden: agentDialog.folderPrefix.startsWith(".")
-            showOnlyReadable: true
-            sortCaseSensitive: false
-            folder: ""
-            onCountChanged: agentDialog.refreshFolders()
-            onStatusChanged: agentDialog.refreshFolders()
-        }
+        // The rows come from the folder search: the children of the folder
+        // typed so far, then folders anywhere under the searched roots whose
+        // path has the typed words, the ones agents work in first. A search's
+        // answer counts only while it is the latest one asked for.
+        property int folderRequest: -1
         Timer {
             id: folderSearch
             interval: 100
             onTriggered: {
                 if (!agentDialog.visible || agentDialog.phase !== 1 || agentDialog.remote) return
-                let path = agentDirectoryField.text
-                if (path === "~" || path.startsWith("~/"))
-                    path = workspace.homeDirectory + path.slice(1)
-                agentDialog.folderParent = path.startsWith("/") ? path.slice(0, path.lastIndexOf("/") + 1) : ""
-                agentDialog.folderPrefix = path.slice(path.lastIndexOf("/") + 1)
-                directoryModel.folder = agentDialog.folderParent.length ?
-                            "file://" + agentDialog.folderParent.split("/").map(encodeURIComponent).join("/") : ""
-                agentDialog.refreshFolders()
+                agentDialog.folderRequest = folders.search(agentDirectoryField.text)
+            }
+        }
+        Connections {
+            target: folders
+            function onMatched(request, rows) {
+                if (request !== agentDialog.folderRequest) return
+                folderResults.model = rows
+                folderResults.currentIndex = -1
+            }
+            // A walk that found more folders asks again, so rows fill in as
+            // the person types.
+            function onChanged() {
+                if (agentDialog.visible && agentDialog.phase === 1 && !agentDialog.remote) folderSearch.restart()
             }
         }
         contentItem: ScrollView {
@@ -2457,7 +2439,8 @@ ApplicationWindow {
                         Accessible.name: qsTr("Project folder")
                         maximumLength: 4096
                         onAccepted: {
-                            if (folderResults.currentIndex >= 0) agentDialog.completeFolder()
+                            // Return starts the agent in the highlighted folder; Tab completes it into the field.
+                            if (folderResults.currentIndex >= 0) window.commitNewAgent(folderResults.model[folderResults.currentIndex].path)
                             else window.commitNewAgent()
                         }
                         onTextChanged: { folderResults.model = []; folderResults.currentIndex = -1; folderSearch.restart() }
@@ -2493,7 +2476,8 @@ ApplicationWindow {
                         width: folderResults.width
                         height: 34
                         focusPolicy: Qt.NoFocus
-                        text: modelData.name + "/"
+                        // The label ends in a slash already (folder_label).
+                        text: modelData.name
                         font.family: window.monoFamily
                         contentItem: PlainText {
                             text: parent.text

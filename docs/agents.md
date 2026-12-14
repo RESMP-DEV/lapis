@@ -8,11 +8,16 @@
    appear in that order; one that is not installed is marked unavailable
    (Shell is your login shell, so it always is). Arrows and Return pick one;
    Escape goes back from the folder step.
-2. **The folder.** The field starts at your home folder; arrows pick a
-   suggestion and Tab or Return completes it, and the browse button opens the
-   native picker. Folder lists put the ten folders with the most recent and
-   frequent agent work first (work in a folder below counts for it), then the
-   rest by name, with `_folders` last.
+2. **The folder.** The field starts at your home folder, or at
+   `newAgent.folder` when you name one ([config](config.md)). As you type, the
+   list offers the subfolders of the folder you have typed, then folders
+   anywhere below the searched roots whose path has what you typed, each word
+   after the one before: `arch lapis` finds `~/Archives/projects/lapis`
+   without your opening each folder. In each group the folders with the most
+   recent and frequent agent work come first (work in a folder below counts
+   for it), then the rest by name, with `_folders` last. Arrows pick a row:
+   Return starts the agent in it, and Tab completes it into the field so you
+   can go on from there. The browse button opens the native picker.
 3. **The model and approval mode**, as chips under the folder. Models are the
    CLI's own list for your account (its default first; Kimi, OpenCode and OMP
    from their config, recent models and roles), its first eight, or the
