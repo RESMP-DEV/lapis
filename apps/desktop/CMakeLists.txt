@@ -511,6 +511,19 @@ add_dependencies(lapis_workspace_live_probe lapis_session_service)
 set(QT_NO_PRIVATE_MODULE_WARNING ON) # the benchmark is pinned to this exact Qt
 find_package(Qt6 6.11.2 EXACT QUIET COMPONENTS GuiPrivate)
 if(TARGET Qt6::GuiPrivate)
+    # The keys that reached the Commands palette alone, and every agent listed
+    # there to go to: the production QML over a live workspace. A key is
+    # delivered as the platform plugin delivers it, which needs Qt's private
+    # window-system interface.
+    add_executable(lapis_key_bindings_tests tests/key_bindings_test.cpp)
+    target_link_libraries(lapis_key_bindings_tests PRIVATE lapis_project_options lapis_desktop_core
+        Qt6::QuickControls2 Qt6::GuiPrivate)
+    target_compile_definitions(lapis_key_bindings_tests PRIVATE
+        LAPIS_QML_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/qml/Main.qml")
+    add_dependencies(lapis_key_bindings_tests lapis_session_service)
+    add_test(NAME key-bindings COMMAND lapis_key_bindings_tests ${lapis_gui_test_mode})
+    set_tests_properties(key-bindings PROPERTIES TIMEOUT 120 RESOURCE_LOCK "qt_gui" LABELS "screen"
+        ENVIRONMENT "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
     add_executable(lapis_switch_benchmark tests/switch_benchmark.cpp)
     target_link_libraries(lapis_switch_benchmark PRIVATE lapis_project_options lapis_desktop_core
                                                          Qt6::QuickControls2 Qt6::GuiPrivate)

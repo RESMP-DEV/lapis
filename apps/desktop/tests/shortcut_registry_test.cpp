@@ -74,6 +74,13 @@ void shortcut_registry_is_the_one_source() {
     const QStringList next_window{QStringLiteral("Meta+Shift+]")};
     const QStringList previous_window{QStringLiteral("Meta+Shift+[")};
     const QStringList open_commands{QStringLiteral("Meta+Shift+P")};
+    const QStringList toggle_visual{QStringLiteral("Meta+Shift+V")};
+    const QStringList review_requests{QStringLiteral("Meta+Shift+A")};
+    const QStringList reload_agent{QStringLiteral("Meta+Shift+R")};
+    const QStringList reload_category{QStringLiteral("Meta+Alt+R")};
+    const QStringList reload_every_agent{QStringLiteral("Meta+Alt+Shift+R")};
+    const QStringList toggle_appearance{QStringLiteral("Meta+Alt+D")};
+    const QStringList open_tools{QStringLiteral("Meta+Alt+T")};
 #else
     const QString modifier = QStringLiteral("Ctrl+Shift+");
     const QStringList reopen_agent{QStringLiteral("Ctrl+Alt+Shift+T")};
@@ -89,6 +96,14 @@ void shortcut_registry_is_the_one_source() {
     const QStringList next_window{modifier + QStringLiteral("]")};
     const QStringList previous_window{modifier + QStringLiteral("[")};
     const QStringList open_commands{modifier + QStringLiteral("P")};
+    // Without a Command key these are left to the palette and to a config.
+    const QStringList toggle_visual;
+    const QStringList review_requests;
+    const QStringList reload_agent;
+    const QStringList reload_category;
+    const QStringList reload_every_agent;
+    const QStringList toggle_appearance;
+    const QStringList open_tools;
 #endif
     struct ExpectedWindowAction {
         QString action;
@@ -110,6 +125,13 @@ void shortcut_registry_is_the_one_source() {
         // The previews strip has no key of its own, but a config may name
         // one, so the window can bind it.
         {QStringLiteral("togglePreviews"), {}},
+        {QStringLiteral("toggleVisual"), toggle_visual},
+        {QStringLiteral("requests"), review_requests},
+        {QStringLiteral("reloadTab"), reload_agent},
+        {QStringLiteral("reloadCategory"), reload_category},
+        {QStringLiteral("reloadWindow"), reload_every_agent},
+        {QStringLiteral("toggleAppearance"), toggle_appearance},
+        {QStringLiteral("openTools"), open_tools},
         {QStringLiteral("textBigger"),
          {modifier + QStringLiteral("="), modifier + QStringLiteral("+")}},
         {QStringLiteral("textSmaller"), {modifier + QStringLiteral("-")}},

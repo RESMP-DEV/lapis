@@ -549,7 +549,7 @@ ApplicationWindow {
         }
         add("newAgent", qsTr("New agent"), "newAgent", true, "", () => window.openNewAgentDialog())
         add("newCategory", qsTr("New category"), "newCategory", true, "", () => window.openCategoryDialog("add"))
-        add("openTools", qsTr("Tools"), "", toolsAvailable, qsTr("The tools pane is not available here"), () => window.openToolsDialog())
+        add("openTools", qsTr("Tools"), "openTools", toolsAvailable, qsTr("The tools pane is not available here"), () => window.openToolsDialog())
         add("toggleSidebar", sidebarExpanded ? qsTr("Hide sidebar") : qsTr("Show sidebar"), "toggleSidebar", true, "", () => window.toggleSidebar())
         add("togglePreviews", previewsEnabled ? qsTr("Hide agent previews") : qsTr("Show agent previews"), "togglePreviews", true, "", () => window.togglePreviews())
         // In the sidebar's order, into the next category after a category's last agent.
@@ -563,13 +563,13 @@ ApplicationWindow {
         add("chooseTerminal", qsTr("Terminal on another machine"), "chooseTerminal", terminalsAvailable, qsTr("Not available here"), () => window.chooseTerminal())
         const conversationFile = hasAgent && !window.visualActive && !window.visualSupported
                                  ? workspace.conversationFile(agent.agentId) : ""
-        add("toggleVisual", window.visualActive ? qsTr("Show terminal for this agent") : qsTr("Show thread for this agent"), "",
+        add("toggleVisual", window.visualActive ? qsTr("Show terminal for this agent") : qsTr("Show thread for this agent"), "toggleVisual",
             window.visualActive || window.visualSupported || conversationFile.length > 0,
             hasAgent ? (workspace.visualUnavailable(agent.agentId)
                         || qsTr("Only for a Claude Code, Codex or Antigravity agent on this Mac, or Claude Code over ssh"))
                      : needAgent,
             () => window.toggleVisual(), qsTr("visual view TUI"))
-        add("toggleAppearance", window.visualSettings.light ? qsTr("Switch to dark mode") : qsTr("Switch to light mode"), "",
+        add("toggleAppearance", window.visualSettings.light ? qsTr("Switch to dark mode") : qsTr("Switch to light mode"), "toggleAppearance",
             true, "", () => window.toggleAppearance(), qsTr("appearance theme light dark"))
         add("textBigger", qsTr("Bigger text"), "textBigger", true, "", () => window.changeTextSize(1))
         add("textSmaller", qsTr("Smaller text"), "textSmaller", true, "", () => window.changeTextSize(-1))
@@ -578,15 +578,19 @@ ApplicationWindow {
         add("restartAgent", qsTr("Restart agent"), "", stopped, qsTr("Only an ended or unreachable agent restarts"), () => workspace.restartAgent(agent.agentId))
         // A CLI rereads its settings only when it starts: these end it and
         // start it again, resuming its conversation.
-        add("reloadTab", qsTr("Reload agent"), "", hasAgent && agent.live, needAgent, () => workspace.reloadAgent(agent.agentId))
-        add("reloadCategory", qsTr("Reload category"), "", workspace.categoryAgents.length > 0, qsTr("This category has no agents"), () => workspace.reloadCategory())
-        add("reloadWindow", qsTr("Reload window"), "", workspace.agents.length > 0, qsTr("No agents are open"), () => workspace.reloadAll())
+        add("reloadTab", qsTr("Reload agent"), "reloadTab", hasAgent && agent.live, needAgent, () => workspace.reloadAgent(agent.agentId))
+        add("reloadCategory", qsTr("Reload category"), "reloadCategory", workspace.categoryAgents.length > 0, qsTr("This category has no agents"), () => workspace.reloadCategory())
+        add("reloadWindow", qsTr("Reload window"), "reloadWindow", workspace.agents.length > 0, qsTr("No agents are open"), () => workspace.reloadAll())
         add("nextCategory", qsTr("Next category"), "nextCategory", workspace.categories.length > 1, qsTr("Add another category first"), () => workspace.nextCategory())
         add("previousCategory", qsTr("Previous category"), "previousCategory", workspace.categories.length > 1, qsTr("Add another category first"), () => workspace.nextCategory(-1))
         for (let i = 0; i < Math.min(9, workspace.categories.length); ++i) {
             const category = workspace.categories[i]
             add("category" + (i + 1), qsTr("Switch category: %1").arg(category.name), "category" + (i + 1), true, "", () => workspace.selectCategory(category.id))
         }
+        // Every agent, to go to one by its name or its folder from here.
+        for (const other of workspace.agents)
+            add("agent:" + other.agentId, qsTr("Go to %1").arg(other.title), "", !hasAgent || other.agentId !== agent.agentId,
+                qsTr("Already shown"), () => workspace.selectAgent(other.agentId), other.directory)
         add("renameCategory", qsTr("Rename category"), "", true, "", () => window.openCategoryDialog("rename"))
         add("removeCategory", qsTr("Remove category"), "", window.canRemoveActiveCategory(), qsTr("Move its agents first; keep at least one category"), () => window.removeActiveCategory())
         add("renameAgent", qsTr("Rename agent"), "", hasAgent, needAgent, () => window.openRenameDialog())
@@ -596,7 +600,7 @@ ApplicationWindow {
             if (category.id !== workspace.activeCategoryId)
                 add("move:" + category.id, qsTr("Move agent to %1").arg(category.name), "", hasAgent, needAgent, () => workspace.moveAgent(agent.agentId, category.id))
         }
-        add("requests", qsTr("Review requests"), "", hasAgent && agent.attentionCount > 0, qsTr("No pending requests"), () => window.openAttentionDialog())
+        add("requests", qsTr("Review requests"), "requests", hasAgent && agent.attentionCount > 0, qsTr("No pending requests"), () => window.openAttentionDialog())
         add("older", qsTr("Browse older history"), "", hasAgent && agent.live && agent.connectionState === "ready" && !agent.historyRequestPending, qsTr("Connect the agent and wait for pending history"), () => agent.olderHistory())
         add("newer", qsTr("Browse newer history"), "", hasAgent && agent.historyActive && !agent.historyRequestPending, qsTr("Open archived history first"), () => agent.newerHistory())
         add("live", qsTr("Return to live output"), "", hasAgent && agent.historyActive, qsTr("Already showing live output"), () => agent.returnToLive())
@@ -1728,6 +1732,13 @@ ApplicationWindow {
     ActionShortcut { action: "resumeConversation"; onActivated: window.openResumeDialog() }
     ActionShortcut { action: "toggleTerminal"; onActivated: window.toggleTerminal() }
     ActionShortcut { action: "chooseTerminal"; onActivated: window.chooseTerminal() }
+    ActionShortcut { action: "toggleVisual"; onActivated: window.runCommand("toggleVisual") }
+    ActionShortcut { action: "requests"; onActivated: window.runCommand("requests") }
+    ActionShortcut { action: "reloadTab"; onActivated: window.runCommand("reloadTab") }
+    ActionShortcut { action: "reloadCategory"; onActivated: window.runCommand("reloadCategory") }
+    ActionShortcut { action: "reloadWindow"; onActivated: window.runCommand("reloadWindow") }
+    ActionShortcut { action: "toggleAppearance"; onActivated: window.runCommand("toggleAppearance") }
+    ActionShortcut { action: "openTools"; onActivated: window.runCommand("openTools") }
     // What a drag carries, under the pointer. Drop targets read its keys:
     // agents for the strip and the rail; a category for the rail.
     Rectangle {

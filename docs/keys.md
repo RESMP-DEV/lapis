@@ -3,7 +3,10 @@
 These are the macOS defaults. On Linux the window's own keys use Control-Shift
 in place of Command; the terminal's and the thread's keys keep Meta and list a
 Control chord beside it, and closing or minimizing the window stays unbound
-because there is no dock to bring a closed window back.
+because there is no dock to bring a closed window back. Seven keys are the
+Mac's alone, since their chords are the terminal's elsewhere: Command-Shift-V,
+Command-Shift-A, Command-Shift-R, Command-Option-R, Command-Option-Shift-R,
+Command-Option-D and Command-Option-T.
 Every binding can be changed in [config](config.md), and Settings lists them
 all under Keys. Terminal Control chords stay with the agent.
 
@@ -19,6 +22,12 @@ all under Keys. Terminal Control chords stay with the agent.
 | Command-1 to 9 | Go to one of the first nine categories |
 | Command-] / [, Command-Shift-J / K, Command-Shift-Up / Down, Command-Option-Left / Right | Next or previous category |
 | Command-Shift-[ / ] | Previous or next agent in the sidebar's order, on into the neighbouring category (empty ones are passed over) and around |
+| Command-Shift-P, then a few letters | Commands lists every agent: **Go to …** takes the stage to the one whose name or folder you typed |
+| Command-Shift-V | Show the thread, or the terminal, for this agent |
+| Command-Shift-A | Review this agent's requests |
+| Command-Shift-R | Reload this agent: its CLI starts again and resumes its conversation |
+| Command-Option-R | Reload every agent in this category, the same way |
+| Command-Option-Shift-R | Reload every agent |
 
 ## Stage
 
@@ -65,6 +74,8 @@ These are the thread's own keys and are not configurable. See
 | Keys | Does |
 | --- | --- |
 | Command-Shift-P | Commands |
+| Command-Option-D | Dark or light |
+| Command-Option-T | Tools |
 | Command-comma | Settings |
 | Command-R | Reload `lapis.json` |
 | No key by default | Show or hide the agent previews (`togglePreviews`; bind it in [config](config.md)) |
