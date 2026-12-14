@@ -51,6 +51,21 @@ it again mid-slide turns it back, and with reduced motion it changes at once.
 The agent's terminal keeps its size during the slide and is resized once when
 it ends.
 
+The navigation can sit across the top of the window instead, as tabs do:
+choose Top for **Category sidebar on the** in Settings, or **Sidebar at the
+top** in Commands. The bar holds the same navigation in one row: **Needs
+you**, **New agent** and **Commands**, then each category's name followed by
+its agents in the sidebar's order, then **+** for a new category. A click, a
+right-click, Command- and Shift-click, and dragging an agent onto a category
+or a category before another all work as they do in the sidebar, and the
+agent on the stage is the lit one. The stage keeps the window's whole width
+under the bar. A row longer than the window scrolls along its length with a
+trackpad or a mouse wheel, keeping the agent on the stage in view; the bar's
+buttons scroll with it, and their keys, shown beside them, still work.
+Command-B and a window too narrow for the sidebar hide the bar as they hide
+the sidebar, and the title line over the stage returns. The choice is saved
+as `sidebarPosition` ([config](config.md#the-rest)).
+
 The strip of live previews under the stage is off unless you turn it on with
 **Show agent previews** in Commands (or `previewsVisible` in
 [config](config.md#the-rest)). It shows each of the category's agents as a

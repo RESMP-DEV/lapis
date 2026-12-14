@@ -38,8 +38,9 @@ updates. See
   folder you are in the same way.
   [Agents](docs/agents.md)
 - **Categories** group agents. The sidebar lists each category, in its colour,
-  with its agents under it; click one, or step through them all with
-  Command-Shift-[ and ], to show it on the stage. A strip of live previews under
+  with its agents under it; it sits on the left or across the top, your choice
+  in Settings. Click one, or step through them all with Command-Shift-[ and ],
+  to show it on the stage. A strip of live previews under
   the stage is there if you turn it on.
   [Workspace](docs/workspace.md)
 - **See what needs you**: agents and categories are marked until you look, and with

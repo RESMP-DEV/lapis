@@ -206,6 +206,15 @@ ApplicationWindow {
     // its sidebar row gives it; the active category's name with no agent.
     readonly property bool stageTitleShown: narrow || !sidebarExpanded
     readonly property int stageTitleHeight: Math.round(chromeFont * 1.8)
+    // Where the navigation sits: the sidebar beside the stage, or a bar
+    // across the top of the window. A saved preference; others want the top.
+    readonly property bool sidebarAtTop: config.sidebarPosition === "top"
+    // The bar: one row of the sidebar's controls, with this room above and
+    // below them.
+    readonly property int topBarHeight: tabHeight + 2 * Math.round(sidebarInset * 0.6)
+    // What the stage's top starts under while the navigation is shown: the
+    // window's top margin beside the sidebar, the bar, its margin and a gap.
+    readonly property int stageTop: sidebarAtTop ? topBarHeight + 14 : 8
     // How far the sidebar is in: 0 hidden, 1 shown. A toggle while running
     // slides it in from the window's left edge (the stage's edge, the title
     // line and the stage's top ease with it); it reverses from where it is
@@ -381,6 +390,12 @@ ApplicationWindow {
         if (!config.setSidebarVisible(on))
             sidebarSlideArmed = armed
     }
+    // Commands moves the navigation to the other side; Settings writes the
+    // config itself.
+    function setSidebarPosition(position) {
+        if (!interactionArmed) return
+        config.setSidebarPosition(position)
+    }
     function togglePreviews() {
         if (!interactionArmed) return
         config.setPreviewsVisible(!previewsEnabled)
@@ -551,6 +566,8 @@ ApplicationWindow {
         add("newCategory", qsTr("New category"), "newCategory", true, "", () => window.openCategoryDialog("add"))
         add("openTools", qsTr("Tools"), "openTools", toolsAvailable, qsTr("The tools pane is not available here"), () => window.openToolsDialog())
         add("toggleSidebar", sidebarExpanded ? qsTr("Hide sidebar") : qsTr("Show sidebar"), "toggleSidebar", true, "", () => window.toggleSidebar())
+        add("sidebarPosition", sidebarAtTop ? qsTr("Sidebar on the left") : qsTr("Sidebar at the top"), "", true, "",
+            () => window.setSidebarPosition(sidebarAtTop ? "left" : "top"), qsTr("navigation rail position top left"))
         add("togglePreviews", previewsEnabled ? qsTr("Hide agent previews") : qsTr("Show agent previews"), "togglePreviews", true, "", () => window.togglePreviews())
         // In the sidebar's order, into the next category after a category's last agent.
         const another = workspace.agents.length > (hasAgent ? 1 : 0)
@@ -1678,45 +1695,6 @@ ApplicationWindow {
         autoRepeat: false
         onActivated: window.closeInFront()
     }
-    // A press that clicks, or once it moves a few pixels, drags. One mouse
-    // area rather than a TapHandler and DragHandler pair, which inside the
-    // strip's list lost clicks.
-    component DragOrClick: MouseArea {
-        id: area
-        signal tapped(int modifiers)
-        signal dragStarted(point scenePosition)
-        signal dragMoved(point scenePosition)
-        signal dragEnded()
-        property point pressedAt
-        property bool dragging: false
-        acceptedButtons: Qt.LeftButton
-        preventStealing: true
-        onPressed: function(mouse) {
-            pressedAt = Qt.point(mouse.x, mouse.y)
-            dragging = false
-        }
-        onPositionChanged: function(mouse) {
-            const scene = area.mapToItem(null, mouse.x, mouse.y)
-            if (!dragging && Math.hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) >= 8) {
-                dragging = true
-                dragStarted(scene)
-            }
-            if (dragging)
-                dragMoved(scene)
-        }
-        onReleased: function(mouse) {
-            if (dragging) {
-                dragging = false
-                dragEnded()
-            } else {
-                tapped(mouse.modifiers)
-            }
-        }
-        onCanceled: if (dragging) {
-                        dragging = false
-                        dragEnded()
-                    }
-    }
     component ActionShortcut: Shortcut {
         required property string action
         objectName: action + "Shortcut"
@@ -1943,53 +1921,6 @@ ApplicationWindow {
         ColorAnimation { duration: window.colorDuration; easing.type: Easing.OutCubic }
     }
 
-    component StatusMark: Item {
-        id: mark
-
-        required property string kind
-        // Drawn this many pixels across; it grows with the text beside it.
-        property int size: 8
-        readonly property string shape: window.statusShape(kind)
-        // Status marks live in the chrome beside the stage (sidebar, strip).
-        readonly property color tone: window.statusTone(kind, window.chrome)
-        readonly property real stroke: Math.max(1.5, size / 6)
-
-        implicitWidth: size
-        implicitHeight: size
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "dot" || mark.shape === "ring" || mark.shape === "square"
-                     || mark.shape === "box"
-            width: mark.size
-            height: mark.size
-            radius: mark.shape === "dot" || mark.shape === "ring" ? mark.size / 2 : 0
-            antialiasing: true
-            color: mark.shape === "dot" || mark.shape === "square" ? mark.tone : "transparent"
-            border.width: mark.shape === "ring" || mark.shape === "box" ? mark.stroke : 0
-            border.color: mark.tone
-            ColorEase on color {}
-            ColorEase on border.color {}
-        }
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "diamond"
-            width: Math.round(mark.size * 0.82)
-            height: width
-            rotation: 45
-            antialiasing: true
-            color: mark.tone
-            ColorEase on color {}
-        }
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "dash"
-            width: mark.size
-            height: Math.max(2, Math.round(mark.stroke))
-            color: mark.tone
-            ColorEase on color {}
-        }
-    }
-
     component FormField: TextField {
         id: field
 
@@ -2126,6 +2057,7 @@ ApplicationWindow {
         visual: window.visualSettings
         visualSize: visualView.fontSize
         sidebarVisible: config.sidebarVisible
+        sidebarPosition: config.sidebarPosition
         previewsVisible: config.previewsVisible
         scrollToBottomOnTyping: config.scrollToBottomOnTyping
         values: config.settings
@@ -2137,6 +2069,7 @@ ApplicationWindow {
         onVisualChosen: function(key, value) { config.setVisual(key, value) }
         onAppearanceChosen: function(mode) { config.setAppearance(mode) }
         onSidebarChosen: function(on) { window.showSidebar(on) }
+        onSidebarPositionChosen: function(position) { config.setSidebarPosition(position) }
         onPreviewsChosen: function(on) { config.setPreviewsVisible(on) }
         onScrollChosen: function(on) { config.setScrollToBottomOnTyping(on) }
         onSettingChosen: function(path, value) { config.setSetting(path, value) }
@@ -2932,6 +2865,7 @@ ApplicationWindow {
             window.keyboardOwnershipReady()
             agentTabs.revealFocused()
             categoryRailBinding.revealActive()
+            navigationBar.revealActive()
 
             if (!window.inputBlocked)
                 app.deferTerminalFocus()
@@ -2941,6 +2875,7 @@ ApplicationWindow {
         }
         function onCategoryChanged() {
             categoryRailBinding.revealActive()
+            navigationBar.revealActive()
             agentTabs.revealFocused()
         }
     }
@@ -2960,8 +2895,10 @@ ApplicationWindow {
     Item {
         id: stageTitle
         objectName: "stageTitle"
-        // It fades out as the sidebar slides in, and back as it leaves.
-        visible: window.sidebarReveal < 1 && window.stageTitleText.length > 0
+        // It fades out as the sidebar slides in, and back as it leaves. With
+        // the bar across the top it gives way to the bar entirely.
+        visible: window.sidebarReveal < 1 && (!window.sidebarAtTop || window.sidebarReveal === 0) &&
+                 window.stageTitleText.length > 0
         opacity: 1 - window.sidebarReveal
         x: 8
         width: window.width - 16
@@ -2987,6 +2924,7 @@ ApplicationWindow {
             }
             // The agent's own status, as the sidebar draws it.
             StatusMark {
+                windowController: window
                 id: stageTitleStatus
                 objectName: "stageTitleStatus"
                 anchors.verticalCenter: parent.verticalCenter
@@ -3083,23 +3021,66 @@ ApplicationWindow {
         }
     }
 
+    // With the navigation at the top of the window, the same groups in a bar
+    // over the stage. It slides down from the window's top edge as the
+    // sidebar slides in from its left; the stage's top follows it.
+    TopBar {
+        id: navigationBar
+        visible: window.sidebarAtTop && window.sidebarReveal > 0
+        x: 8
+        width: window.width - 16
+        height: window.topBarHeight
+        y: Math.round(-height + (height + 8) * window.sidebarReveal)
+        opacity: window.sidebarReveal
+
+        agentMenu: agentMenu
+        categoryMenu: categoryMenu
+        chrome: window.chrome
+        chromeRadius: window.chromeRadius
+        colorMotion: window.colorMotion
+        colorDuration: window.colorDuration
+        monoFamily: window.monoFamily
+        tabHeight: window.tabHeight
+        sidebarFont: window.sidebarFont
+        sidebarReadout: window.sidebarReadout
+        sidebarInset: window.sidebarInset
+        statusMarkSize: window.statusMarkSize
+        sidebarReveal: window.sidebarReveal
+        interactionArmed: window.interactionArmed
+        shownGroups: window.shownGroups
+        emptyGroup: window.emptyGroup
+        needsYouCount: window.needsYouCount
+        waitingOnly: window.waitingOnly
+        draggedAgents: window.draggedAgents
+        dragSource: window.dragSource
+        draggedCategory: window.draggedCategory
+        activeCategoryId: workspace.activeCategoryId
+        focusedAgent: workspace.focusedAgent
+        windowController: window
+        workspaceModel: workspace
+        appController: app
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.margins: 8
-        // The stage starts under the agent's title when the sidebar is hidden.
+        // The stage starts under the agent's title when the navigation is
+        // hidden, flush with the window's top beside the sidebar, and under
+        // the bar and its gap when the bar is across the top.
         anchors.topMargin: Math.round(window.stageTitleHeight
-                                      + (8 - window.stageTitleHeight) * window.sidebarReveal)
+                                      + (window.stageTop - window.stageTitleHeight) * window.sidebarReveal)
         // The gap lives in the sidebar's slot, so a hidden sidebar leaves
         // none behind.
         spacing: 0
 
         // The room the sidebar takes, with the gap after it: it eases between
-        // none and the full width while the sidebar slides.
+        // none and the full width while the sidebar slides. With the bar
+        // across the top it takes none.
         Item {
             id: sidebarSlot
             objectName: "sidebarSlot"
-            visible: window.sidebarReveal > 0
-            Layout.preferredWidth: Math.round((window.railWidth + 8) * window.sidebarReveal)
+            visible: window.sidebarReveal > 0 && !window.sidebarAtTop
+            Layout.preferredWidth: Math.round((window.railWidth + 8) * window.sidebarReveal) * (window.sidebarAtTop ? 0 : 1)
             Layout.maximumWidth: Layout.preferredWidth
             Layout.fillHeight: true
         }
@@ -3109,6 +3090,7 @@ ApplicationWindow {
         Sidebar {
             id: categoryRailBinding
             parent: sidebarSlot
+            visible: !window.sidebarAtTop
             x: sidebarSlot.width - 8 - width
             width: window.railWidth
             height: sidebarSlot.height
@@ -4208,6 +4190,7 @@ ApplicationWindow {
                             Layout.preferredHeight: 12
                         }
                         StatusMark {
+                            windowController: window
                             objectName: "statusMark_" + agentTab.modelData.agentId
                             kind: agentTab.modelData.statusKind
                             size: window.statusMarkSize

@@ -114,6 +114,9 @@ class Config final : public QObject {
     Q_PROPERTY(bool sidebarVisible READ sidebarVisible NOTIFY changed)
     // The strip of live agent previews under the stage.
     Q_PROPERTY(bool previewsVisible READ previewsVisible NOTIFY changed)
+    // Where the navigation sits: "left", a sidebar beside the stage, or
+    // "top", a bar across the top of the window.
+    Q_PROPERTY(QString sidebarPosition READ sidebarPosition NOTIFY changed)
     Q_PROPERTY(QString diagnostic READ diagnostic NOTIFY diagnosticChanged)
     Q_PROPERTY(QString sourcePath READ sourcePath NOTIFY changed)
     Q_PROPERTY(QVariantMap shortcutBindings READ shortcutBindings NOTIFY changed)
@@ -204,6 +207,9 @@ class Config final : public QObject {
     [[nodiscard]] bool sidebarVisible() const { return sidebar_visible_; }
     Q_INVOKABLE bool setPreviewsVisible(bool visible);
     [[nodiscard]] bool previewsVisible() const { return previews_visible_; }
+    // "left" or "top"; anything else is refused without touching state.
+    Q_INVOKABLE bool setSidebarPosition(const QString& position);
+    [[nodiscard]] const QString& sidebarPosition() const { return sidebar_position_; }
     // Terminal font changes apply live and are written immediately. A value
     // that cannot be saved is rolled back so the window matches the file.
     Q_INVOKABLE bool setTerminalFontFamily(const QString& family);
@@ -334,6 +340,7 @@ class Config final : public QObject {
     bool file_backed_{true};
     bool sidebar_visible_{true};
     bool previews_visible_{false};
+    QString sidebar_position_{QStringLiteral("left")};
     bool finish_sound_{true};
     QString alert_sound_file_;
     QString finish_sound_file_;

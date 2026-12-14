@@ -444,6 +444,7 @@ void Config::apply_defaults() {
     }
     sidebar_visible_ = true;
     previews_visible_ = false;
+    sidebar_position_ = QStringLiteral("left");
     finish_sound_ = true;
     alert_sound_file_.clear();
     finish_sound_file_.clear();
@@ -517,6 +518,12 @@ bool Config::load() {
     // The sidebar navigates; the strip of live previews is opt-in. A file
     // that already says either way keeps its choice.
     previews_visible_ = root.value(QStringLiteral("previewsVisible")).toBool(false);
+    // The navigation sits beside the stage unless the file puts it across the
+    // top of the window; any other value reads as the built-in side.
+    sidebar_position_ =
+        root.value(QStringLiteral("sidebarPosition")).toString() == QLatin1String("top")
+            ? QStringLiteral("top")
+            : QStringLiteral("left");
     scroll_to_bottom_on_typing_ = root.value(QStringLiteral("scrollToBottomOnTyping")).toBool(true);
     const QJsonObject keys = root.value(QStringLiteral("keybindings")).toObject();
     int applied = 0;
@@ -1020,6 +1027,7 @@ QVariantMap Config::defaults() {
     values.insert(QStringLiteral("density"), built_in.densityName());
     values.insert(QStringLiteral("sidebarVisible"), built_in.sidebarVisible());
     values.insert(QStringLiteral("previewsVisible"), built_in.previewsVisible());
+    values.insert(QStringLiteral("sidebarPosition"), built_in.sidebarPosition());
     values.insert(QStringLiteral("terminalFont.family"), built_in.terminalFontFamily());
     values.insert(QStringLiteral("terminalFont.size"), built_in.terminalFontSize());
     values.insert(QStringLiteral("alerts.finished"), built_in.finishSound());
@@ -1348,6 +1356,7 @@ bool Config::persist() {
     root.insert(QStringLiteral("density"), densityName());
     root.insert(QStringLiteral("sidebarVisible"), sidebar_visible_);
     root.insert(QStringLiteral("previewsVisible"), previews_visible_);
+    root.insert(QStringLiteral("sidebarPosition"), sidebar_position_);
     root.insert(QStringLiteral("scrollToBottomOnTyping"), scroll_to_bottom_on_typing_);
     // A malformed hand-written value must survive an unrelated appearance save.
     if (root.contains(QStringLiteral("terminalFont")) &&

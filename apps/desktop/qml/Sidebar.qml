@@ -68,42 +68,6 @@ Rectangle {
     function selectAgent(id) { return root.windowController.selectAgent(id) }
     function deferTerminalFocus() { return root.appController.deferTerminalFocus() }
     component PlainText: Text { textFormat: Text.PlainText }
-    component DragOrClick: MouseArea {
-        id: area
-        signal tapped(int modifiers)
-        signal dragStarted(point scenePosition)
-        signal dragMoved(point scenePosition)
-        signal dragEnded()
-        property point pressedAt
-        property bool dragging: false
-        acceptedButtons: Qt.LeftButton
-        preventStealing: true
-        onPressed: function(mouse) {
-            pressedAt = Qt.point(mouse.x, mouse.y)
-            dragging = false
-        }
-        onPositionChanged: function(mouse) {
-            const scene = area.mapToItem(null, mouse.x, mouse.y)
-            if (!dragging && Math.hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) >= 8) {
-                dragging = true
-                dragStarted(scene)
-            }
-            if (dragging)
-                dragMoved(scene)
-        }
-        onReleased: function(mouse) {
-            if (dragging) {
-                dragging = false
-                dragEnded()
-            } else {
-                tapped(mouse.modifiers)
-            }
-        }
-        onCanceled: if (dragging) {
-                        dragging = false
-                        dragEnded()
-                    }
-    }
     component ColorEase: Behavior {
         enabled: root.colorMotion
         ColorAnimation { duration: root.colorDuration; easing.type: Easing.OutCubic }
@@ -155,52 +119,6 @@ Rectangle {
                     Layout.alignment: Qt.AlignVCenter
                 }
             }
-        }
-    }
-    component StatusMark: Item {
-        id: mark
-
-        required property string kind
-        // Drawn this many pixels across; it grows with the text beside it.
-        property int size: 8
-        readonly property string shape: root.statusShape(kind)
-        // Status marks live in the chrome beside the stage (sidebar, strip).
-        readonly property color tone: root.statusTone(kind, root.chrome)
-        readonly property real stroke: Math.max(1.5, size / 6)
-
-        implicitWidth: size
-        implicitHeight: size
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "dot" || mark.shape === "ring" || mark.shape === "square"
-                     || mark.shape === "box"
-            width: mark.size
-            height: mark.size
-            radius: mark.shape === "dot" || mark.shape === "ring" ? mark.size / 2 : 0
-            antialiasing: true
-            color: mark.shape === "dot" || mark.shape === "square" ? mark.tone : "transparent"
-            border.width: mark.shape === "ring" || mark.shape === "box" ? mark.stroke : 0
-            border.color: mark.tone
-            ColorEase on color {}
-            ColorEase on border.color {}
-        }
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "diamond"
-            width: Math.round(mark.size * 0.82)
-            height: width
-            rotation: 45
-            antialiasing: true
-            color: mark.tone
-            ColorEase on color {}
-        }
-        Rectangle {
-            anchors.centerIn: parent
-            visible: mark.shape === "dash"
-            width: mark.size
-            height: Math.max(2, Math.round(mark.stroke))
-            color: mark.tone
-            ColorEase on color {}
         }
     }
             width: root.railWidth
@@ -580,6 +498,7 @@ Rectangle {
                                                 verticalAlignment: Text.AlignVCenter
                                             }
                                             StatusMark {
+                                                windowController: root.windowController
                                                 id: rowMark
                                                 objectName: "sidebarStatus_" + agentRow.agentId
                                                 kind: agentRow.agent ? agentRow.agent.statusKind : "unknown"

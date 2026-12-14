@@ -45,6 +45,8 @@ Dialog {
     property var visual: ({})
     property int visualSize: 15
     property bool sidebarVisible: true
+    // "left": beside the stage; "top": a bar across the top of the window.
+    property string sidebarPosition: "left"
     property bool previewsVisible: true
     property bool scrollToBottomOnTyping: true
     // Config.settings (new agents, guesses, the log, Tab) and Config.defaults().
@@ -73,6 +75,7 @@ Dialog {
     signal chimePlayed(bool needsYou)
     signal appearanceChosen(string mode)
     signal sidebarChosen(bool on)
+    signal sidebarPositionChosen(string position)
     signal previewsChosen(bool on)
     signal scrollChosen(bool on)
     // A Config.setSetting path and its value.
@@ -431,74 +434,6 @@ Dialog {
         Layout.topMargin: 8
     }
 
-    // Window or thread themes as small swatches.
-    component ThemeGrid: GridLayout {
-        id: grid
-        property var choices: []
-        property string selected: ""
-        property string prefix: "theme-"
-        // Thread themes carry background/raised/text/accent; window themes
-        // surface/card/text/focusedBorder.
-        property bool thread: false
-        signal picked(string name)
-        columns: Math.max(2, Math.floor(width / 120))
-        columnSpacing: 6
-        rowSpacing: 6
-        Layout.fillWidth: true
-        Repeater {
-            model: grid.choices
-            delegate: Button {
-                id: swatch
-                required property var modelData
-                readonly property bool marked: modelData.name === grid.selected
-                objectName: grid.prefix + modelData.name
-                Layout.fillWidth: true
-                Layout.maximumWidth: 180
-                implicitHeight: Math.max(54, settings.uiFont * 4)
-                focusPolicy: Qt.TabFocus
-                padding: 0
-                hoverEnabled: true
-                Accessible.name: modelData.label
-                onClicked: grid.picked(modelData.name)
-                background: Rectangle {
-                    radius: grid.thread ? 8 : settings.chromeRadius
-                    color: grid.thread ? swatch.modelData.background
-                                       : swatch.hovered ? swatch.modelData.hoveredCard : swatch.modelData.card
-                    border.width: swatch.marked || swatch.visualFocus ? 2 : 1
-                    border.color: swatch.marked || swatch.visualFocus ? settings.paletteAccent
-                                  : swatch.hovered ? settings.paletteMuted
-                                  : grid.thread ? swatch.modelData.border : swatch.modelData.border
-                    Rectangle {
-                        x: parent.width - width - 8; y: 8
-                        width: parent.width * 0.4; height: 8; radius: 4
-                        color: grid.thread ? swatch.modelData.raised : swatch.modelData.surface
-                    }
-                    Rectangle {
-                        x: 8; y: 20
-                        width: parent.width * 0.55; height: 3; radius: 1.5
-                        color: swatch.modelData.text
-                        opacity: 0.85
-                    }
-                    Rectangle {
-                        x: 8; y: 27
-                        width: parent.width * 0.3; height: 3; radius: 1.5
-                        color: grid.thread ? swatch.modelData.accent : swatch.modelData.focusedBorder
-                    }
-                    PlainLabel {
-                        x: 8
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 5
-                        width: parent.width - 16
-                        text: swatch.modelData.label
-                        color: swatch.modelData.text
-                        font.pixelSize: Math.max(11, settings.uiFont - 2)
-                        elide: Text.ElideRight
-                    }
-                }
-            }
-        }
-    }
-
     readonly property var modeChoices: [
         { id: "light", label: qsTr("Light") },
         { id: "dark", label: qsTr("Dark") },
@@ -711,6 +646,19 @@ Dialog {
                     }
                     SettingRow {
                         section: "general"
+                        label: qsTr("Category sidebar on the")
+                        keywords: "left top position rail navigation"
+                        modified: settings.sidebarPosition !== settings.defaults.sidebarPosition
+                        onReset: settings.sidebarPositionChosen(settings.defaults.sidebarPosition)
+                        Segmented {
+                            prefix: "sidebarPosition-"
+                            choices: [{ id: "left", label: qsTr("Left") }, { id: "top", label: qsTr("Top") }]
+                            selected: settings.sidebarPosition
+                            onPicked: id => settings.sidebarPositionChosen(id)
+                        }
+                    }
+                    SettingRow {
+                        section: "general"
                         label: qsTr("Show agent previews under the stage")
                         keywords: "strip cards"
                         modified: settings.previewsVisible !== settings.defaults.previewsVisible
@@ -806,6 +754,7 @@ Dialog {
                         onReset: settings.themeChosen(settings.lightShown ? settings.defaults["visual.lightWindowTheme"]
                                                                           : settings.defaults["visual.darkWindowTheme"])
                         ThemeGrid {
+                            settings: settings
                             choices: settings.windowThemes
                             selected: settings.currentTheme
                             onPicked: name => settings.themeChosen(name)
@@ -816,6 +765,7 @@ Dialog {
                             font.pixelSize: settings.helpFont
                         }
                         ThemeGrid {
+                            settings: settings
                             choices: settings.otherWindowThemes
                             selected: settings.currentTheme
                             onPicked: name => settings.themeChosen(name)
@@ -852,6 +802,7 @@ Dialog {
                         onReset: settings.visualChosen("theme", settings.lightShown ? settings.defaults["visual.lightTheme"]
                                                                                     : settings.defaults["visual.darkTheme"])
                         ThemeGrid {
+                            settings: settings
                             objectName: "visualThemes"
                             thread: true
                             prefix: "visualTheme-"
@@ -865,6 +816,7 @@ Dialog {
                             font.pixelSize: settings.helpFont
                         }
                         ThemeGrid {
+                            settings: settings
                             thread: true
                             prefix: "visualTheme-"
                             choices: settings.otherThreadThemes
