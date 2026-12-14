@@ -84,6 +84,18 @@ namespace {
     const QStringList next_window{QStringLiteral("Meta+Shift+]")};
     const QStringList previous_window{QStringLiteral("Meta+Shift+[")};
     const QStringList open_commands{QStringLiteral("Meta+Shift+P")};
+    // What the Commands palette alone reached. Command-Shift-V is the thread
+    // or the terminal for the agent in front, Command-Shift-A its requests,
+    // Command-Shift-R a reload of it; Command-Option widens the reload to the
+    // category and to every agent, and names D for dark or light and T for
+    // the tools pane.
+    const QStringList toggle_visual{QStringLiteral("Meta+Shift+V")};
+    const QStringList review_requests{QStringLiteral("Meta+Shift+A")};
+    const QStringList reload_agent{QStringLiteral("Meta+Shift+R")};
+    const QStringList reload_category{QStringLiteral("Meta+Alt+R")};
+    const QStringList reload_every_agent{QStringLiteral("Meta+Alt+Shift+R")};
+    const QStringList toggle_appearance{QStringLiteral("Meta+Alt+D")};
+    const QStringList open_tools{QStringLiteral("Meta+Alt+T")};
 #else
     const QStringList reopen_agent{QStringLiteral("Ctrl+Alt+Shift+T")};
     const QStringList close_agent{modifier + QStringLiteral("W")};
@@ -100,6 +112,15 @@ namespace {
     const QStringList next_window{modifier + QStringLiteral("]")};
     const QStringList previous_window{modifier + QStringLiteral("[")};
     const QStringList open_commands{modifier + QStringLiteral("P")};
+    // Without a Command key these chords are the terminal's or the program's:
+    // the Commands palette reaches them, and a config may name one.
+    const QStringList toggle_visual;
+    const QStringList review_requests;
+    const QStringList reload_agent;
+    const QStringList reload_category;
+    const QStringList reload_every_agent;
+    const QStringList toggle_appearance;
+    const QStringList open_tools;
 #endif
     // As in a browser, Command-W closes what is in front (the side
     // terminal's panel, else the focused agent) and Command-Shift-W closes
@@ -151,6 +172,24 @@ namespace {
             QStringLiteral("Show or hide the agent previews"),
             ShortcutScope::Window,
             {}});
+    // The agent in front, and what it needs.
+    window({QStringLiteral("toggleVisual"),
+            QStringLiteral("Thread or terminal for the agent in front"), ShortcutScope::Window,
+            toggle_visual});
+    window({QStringLiteral("requests"), QStringLiteral("Review the agent's requests"),
+            ShortcutScope::Window, review_requests});
+    // A CLI rereads its settings only when it starts: these end and start
+    // again the agent, its category, or every one, each resuming its conversation.
+    window({QStringLiteral("reloadTab"), QStringLiteral("Reload the agent in front"),
+            ShortcutScope::Window, reload_agent});
+    window({QStringLiteral("reloadCategory"), QStringLiteral("Reload this category's agents"),
+            ShortcutScope::Window, reload_category});
+    window({QStringLiteral("reloadWindow"), QStringLiteral("Reload every agent"),
+            ShortcutScope::Window, reload_every_agent});
+    window({QStringLiteral("toggleAppearance"), QStringLiteral("Dark or light"),
+            ShortcutScope::Window, toggle_appearance});
+    window(
+        {QStringLiteral("openTools"), QStringLiteral("Tools"), ShortcutScope::Window, open_tools});
     // Text size.
     window({QStringLiteral("textBigger"),
             QStringLiteral("Bigger text"),
