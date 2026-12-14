@@ -41,7 +41,7 @@ add_library(lapis_desktop_core STATIC
     src/harness_models.cpp src/harness_models.hpp
     src/attention_view.cpp
     src/workspace_environment.cpp
-    src/config.cpp src/config.hpp src/config_agents.cpp
+    src/config.cpp src/config.hpp src/config_agents.cpp src/config_layout.cpp
     src/folder_search.cpp src/folder_search.hpp
     src/entry.cpp src/entry.hpp
     src/shortcut_registry.cpp src/shortcut_registry.hpp
@@ -117,7 +117,7 @@ if(APPLE)
     target_link_libraries(lapis_desktop PRIVATE "-framework AppKit")
 endif()
 target_link_libraries(lapis_desktop PRIVATE lapis_project_options lapis_desktop_core Qt6::QuickControls2)
-qt_add_resources(lapis_desktop desktop_qml PREFIX "/" FILES qml/Main.qml qml/Sidebar.qml qml/Settings.qml qml/KeysPage.qml qml/AttentionDialog.qml qml/Commands.qml qml/AgentMark.qml qml/Resume.qml qml/Tools.qml qml/Transcript.qml qml/TranscriptMedia.qml qml/MediaPlayback.qml qml/SettingsPreview.qml qml/ViewKnob.qml qml/DragOrClick.qml qml/StatusMark.qml qml/ThemeGrid.qml)
+qt_add_resources(lapis_desktop desktop_qml PREFIX "/" FILES qml/Main.qml qml/Sidebar.qml qml/Settings.qml qml/KeysPage.qml qml/AttentionDialog.qml qml/Commands.qml qml/AgentMark.qml qml/Resume.qml qml/Tools.qml qml/Transcript.qml qml/TranscriptMedia.qml qml/MediaPlayback.qml qml/SettingsPreview.qml qml/ViewKnob.qml qml/DragOrClick.qml qml/StatusMark.qml qml/ThemeGrid.qml qml/TopBar.qml)
 # A development bundle has its own identity, so macOS never mistakes it for
 # the installed app: `open` would otherwise bring the installed lapis forward,
 # and the two would share notification and preference state.
@@ -457,6 +457,24 @@ if(BUILD_TESTING)
     add_dependencies(lapis_folder_step_tests lapis_session_service lapis_desktop)
     add_test(NAME folder-step-ui COMMAND lapis_folder_step_tests ${lapis_gui_test_mode})
     set_tests_properties(folder-step-ui PROPERTIES TIMEOUT 120 RESOURCE_LOCK "qt_gui" LABELS "screen"
+        ENVIRONMENT "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
+    # The navigation at the top of the window: where lapis.json puts the
+    # sidebar is read and saved; the production QML over a workspace with the
+    # bar across the top (fixture agents, so nothing starts); and two live
+    # Shells in it.
+    add_executable(lapis_sidebar_position_tests tests/sidebar_position_test.cpp)
+    target_link_libraries(lapis_sidebar_position_tests PRIVATE lapis_project_options lapis_desktop_core
+        Qt6::QuickControls2)
+    target_compile_definitions(lapis_sidebar_position_tests PRIVATE
+        LAPIS_QML_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/qml/Main.qml")
+    add_dependencies(lapis_sidebar_position_tests lapis_session_service lapis_desktop)
+    add_test(NAME sidebar-position-config COMMAND lapis_sidebar_position_tests --case config)
+    add_test(NAME sidebar-position COMMAND lapis_sidebar_position_tests ${lapis_gui_test_mode} --case window)
+    add_test(NAME sidebar-position-live COMMAND lapis_sidebar_position_tests ${lapis_gui_test_mode} --case live)
+    set_tests_properties(sidebar-position-config PROPERTIES TIMEOUT 30
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(sidebar-position sidebar-position-live PROPERTIES TIMEOUT 120
+        RESOURCE_LOCK "qt_gui" LABELS "screen"
         ENVIRONMENT "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
     add_executable(lapis_terminal_input_tests tests/terminal_input_test.cpp tests/link_receiver.hpp)
     target_link_libraries(lapis_terminal_input_tests PRIVATE lapis_project_options lapis_desktop_core)

@@ -45,6 +45,8 @@ Dialog {
     property var visual: ({})
     property int visualSize: 15
     property bool sidebarVisible: true
+    // "left": beside the stage; "top": a bar across the top of the window.
+    property string sidebarPosition: "left"
     property bool previewsVisible: true
     property bool scrollToBottomOnTyping: true
     // Config.settings (new agents, guesses, the log, Tab) and Config.defaults().
@@ -73,6 +75,7 @@ Dialog {
     signal chimePlayed(bool needsYou)
     signal appearanceChosen(string mode)
     signal sidebarChosen(bool on)
+    signal sidebarPositionChosen(string position)
     signal previewsChosen(bool on)
     signal scrollChosen(bool on)
     // A Config.setSetting path and its value.
@@ -639,6 +642,19 @@ Dialog {
                             on: settings.sidebarVisible
                             Accessible.name: qsTr("Show the category sidebar")
                             onSwitched: on => settings.sidebarChosen(on)
+                        }
+                    }
+                    SettingRow {
+                        section: "general"
+                        label: qsTr("Category sidebar on the")
+                        keywords: "left top position rail navigation"
+                        modified: settings.sidebarPosition !== settings.defaults.sidebarPosition
+                        onReset: settings.sidebarPositionChosen(settings.defaults.sidebarPosition)
+                        Segmented {
+                            prefix: "sidebarPosition-"
+                            choices: [{ id: "left", label: qsTr("Left") }, { id: "top", label: qsTr("Top") }]
+                            selected: settings.sidebarPosition
+                            onPicked: id => settings.sidebarPositionChosen(id)
                         }
                     }
                     SettingRow {

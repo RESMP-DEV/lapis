@@ -945,6 +945,7 @@ void settings_write_known_keys() {
     require(config.setTheme(QStringLiteral("graphite")) &&
                 config.setDensity(QStringLiteral("compact")) && config.setSidebarVisible(false) &&
                 config.setPreviewsVisible(false) && config.setScrollToBottomOnTyping(false) &&
+                config.setSidebarPosition(QStringLiteral("top")) &&
                 config.setTerminalFontFamily(QStringLiteral("Menlo")) &&
                 config.setTerminalFontSize(16) && config.setFinishSound(false) &&
                 config.setKeepAwake(false),
@@ -982,8 +983,7 @@ void settings_write_known_keys() {
         "tabAway": {"overdueHours": 6},
         "theme": "graphite",
         "density": "compact",
-        "sidebarVisible": false,
-        "previewsVisible": false,
+        "sidebarVisible": false, "sidebarPosition": "top", "previewsVisible": false,
         "scrollToBottomOnTyping": false,
         "terminalFont": {"size": 16, "family": "Menlo"},
         "alerts": {"finished": false},

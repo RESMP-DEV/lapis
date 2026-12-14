@@ -67,6 +67,7 @@ that uses `lapis_project_options`.
 | Folder search | The new-agent form's folder field lists the typed folder's children and searches every folder below `newAgent.folderRoots` (the home folder until the config names them) off the UI thread, folders where agents work first; Return starts the agent in the highlighted row | The walk is breadth-first and bounded (40,000 folders, 1.5 s); another machine's folders are not searched ([the search](#the-new-agent-forms-folder-search)) |
 | Outside-in entry | `lapis` typed in another terminal asks the lapis holding the workspace, over `workspace-control.sock`, to bring its window forward and to show the agent open in the folder named (`lapis .` for the terminal's own) or start one there; with no lapis running, the one typed opens the window and does it itself | A word before `--` is a folder only for a plain launch; only agents on this Mac are matched; whether the system makes the window the active app is not lapis's to decide ([the entry](#the-outside-in-entry)) |
 | Keys | One registry (`shortcut_registry`) holds every window action's name, label and default keys; the window binds them, the Commands palette shows them and Settings lists them. Seven commands the palette alone reached have keys, and the palette lists every agent to go to by name or folder | A new key is written in the registry and nowhere else; a key's command runs through the palette's own check of what is enabled, so a key that cannot run now does nothing. The seven are bound on the Mac only: without a Command key their chords are the terminal's |
+| Navigation position | The navigation sits where `sidebarPosition` says: `left` (the built-in value), the sidebar beside the stage, or `top`, a bar across the window with the same groups in one row (`TopBar.qml`: the needs-you badge, New agent and Commands, each category's name then its agents, the new category's +) | Settings, Commands and `lapis.json` all write the one key. The bar shows where the sidebar would (hidden in a narrow window and by Command-B), lists the same agents in the same order and calls the same window functions to select, to open the menus and to drag, so neither position has behaviour the other lacks; a row longer than the window scrolls along its length ([the bar](#the-sidebar-at-the-top)) |
 | Process birth | The window (or the windowless host) starts one detached session service per agent; agents survive window quitting only where the OS permits background execution, and the login helper restarts those whose services died with the Mac | Restart of a crashed session service is not implemented: the agent keeps its last screen until it is restarted or lapis next opens; macOS 27 also requires the Allow in the Background conditions in [install](install.md) |
 | Settings | Tracked `lapis.json` defaults plus private runtime workspace/window state | Machine-local state never becomes a portable credential or session transcript |
 | Native browser surfaces | CEF 156.0.30 / Chromium 156.0.8078.96 passed the isolated hidden W0 probe | Product and service wiring wait for R1/R4; each later W checkpoint needs its named receipt |
@@ -769,6 +770,39 @@ and asks.
 the phone's. That `lapis` is on a terminal's PATH is the person's or the
 package's to arrange: the command is the app's own executable,
 `Lapis.app/Contents/MacOS/lapis` ([agents](agents.md#starting-one)).
+
+### The sidebar at the top
+
+Where the navigation sits is a preference, and people differ: some want the
+categories and their agents down the window's left edge, some across its top,
+the way tabs are. `sidebarPosition` in `lapis.json` says which: `left`, the
+built-in value, or `top`. Settings has it in General (**Category sidebar
+on the**), Commands has **Sidebar at the top** and **Sidebar on the left**,
+and each writes the one key (`Config::setSidebarPosition`, kept in
+`config_layout.cpp` because `config.cpp` is at its line budget). Anything
+else in a file reads as `left`.
+
+The two positions are two views of one navigation, not two navigations. The
+window's `shownGroups` (every category with its agents, or with the needs-you
+filter on only those waiting on you), `focusedAgent`, the selection and the
+drag state feed both; `TopBar.qml` calls the same window functions the
+sidebar does (`clickAgent`, `selectCategory`, `popupAt`, `beginAgentDrag`,
+`dropOnCategory`, `dropCategory`, `dropOnNewCategory`) and draws the same
+status mark (`StatusMark.qml`). So an agent is shown, picked, moved or
+renamed the same way at the top as on the left, and a change to the
+navigation's behaviour is made once. The differences are geometry: one row
+instead of a column, the group's line under its chips instead of down its
+rows, a before-or-after drop marker instead of above-or-below, and a row
+longer than the window that scrolls along its length (a wheel or a swipe)
+while the agent on the stage is kept in view.
+
+The bar takes no room from the stage's width. While the navigation is shown
+the stage starts under it (the bar, its margin and a gap: `stageTop`), where
+beside the sidebar it starts flush with the window's top; while the
+navigation is hidden, or the window is too narrow for it, the title line over
+the stage takes the bar's place as it takes the sidebar's. Command-B slides
+the bar down from the window's top edge as it slides the sidebar in from its
+left. The change of position itself is instant, as a config load is.
 
 ### The workspace registry is a read contract
 

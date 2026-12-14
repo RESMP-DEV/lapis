@@ -287,7 +287,11 @@ longer read or written.
 - `keepAwake` keeps the Mac from sleeping while it is plugged in, so the phone
   can reach it.
 - `sidebarVisible` (on unless set) shows the sidebar of categories and their
-  agents; Command-B switches it. `previewsVisible` (off unless set) shows the
+  agents; Command-B switches it. `sidebarPosition` says where it sits: `left`
+  (unless set), beside the stage, or `top`, a bar across the top of the
+  window ([workspace](workspace.md#the-stage-the-sidebar-and-categories)).
+  **Category sidebar on the** in Settings and **Sidebar at the top** in
+  Commands set it, and anything else in a file reads as `left`. `previewsVisible` (off unless set) shows the
   strip of live previews under the stage; **Show agent previews** in Commands
   switches it. A file that already sets either keeps its value, and lapis
   writes both whenever it saves the file.
@@ -330,7 +334,8 @@ the rest of that section (machines, models, providers) stays as written:
 - `harnessUpdates.<cli>` (turning updates back on removes the key);
 - `nextPrompt.auto`, `interactionLog.enabled` and `tabAway.overdueHours`
   (0 to 168);
-- `sidebarVisible`, `previewsVisible` and `scrollToBottomOnTyping`.
+- `sidebarVisible`, `sidebarPosition`, `previewsVisible` and
+  `scrollToBottomOnTyping`.
 
 Key bindings, models per CLI, folders per machine, `harnessArguments`, the
 chime's sound files, the next-prompt model, providers and limits, the
