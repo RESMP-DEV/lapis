@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-14T03:55:00Z",
+  "agent": "ZCode, one session, no subagents",
+  "base_revision": "2a8d8363a5766ec305264a372c938a1bc8e5294b",
+  "source_revision": "7589dbfa6b5d920a63d5b5cd58430df1bbf45ea2",
+  "runtime_validation_revision": "7589dbfa6b5d920a63d5b5cd58430df1bbf45ea2",
+  "scope": "The review round of the outside-in entry (PR #278, three inline comments: one from OpenCodeReview and two from Kilo), each fixed: a folder named with `--registry` is refused, since a plain window does not read it and the folder went to the lapis folder's own workspace; a window still connected and silent for the whole wait is named as such instead of parsing its empty answer as a refusal; the window's control socket keeps a connection that has asked until it is answered, where its five-second idle timer stayed armed. The entry test holds the workspace's socket with a stand-in that ends each connection, or stays connected and silent.",
+  "changed_source_manifest": {
+    "algorithm": "shasum -a 256 of: git diff --binary --full-index 2a8d8363..7589dbfa -- ':(exclude)evidence/*'",
+    "digest": "0051c41b37969ffe6be9e5d7b6455f7633c7929739f7cbc21469e65890450cf3",
+    "changed_paths": 6
+  },
+  "platform": "macOS 26.7.4 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every check ran offscreen: no native GPU presentation, window or input was exercised.",
+  "validation": [
+    {
+      "command": "cmake --build --preset desktop -j 12 && QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop -j 4 --output-on-failure",
+      "result": "passed; 68 of 68 enabled tests (67 at 2a8d8363, and outside-in-entry with its new case), 8 disabled as at the base; 94.9 s with the machine's load average near 17 from other work",
+      "receipt": "build/outside-in/entry-review-ctest.log",
+      "revision": "the tree of 7589dbfa except the base type of the test's two-value enum, which was made std::uint8_t afterwards for a clang-tidy finding; outside-in-entry ran again three times after that change and passed"
+    },
+    {
+      "command": "QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop --output-on-failure -R '^outside-in-entry$', three times in a row after the last source change, unsanitized",
+      "result": "passed each time, 3.5 to 3.6 s a run (2.6 s before the round: the silent stand-in is waited for)",
+      "receipt": "build/outside-in/entry-review-direct.log",
+      "revision": "tree equal to 7589dbfa"
+    },
+    {
+      "command": "python3 scripts/lapis.py quality",
+      "result": "passed; repository contracts, the debug hook index, the line-count budget, clang-format, git diff whitespace, Ruff lint and format and 697 Python unit tests",
+      "receipt": "build/reports/quality/receipt.json",
+      "revision": "tree equal to 7589dbfa, recorded before the commit (source_dirty true at 2a8d8363)"
+    },
+    {
+      "command": "clang-tidy -p build/desktop on each of the three translation units the round changed (entry.cpp, workspace_control.cpp, entry_test.cpp); cppcheck --project=<the desktop compile database's first-party entries> --library=qt --enable=warning,performance,portability --error-exitcode=1 --inline-suppr",
+      "result": "clang-tidy: no finding in the final state of each file; the test's two-value enum was reported on the first pass for its int base and was changed. cppcheck: exit 0 over 155 files",
+      "receipt": "build/outside-in/entry-review-static-final.log, and the first pass in build/outside-in/entry-review-static.log",
+      "revision": "tree equal to 7589dbfa"
+    },
+    {
+      "command": "cmake --preset tsan -B build/desktop-tsan -DLAPIS_BUILD_DESKTOP=ON; build lapis_entry_tests; outside-in-entry under ThreadSanitizer",
+      "result": "passed, with no report",
+      "receipt": "build/outside-in/entry-review-tsan.log",
+      "revision": "tree equal to 7589dbfa"
+    },
+    {
+      "command": "cmake --preset asan -B build/desktop-asan -DLAPIS_BUILD_DESKTOP=ON; the same suite under AddressSanitizer and UndefinedBehaviorSanitizer",
+      "result": "passed, with no report",
+      "receipt": "build/outside-in/entry-review-asan.log",
+      "revision": "tree equal to 7589dbfa"
+    }
+  ],
+  "what_the_tests_show": {
+    "outside-in-entry, the command line": "`lapis --registry X .` ends with `A folder to open takes a plain lapis: not with --registry`, exit 2; `lapis --registry X` with no folder is a plain launch as before, its option unread by a plain window. The refusals recorded in evidence/outside-in-entry-20261213.json still hold.",
+    "outside-in-entry, a socket that does not answer": "a stand-in on a thread of its own holds the workspace's control socket without an event loop. One that ends each connection as it comes: hand_to_owner returns none at once, so this lapis is left to open the window. One that stays connected and says nothing: hand_to_owner returns 1 after the patience it was given (700 ms in the case, ten seconds from a terminal) with `The lapis that is running has not answered in 1 s`. The stand-in takes connections by polling, since the lapis asking waits without an event loop; a first stand-in that ran a QEventLoop created on another thread took none.",
+    "outside-in-entry, the rest": "nothing running, the window, the host and two real binaries as recorded in evidence/outside-in-entry-20261213.json, run again in the whole suite of this round."
+  },
+  "non_claims": [
+    "The window's idle timer stopping once the request line has arrived is not exercised by a test: every request is handled synchronously inside the readyRead delivery, so no test can hold a request open while that timer runs. The timer could not cut a request before this round; the stop is a guard for a handler that answers later.",
+    "That a second window is not opened over a live one rests on the registry's lock (Workspace::lockRegistry throws `This workspace is already open in another lapis window`, and the launch prints it and exits 1). It was read in the code for this round and not exercised with a live window.",
+    "The ten-second wait was not run to its end in a test: the case gives 700 ms and checks the seconds rounded from it. A real window slow to answer was not observed.",
+    "A window whose event loop is blocked for five seconds between accepting a connection and reading it would still drop that connection: the idle timer runs from the accept. The typed lapis would then find the lock held and end with the message above. The case needs another handler to block the loop for that long in that one pass, and was not reproduced.",
+    "No native window, GPU presentation, macOS input routing or IME was exercised, and no installed CLI was started: every CLI is a stand-in.",
+    "just ui-review was not run again for this round: the round changes no QML, no rendering and no input path. The desktop suite's UI suites ran in the whole-suite run above.",
+    "The Debug preset, the headless sanitizer presets, just ui-check, just native-input, Linux and the full analysis stage of just check were not run: the round changes two desktop sources and one desktop test."
+  ]
+}

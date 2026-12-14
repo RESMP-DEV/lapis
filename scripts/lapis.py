@@ -24,20 +24,6 @@ DESKTOP_BUILD = ROOT / "build" / "desktop"
 GHOSTTY_RUNS = ROOT / "build" / "terminal-probe" / "reproduce" / "ghostty" / "runs"
 RUNTIME_DIR = ROOT / "runtime"
 DEFAULT_SOCKET = RUNTIME_DIR / "desktop-v6.sock"
-# This must mirror every value-taking desktop option declared by add_options()
-# in apps/desktop/src/main.cpp. Qt owns the parser; there is no shared manifest.
-VALUE_OPTIONS = frozenset(
-    {
-        "--capture",
-        "--capture-delay",
-        "--cwd",
-        "--qml",
-        "--scenario",
-        "--screen",
-        "--socket",
-        "--trace",
-    }
-)
 LAVAPIPE_ICDS = (
     Path("/usr/share/vulkan/icd.d/lvp_icd.json"),
     Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"),
@@ -407,23 +393,6 @@ def validate_runtime_directory(runtime_stat, path=None):
         )
 
 
-def has_positional_program(arguments):
-    """Mirror the desktop parser for arguments before its ``--`` delimiter."""
-    expecting_value = False
-    for argument in arguments:
-        if expecting_value:
-            expecting_value = False
-            continue
-        if argument.startswith("--"):
-            name, separator, _ = argument.partition("=")
-            expecting_value = not separator and name in VALUE_OPTIONS
-            continue
-        if argument.startswith("-") and argument != "-":
-            continue
-        return True
-    return False
-
-
 def launch(arguments):
     """Exec the desktop app, passing through any extra arguments."""
     arguments = list(arguments)
@@ -435,8 +404,11 @@ def launch(arguments):
         if screen:
             arguments[:0] = ["--screen", screen]
     command = [desktop_binary(), *arguments]
-    # A bare launch opens the saved category workspace. Explicit sessions and
-    # the development shell use the private qualification socket.
+    # A bare launch opens the saved category workspace, and a folder named
+    # before ``--`` is opened in it, by the lapis window that already runs.
+    # Explicit sessions and the development shell use the private
+    # qualification socket; a program's words before ``--`` are one with one
+    # of these options, as the desktop reads them.
     if (
         not separator_program
         and "--ui-preview" not in app_arguments
@@ -450,12 +422,13 @@ def launch(arguments):
                 "--cwd",
                 "--codex",
                 "--claude",
+                "--shell",
                 "--smoke-input",
                 "--development-shell",
             )
             or a.startswith("--cwd=")
             for a in app_arguments
-        ) or has_positional_program(app_arguments)
+        )
         if explicit_session:
             private_runtime_dir()
             command[1:1] = ["--socket", str(DEFAULT_SOCKET)]

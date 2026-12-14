@@ -1,9 +1,10 @@
 #ifndef LAPIS_DESKTOP_LAUNCH_OPTIONS_HPP
 #define LAPIS_DESKTOP_LAUNCH_OPTIONS_HPP
 
-// How the desktop's command line names an agent mode. The modes, their
-// options and their flags are the session's shared table (launch_spec.hpp):
-// the desktop's options and the session service's flags are the same names.
+// The desktop's command line: its options, and how it names an agent mode.
+// The modes, their options and their flags are the session's shared table
+// (launch_spec.hpp): the desktop's options and the session service's flags
+// are the same names.
 
 #include <lapis/session/launch_spec.hpp>
 
@@ -12,6 +13,9 @@
 class QCommandLineParser;
 
 namespace lapis::desktop {
+
+// Every option lapis reads, with the help and the positional arguments.
+void add_options(QCommandLineParser& parser);
 
 // The agent modes asked for by their options, as their flags, in the table's
 // order.

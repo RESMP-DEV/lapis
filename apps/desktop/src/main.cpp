@@ -5,6 +5,7 @@
 #include "config.hpp"
 #include "conversation_index.hpp"
 #include "desktop_actions.hpp"
+#include "entry.hpp"
 #include "folder_search.hpp"
 #include "gui_state.hpp"
 #include "interaction_recorder.hpp"
@@ -55,73 +56,6 @@
 
 namespace {
 using lapis::session::AgentMode;
-void add_options(QCommandLineParser& parser) {
-    parser.addHelpOption();
-    parser.addOption({QStringLiteral("development-shell"),
-                      QStringLiteral("Enable an explicit terminal qualification session")});
-    parser.addOption(
-        {lapis::session::agent_mode_option(AgentMode::codex),
-         QStringLiteral("Use managed Codex attention (requires an explicit Codex executable)")});
-    parser.addOption({lapis::session::agent_mode_option(AgentMode::claude),
-                      QStringLiteral("Use Claude Code hook attention (requires an explicit "
-                                     "Claude executable)")});
-    parser.addOption({lapis::session::agent_mode_option(AgentMode::shell),
-                      QStringLiteral("Start a lapis Shell: typing a CLI's name in it runs lapis's "
-                                     "alias of that CLI (requires an explicit shell executable)")});
-    parser.addOption({QStringLiteral("restore-agents"),
-                      QStringLiteral("Without a window, restart agents whose services are gone "
-                                     "(after a reboot), wait until they answer, and exit.")});
-    parser.addOption({QStringLiteral("serve"),
-                      QStringLiteral("Without a window, host the workspace for the phone (after "
-                                     "--restore-agents, if given) until a lapis window opens.")});
-    parser.addOption({QStringLiteral("registry"),
-                      QStringLiteral("Workspace registry for --restore-agents or --serve (tests)."),
-                      QStringLiteral("path")});
-    parser.addOption({QStringLiteral("new-session"),
-                      QStringLiteral("Explicitly start a new session on an unused endpoint")});
-    parser.addOption({QStringLiteral("discover"),
-                      QStringLiteral("Explicitly discover and remember an existing session")});
-    parser.addOption({QStringLiteral("no-harness-updates"),
-                      QStringLiteral("Do not run a supported CLI update before a new session")});
-    parser.addOption({QStringLiteral("socket"),
-                      QStringLiteral("Session service socket path (required for explicit launch)"),
-                      QStringLiteral("path")});
-    parser.addOption({QStringLiteral("cwd"),
-                      QStringLiteral("Working directory for the live terminal"),
-                      QStringLiteral("directory")});
-    parser.addOption({QStringLiteral("ui-preview"),
-                      QStringLiteral("Isolated UI fixture; never connects to a shell")});
-    parser.addOption({QStringLiteral("qml"),
-                      QStringLiteral("Development QML source (requires --ui-preview)"),
-                      QStringLiteral("path")});
-    parser.addOption(
-        {QStringLiteral("compact"), QStringLiteral("Open at the minimum review size")});
-    parser.addOption({QStringLiteral("screen"),
-                      QStringLiteral("Open on the QScreen whose name contains this text, "
-                                     "for example built-in or ultrawide "
-                                     "(defaults to LAPIS_SCREEN when unset)"),
-                      QStringLiteral("name")});
-    parser.addOption({QStringLiteral("reduced-motion"),
-                      QStringLiteral("Preview steady attention markers without motion")});
-    parser.addOption({QStringLiteral("scenario"),
-                      QStringLiteral("Preview scenario: none, arrival or two"),
-                      QStringLiteral("name"), QStringLiteral("none")});
-    parser.addOption({QStringLiteral("capture"),
-                      QStringLiteral("Capture a rendered window and exit"),
-                      QStringLiteral("path")});
-    parser.addOption({QStringLiteral("capture-delay"),
-                      QStringLiteral("Milliseconds after first rendered frame/scenario"),
-                      QStringLiteral("ms"), QStringLiteral("2000")});
-    parser.addOption({QStringLiteral("trace"),
-                      QStringLiteral("Write bounded frame observations with --capture"),
-                      QStringLiteral("path")});
-    parser.addOption(
-        {QStringLiteral("smoke-input"),
-         QStringLiteral("Send a test command to the live shell (never allowed in UI preview)")});
-    parser.addPositionalArgument(QStringLiteral("program"),
-                                 QStringLiteral("Program and literal arguments after --"),
-                                 QStringLiteral("[PROGRAM ARG...]"));
-}
 bool valid_connection_options(const QCommandLineParser& parser) {
     const auto asked = lapis::desktop::asked_agent_flags(parser);
     if (asked.size() > 1) {
@@ -158,12 +92,12 @@ bool valid_connection_options(const QCommandLineParser& parser) {
     }
     return true;
 }
-bool valid_agent_launch(const QCommandLineParser& parser, bool preview) {
+bool valid_agent_launch(const QCommandLineParser& parser, const QStringList& typed, bool preview) {
     if (!preview && lapis::desktop::asked_agent_flags(parser).isEmpty() &&
         !parser.isSet(QStringLiteral("development-shell")) &&
         !parser.isSet(QStringLiteral("smoke-input")) &&
-        (!parser.positionalArguments().isEmpty() || parser.isSet(QStringLiteral("socket")) ||
-         parser.isSet(QStringLiteral("cwd")))) {
+        (!lapis::desktop::launch_words(parser, typed).isEmpty() ||
+         parser.isSet(QStringLiteral("socket")) || parser.isSet(QStringLiteral("cwd")))) {
         qCritical().noquote() << QStringLiteral(
                                      "Unqualified workspace launches are rejected; use %1, "
                                      "--development-shell or --smoke-input to qualify the launch")
@@ -187,12 +121,12 @@ bool valid_preview_agent(const QCommandLineParser& parser, bool preview) {
     }
     return true;
 }
-bool valid_options(const QCommandLineParser& parser) {
+bool valid_options(const QCommandLineParser& parser, const QStringList& typed) {
     const bool preview = parser.isSet(QStringLiteral("ui-preview"));
-    if (!valid_preview_agent(parser, preview) || !valid_agent_launch(parser, preview))
+    if (!valid_preview_agent(parser, preview) || !valid_agent_launch(parser, typed, preview))
         return false;
-    const bool explicit_launch =
-        !parser.positionalArguments().isEmpty() || parser.isSet(QStringLiteral("cwd"));
+    const bool explicit_launch = !lapis::desktop::launch_words(parser, typed).isEmpty() ||
+                                 parser.isSet(QStringLiteral("cwd"));
     if (parser.isSet(QStringLiteral("socket")) &&
         parser.value(QStringLiteral("socket")).isEmpty()) {
         qCritical("--socket requires a path");
@@ -253,7 +187,7 @@ void headless_options(const QCommandLineParser& parser, lapis::desktop::Workspac
 }
 
 lapis::desktop::WorkspaceOptions workspace_options(const QCommandLineParser& parser,
-                                                   bool isolated) {
+                                                   const QStringList& typed, bool isolated) {
     lapis::desktop::WorkspaceOptions options;
     if (isolated) {
         headless_options(parser, options);
@@ -265,7 +199,7 @@ lapis::desktop::WorkspaceOptions workspace_options(const QCommandLineParser& par
         options.mode = lapis::session::wire::AttachMode::discover;
     if (parser.isSet(QStringLiteral("socket")))
         options.endpoint = QFileInfo(parser.value(QStringLiteral("socket"))).absoluteFilePath();
-    const auto positional = parser.positionalArguments();
+    const auto positional = lapis::desktop::launch_words(parser, typed);
     if (!positional.isEmpty()) {
         options.launch = lapis::session::LaunchSpec{
             .program = positional.front(),
@@ -844,7 +778,7 @@ int main(int argc, char** argv) {
     // and parse errors once the application name and translation context exist.
     QCommandLineParser parser;
     parser.setOptionsAfterPositionalArgumentsMode(QCommandLineParser::ParseAsPositionalArguments);
-    add_options(parser);
+    lapis::desktop::add_options(parser);
     const bool parsed = parser.parse(arguments);
     const bool serve = parsed && parser.isSet(QStringLiteral("serve"));
     const bool headless = parsed_headless(parser, parsed);
@@ -855,7 +789,11 @@ int main(int argc, char** argv) {
     QCoreApplication::setOrganizationName(QStringLiteral("lapis"));
     keep_app_log();
     parser.process(arguments);
-    if (!valid_options(parser) || !valid_connection_options(parser))
+    // `lapis [FOLDER]` typed in another terminal (entry.hpp).
+    lapis::desktop::Entry entry;
+    if (const auto exit = lapis::desktop::read_entry(parser, arguments, entry))
+        return *exit;
+    if (!valid_options(parser, arguments) || !valid_connection_options(parser))
         return 2;
     // Before any agent, session service or CLI probe inherits the environment.
     lapis::desktop::adopt_login_environment();
@@ -877,10 +815,13 @@ int main(int argc, char** argv) {
         // reaches new agents at once, with or without a window.
         Config config;
         config.load();
-        auto options = workspace_options(parser, isolated);
+        auto options = workspace_options(parser, arguments, isolated);
         options.harnessUpdatesOff = config.harnessUpdatesOff();
         options.harnessArguments = config.harnessArguments();
         options.agentDefaults = config.agentDefaults();
+        // The lapis that already runs shows what was asked for and comes forward.
+        if (const auto exit = lapis::desktop::hand_to_owner(options, entry))
+            return *exit;
         // Before the workspace, so it outlives the configure connection below.
         FolderLibrary folders(QDir::homePath());
         Workspace workspace(isolated ? WorkspaceMode::fixture : WorkspaceMode::live, options);
@@ -977,6 +918,7 @@ int main(int argc, char** argv) {
         });
         if (!view.load())
             return 1;
+        lapis::desktop::finish_entry(control ? &*control : nullptr, workspace, view, entry);
         shown = view.window();
         watch_window(recorder.get(), view.window());
         route_terminal_keys(view, config);

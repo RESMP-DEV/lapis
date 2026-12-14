@@ -29,8 +29,9 @@
    OpenCode no Accept edits) uses the nearest supported mode with less access,
    or adds no mode flag when none exists.
 
-An agent asked for without a mode (from the phone, or a resumed conversation)
-uses `newAgent.mode`, or Full access when that setting is absent. If the CLI
+An agent asked for without a mode (from the phone, from a terminal, or a
+resumed conversation) uses `newAgent.mode`, or Full access when that setting
+is absent. If the CLI
 cannot offer a configured mode, lapis can choose a less-permissive mode but does
 not automatically grant a higher one; unknown preferences add no mode flag.
 Explicit request modes win. Claude Code 2.1.283–2.1.285 changed no-mode defaults
@@ -78,6 +79,24 @@ are passed to that one process by its service. An agent on another machine
 gets its hooks (Claude Code) or notify program (Codex) on its command line, and
 reports its turns through its own terminal, so its finished turns ping and get
 suggestions as a local agent's do; that needs `python3` there.
+
+**From a terminal.** With lapis running, `lapis .` in a folder brings the
+window forward on the agent already open there, or starts one as the form
+does with nothing chosen: `newAgent.harness` when it is installed, else the
+first CLI offered that is, the CLI's own model and `newAgent.mode`. `lapis`
+alone brings the window forward. With no window open, the `lapis` you typed
+opens one with that folder; when only the windowless host is running, it
+takes the workspace over first. Only agents on this Mac are matched. A folder
+that is not one ends the command with its reason. Options come before the
+folder, and no folder is named together with `--socket`, `--cwd`, `--serve` or
+the other options that change what lapis starts. The command is the app's own
+executable; link it where your shell looks, once:
+
+```sh
+ln -s "/Applications/Lapis.app/Contents/MacOS/lapis" /usr/local/bin/lapis
+```
+
+In a checkout, `python3 scripts/lapis.py run .` does the same.
 
 ## Shell
 

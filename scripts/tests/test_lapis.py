@@ -184,12 +184,12 @@ class LauncherTests(unittest.TestCase):
                 self.assertIn(str(self.runtime / "desktop-v6.sock"), command)
                 self.assertEqual(self.runtime.stat().st_mode & 0o777, 0o700)
 
-    def test_bare_positional_program_injects_private_socket(self):
+    def test_positional_program_with_an_agent_flag_injects_private_socket(self):
         cases = [
-            ["zsh"],
-            ["--screen", "built-in", "zsh"],
-            ["--screen=built-in", "zsh"],
-            ["--capture", str(self.temporary_root / "capture.png"), "zsh"],
+            ["--codex", "zsh"],
+            ["--codex", "--screen", "built-in", "zsh"],
+            ["--codex", "--screen=built-in", "zsh"],
+            ["--codex", "--capture", str(self.temporary_root / "capture.png"), "zsh"],
         ]
         for arguments in cases:
             with self.subTest(arguments=arguments):

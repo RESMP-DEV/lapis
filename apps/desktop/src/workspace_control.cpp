@@ -2,6 +2,7 @@
 #include "conversation_index.hpp"
 
 #include "config.hpp"
+#include "entry.hpp"
 #include "platform/posix/local_endpoint.hpp"
 #include "terminals.hpp"
 #include "workspace.hpp"
@@ -70,16 +71,19 @@ WorkspaceControl::~WorkspaceControl() { server_.close(); }
 void WorkspaceControl::accept() {
     while (auto* socket = server_.nextPendingConnection()) {
         connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        // A connection that sends nothing for a while is dropped. One that has
+        // asked is kept until it is answered, however long its request takes.
         auto* idle = new QTimer(socket);
         idle->setSingleShot(true);
         connect(idle, &QTimer::timeout, socket, &QLocalSocket::abort);
         idle->start(idle_ms);
         auto buffer = std::make_shared<QByteArray>();
-        connect(socket, &QLocalSocket::readyRead, this, [this, socket, buffer] {
+        connect(socket, &QLocalSocket::readyRead, this, [this, socket, buffer, idle] {
             *buffer += socket->readAll();
             const auto end = buffer->indexOf('\n');
             if (end < 0 && buffer->size() <= max_request)
                 return;
+            idle->stop();
             // One request per connection; anything after it is ignored.
             disconnect(socket, &QLocalSocket::readyRead, this, nullptr);
             socket->write(end < 0 || end > max_request
@@ -110,6 +114,7 @@ QByteArray WorkspaceControl::answer(const QByteArray& line) {
         {"renameAgent", &WorkspaceControl::agent},
         {"placeAgent", &WorkspaceControl::agent},
         {"restartAgent", &WorkspaceControl::agent},
+        {"open", &WorkspaceControl::open},
         {"openTerminal", &WorkspaceControl::terminal},
         {"closeTerminal", &WorkspaceControl::terminal},
         {"settings", &WorkspaceControl::settings},
@@ -135,6 +140,29 @@ QByteArray WorkspaceControl::harnesses(const QString& /*kind*/, const QJsonObjec
          {QStringLiteral("harnesses"),
           QJsonArray::fromVariantList(workspace_.availableHarnesses())},
          {QStringLiteral("defaults"), QJsonObject::fromVariantMap(workspace_.agentDefaults())}});
+}
+
+// A terminal's `lapis [FOLDER]` (entry.hpp): the window comes forward with the
+// agent open in that folder, or a new one there. The windowless host has no
+// window and says so, so that lapis opens one and takes the workspace over.
+QByteArray WorkspaceControl::open(const QString& /*kind*/, const QJsonObject& request) {
+    if (host_)
+        return reply(
+            {{QStringLiteral("ok"), false},
+             {QStringLiteral("error"), QStringLiteral("The windowless host has no window")},
+             {QStringLiteral("host"), true}});
+    if (!request.value(QStringLiteral("directory")).isString())
+        return refusal(QStringLiteral("Missing directory"));
+    QString id;
+    const auto directory = request.value(QStringLiteral("directory")).toString().trimmed();
+    if (!directory.isEmpty()) {
+        QString error;
+        id = open_folder(workspace_, directory, &error);
+        if (id.isEmpty())
+            return error.isEmpty() ? refused() : refusal(error);
+    }
+    QTimer::singleShot(0, this, &WorkspaceControl::showRequested);
+    return reply({{QStringLiteral("ok"), true}, {QStringLiteral("id"), id}});
 }
 
 QByteArray WorkspaceControl::handover(const QString& /*kind*/, const QJsonObject& /*request*/) {
