@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-14T01:55:00Z",
+  "agent": "ZCode, one session, no subagents",
+  "base_revision": "016a39aeceb9f058dcbf29cb5255151a14a970bc",
+  "source_revision": "bde64c2149d0fb9cb684a6d6662ffa2670b6ba7f",
+  "runtime_validation_revision": "bde64c2149d0fb9cb684a6d6662ffa2670b6ba7f",
+  "scope": "The outside-in entry, the third of the five slices requested on 2026-12-13 (receipt r_20261213T085453Z_5da106): `lapis [FOLDER]` typed in another terminal asks the lapis holding the workspace, over workspace-control.sock's new `open` request, to show the agent already open in that folder or start one there and to bring its window forward; with no lapis running the typed one opens the window with that folder, and with only the windowless host it takes the workspace over first. A word before `--` is the folder only for a plain launch. Two commits from PR #277's head: b94ce489 moves the desktop's option definitions from main.cpp into launch_options (pure move), bde64c21 is the feature. Desktop only: no session, adapter or wire change.",
+  "changed_source_manifest": {
+    "algorithm": "shasum -a 256 of: git diff --binary --full-index 016a39ae..bde64c21 -- ':(exclude)evidence/*'",
+    "digest": "4d1d11a2e1d7f0f01a00999d92ac66403609ec544080f88516f708d66baf3b8f",
+    "changed_paths": 19
+  },
+  "platform": "macOS 26.7.1 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every UI check ran offscreen with the software scene graph: no native GPU presentation, window or input was exercised.",
+  "validation": [
+    {
+      "command": "cmake --build --preset desktop -j 12 && QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop -j 4 --output-on-failure",
+      "result": "passed; 68 of 68 enabled tests (67 from the base and outside-in-entry), 8 disabled as at the base; run with no other check of this session on the machine",
+      "receipt": "build/outside-in/closeout/ctest-desktop.log",
+      "revision": "tree equal to bde64c21"
+    },
+    {
+      "command": "python3 scripts/lapis.py quality",
+      "result": "passed; repository contracts, the debug hook index, the line-count budget, clang-format, git diff whitespace, Ruff lint and format and 697 Python unit tests (695 from the base and the launcher's two new ones)",
+      "receipt": "build/reports/quality/receipt.json",
+      "revision": "tree equal to bde64c21"
+    },
+    {
+      "command": "python3 scripts/lapis.py ui-review",
+      "result": "passed; configure, build, ui-full-background, ui-shortcuts-background and terminal-input-background",
+      "receipt": "build/reports/ui-review/20261214T014726Z-axr90_uj/receipt.json",
+      "revision": "tree equal to bde64c21"
+    },
+    {
+      "command": "clang-tidy -p build/desktop on each of the six translation units the branch changed or added (entry.cpp, main.cpp, launch_options.cpp, workspace_control.cpp, desktop_actions_mac.mm, entry_test.cpp); cppcheck --project=<the desktop compile database's 155 first-party source entries> --library=qt --enable=warning,performance,portability --error-exitcode=1 --inline-suppr",
+      "result": "clang-tidy: no finding; cppcheck: exit 0. On earlier passes clang-tidy reported four findings in the new files (a const local returned without a move, two std::endl in the test, an assignment inside a logical operand, and the two-binary case's cognitive complexity one over the threshold); each was fixed and the file run again",
+      "receipt": "build/outside-in/closeout/static.log and static-test.log",
+      "revision": "tree equal to bde64c21"
+    },
+    {
+      "command": "cmake --preset tsan -B build/desktop-tsan -DLAPIS_BUILD_DESKTOP=ON; build; outside-in-entry under ThreadSanitizer",
+      "result": "passed, with no report (22.2 s)",
+      "receipt": "build/outside-in/closeout/desktop-tsan.log",
+      "revision": "tree equal to bde64c21"
+    },
+    {
+      "command": "cmake --preset asan -B build/desktop-asan -DLAPIS_BUILD_DESKTOP=ON; the same suite under AddressSanitizer and UndefinedBehaviorSanitizer",
+      "result": "passed, with no report (2.7 s)",
+      "receipt": "build/outside-in/closeout/desktop-asan.log",
+      "revision": "tree equal to bde64c21"
+    },
+    {
+      "command": "build/desktop/apps/desktop/lapis_entry_tests, five times in a row, unsanitized",
+      "result": "passed each time (five runs after one build, three after another) with no process or temporary folder left behind; 1.5 to 3.3 s in the suite's runs of the same binary",
+      "receipt": "build/outside-in/plain-direct-1.log to plain-direct-3.log, build/outside-in/asan-direct-1.log to asan-direct-3.log, and the outside-in-entry line of build/outside-in/closeout/ctest-desktop.log",
+      "revision": "tree equal to bde64c21 in apps/desktop/src and apps/desktop/tests/entry_test.cpp"
+    },
+    {
+      "command": "the two translation units of b94ce489 alone (main.cpp and launch_options.cpp at that commit), compiled with the desktop preset's own flags, which make every warning an error",
+      "result": "both exit 0",
+      "receipt": "build/outside-in/c1/compile.log",
+      "revision": "b94ce489"
+    },
+    {
+      "command": "an observation before the test existed: two real desktop binaries offscreen in an isolated home, the window started first",
+      "result": "`lapis .` in a folder made the running window start an agent there and exited 0; a second folder started a second agent; the first folder again exited 0 with no second agent; `lapis` alone exited 0 and the window was asked forward four times in four requests; a missing folder exited 2 with its reason",
+      "receipt": "build/outside-in/probe/probe.sh",
+      "revision": "the working tree before bde64c21, with entry.cpp as committed except the wording of one refusal"
+    }
+  ],
+  "what_the_tests_show": {
+    "outside-in-entry, the command line": "read through the production parser: `lapis` alone is a plain launch; `.` is the terminal's own folder and `..` its parent, resolved from where lapis was typed; a window option goes before the folder; a missing folder and a file end the launch with exit 2 and the reason; two words are refused with both repeated; what follows a folder is a word on this command line, so `lapis . --compact` is refused too; a folder with `--serve` is refused as not a plain launch while `--serve` alone goes on as before; with an agent mode or a qualification the word is a program's, before or after `--`; a program after `--` without a mode is left to the launch checks; a folder with a program is neither and not refused there",
+    "outside-in-entry, nothing running": "with no lapis holding the workspace's socket, the typed lapis is left to open the window itself",
+    "outside-in-entry, the window": "over the window's own socket with a live workspace: an agent starts in the folder with the CLI the config names; asked again, the same agent is shown and none starts; a link to the folder is that folder; another folder gets its own agent, shown; `lapis` alone asks for the window and changes nothing else; a CLI lapis does not offer falls back to the first the picker offers that is installed; the window is asked to come forward for each accepted request and for no refusal; a request without the folder field and one naming no folder are refused with their reasons",
+    "outside-in-entry, the host": "the windowless host answers ok false with host true and its reason, emits nothing and starts nothing",
+    "outside-in-entry, two binaries": "two real desktop binaries offscreen: the windowless host hands the workspace to the window asked for and exits 0 with its word; the window starts an agent in the folder it was typed in, with a stand-in CLI; a second lapis typed there exits 0 and no second agent starts; another folder starts its agent there; `lapis` alone exits 0; each accepted request asked the window forward (three raises in the window's own output) and each refusal did not; a missing folder and a folder named to `--serve` exit 2 with their reasons where they were typed, the window untouched; the agents then close as the phone closes them",
+    "python-unittests": "the dev launcher no longer sends a word before `--` to the private qualification socket unless an agent mode or a qualification is present, `--shell` among them (scripts/tests/test_lapis_entry.py); the existing launcher cases still hold with an agent mode on the positional program"
+  },
+  "non_claims": [
+    "No native window, GPU presentation, macOS input routing or IME was exercised. In particular whether macOS makes lapis the active application when `lapis` is typed in a terminal was not exercised on a native display: the offscreen platform only notes each raise.",
+    "No installed Codex, Claude Code or other CLI was started on a tracked run: every CLI is a stand-in that exits at once for lapis's update and status asks.",
+    "The sanitizer runs found three defects in the new test, none in the feature, and the fixes are in the test: std::all_of took its two iterators from two different temporary lists of agents (undefined behaviour that passed unsanitized until it did not: a stale unsanitized build of that test later crashed with SIGSEGV); a connection probe was asked twice in a row and refused the second time under a sanitizer; and QProcess marks the window started by an event that can wait behind the host's exit.",
+    "A closed agent's session service writes once more into the test's folder as it goes, which defeated the folder's removal in one of the first five sanitizer runs; the fixture now retries its removal, and none of the later runs left a folder or a process behind, which is an observation, not a bound.",
+    "One whole-suite run failed transcript-live (a 30 s timeout) while the machine's 5- and 15-minute load averages were above 20 from other work; it passed in the three other whole-suite runs on this branch, including the one recorded above.",
+    "Agents on another machine are not matched by `lapis FOLDER`: their folders are there.",
+    "The app installs no `lapis` command on a PATH; the person links the app's executable (docs/agents.md). A setting that installs the link was not built.",
+    "`--registry` is still read only with --serve and --restore-agents; a plain launch's workspace is the data directory's, LAPIS_HOME when it is set.",
+    "The Debug preset and the headless sanitizer presets were not run: the branch changes no session source.",
+    "just ui-check, just native-input, just ios-check, Linux and the full analysis stage of just check and just desktop were not run; the last stops on the base commit's own findings and on the Debug timing test."
+  ]
+}
