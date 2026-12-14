@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-14T04:10:00Z",
+  "agent": "ZCode, one session, no subagents",
+  "base_revision": "016a39aeceb9f058dcbf29cb5255151a14a970bc",
+  "source_revision": "d052223abb2825213a4222480a7386f21f63491e",
+  "runtime_validation_revision": "d052223abb2825213a4222480a7386f21f63491e",
+  "scope": "The review round of the folder search (PR #277, eleven inline comments: five from OpenCodeReview and six from Kilo), each fixed: the form's rows showed two slashes; a walk of replaced roots published the old roots and held the new ones back for a minute; a relative root was tested against the working folder; the disk's own root joined its children with a second slash and did not hold other roots; more than sixteen roots set through Settings were cut and reported as set; a superseded search did its whole work; a folder two roots spelled differently was listed twice; a level copied all found so far; `ready` was documented otherwise than it behaves; the window's fallback search was presented as working; the form's test set Vulkan after choosing software.",
+  "changed_source_manifest": {
+    "algorithm": "shasum -a 256 of: git diff --binary --full-index 016a39ae..d052223a -- ':(exclude)evidence/*'",
+    "digest": "be68e02b965d20cd197a1866ac5ffc4448e0fd33493d72c67e8c18cc58200f8e",
+    "changed_paths": 10
+  },
+  "platform": "macOS 26.7.4 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every UI check ran offscreen with the software scene graph: no native GPU presentation, window or input was exercised.",
+  "validation": [
+    {
+      "command": "cmake --build --preset desktop -j 12 && QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop -j 4 --output-on-failure",
+      "result": "passed; 67 of 67 enabled tests, 8 disabled as at the base, 94.7 s",
+      "receipt": "build/folder-step/review/ctest-desktop.log",
+      "revision": "tree equal to d052223a"
+    },
+    {
+      "command": "QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop --output-on-failure -R '^folder-search$', five times; -R '^folder-step-ui$', three times; and the three changed suites together, three times",
+      "result": "passed each time; folder-search 0.2 to 1.4 s, folder-step-ui 1.5 to 1.7 s, config 5.6 to 9.9 s",
+      "receipt": "build/folder-step/review/ui-green.log and build/folder-step/review/suites-repeated.log",
+      "revision": "tree equal to d052223a in apps/desktop/src and apps/desktop/qml"
+    },
+    {
+      "command": "the new cases against the sources of 016a39ae: lapis_folder_search_tests run once per case by name, and lapis_folder_step_tests --background with the row's label as it was",
+      "result": "each fails alone with its own message: `a folder two roots spelled differently is listed once`, `a relative root is the folder of that name under the home folder`, `the roots set while a walk ran are walked at once, once that walk has ended`, `seventeen roots are refused`, and `a row shows its label, which ends in one slash`",
+      "receipt": "build/folder-step/review/unit-red-by-case.log and build/folder-step/review/ui-red.log",
+      "revision": "the tests of d052223a over the sources of 016a39ae"
+    },
+    {
+      "command": "python3 scripts/lapis.py quality",
+      "result": "passed; repository contracts, the debug hook index, the line-count budget, clang-format, git diff whitespace, Ruff lint and format and 695 Python unit tests",
+      "receipt": "build/reports/quality/receipt.json",
+      "revision": "tree equal to d052223a"
+    },
+    {
+      "command": "clang-tidy -p build/desktop on each of the four translation units the round changed (folder_search.cpp, config.cpp, folder_search_test.cpp, folder_step_test.cpp); cppcheck --project=<the desktop compile database's first-party entries> --library=qt --enable=warning,performance,portability --error-exitcode=1 --inline-suppr",
+      "result": "clang-tidy: no finding in the final state of each file; walk_roots was three points over its complexity limit on the first pass, and the slash-aware join moved into a helper. cppcheck: exit 0 over 153 files",
+      "receipt": "build/folder-step/review/static-final.log",
+      "revision": "tree equal to d052223a"
+    },
+    {
+      "command": "python3 scripts/lapis.py ui-review",
+      "result": "passed; configure, build, ui-full-background, ui-shortcuts-background and terminal-input-background, offscreen with the software scene graph",
+      "receipt": "build/reports/ui-review/20261214T040656Z-xl9a5pex/receipt.json",
+      "revision": "tree equal to d052223a"
+    },
+    {
+      "command": "cmake --preset tsan -B build/desktop-tsan -DLAPIS_BUILD_DESKTOP=ON; build lapis_folder_search_tests, lapis_folder_step_tests and lapis_config_tests; folder-search, folder-step-ui and config under ThreadSanitizer",
+      "result": "folder-search and folder-step-ui passed with no report. config timed out once at its 20 s limit while the machine's load average was above 20 from other work; run directly it passed in 29 s with no report, and through ctest again in 12.6 s",
+      "receipt": "build/folder-step/review/desktop-tsan.log and build/folder-step/review/config-tsan-direct.log",
+      "revision": "tree equal to d052223a"
+    },
+    {
+      "command": "cmake --preset asan -B build/desktop-asan -DLAPIS_BUILD_DESKTOP=ON; the same targets and suites under AddressSanitizer and UndefinedBehaviorSanitizer",
+      "result": "three of three passed with no report (1.4 s, 2.0 s, 12.7 s)",
+      "receipt": "build/folder-step/review/desktop-asan.log",
+      "revision": "tree equal to d052223a"
+    }
+  ],
+  "what_the_tests_show": {
+    "folder-step-ui, the rows": "in the real form, a search result's row shows its label from the home folder and a child's row its name, each ending in one slash. The check waits for the form to create its rows.",
+    "folder-step-ui, the rest": "search, Return and Tab as recorded in evidence/folder-search-20261213.json, now with the graphics API chosen once: software in the test's background mode, Vulkan otherwise.",
+    "folder-search, roots are read from the home folder": "a relative root is walked as the folder of that name under the home folder. With the disk's own root and a folder inside it as the roots, no child of the disk's root is joined with a second slash, and no folder under the other root is listed as a first level: that root is inside the disk's own and adds nothing. The case reads the disk's own top folders, to a budget of 60.",
+    "folder-search, a walk of replaced roots is dropped": "the roots are set while a walk of the home folder runs: nothing of the old roots is shown, two walks are counted, and only the new root's folder is looked through.",
+    "folder-search, a child is not listed twice": "a folder that two roots spelled differently (by case) is listed once.",
+    "folder-search, the config names the roots": "seventeen roots set through Settings are refused and the roots are as they were; blanks among the roots are not roots; the rest as before."
+  },
+  "non_claims": [
+    "That a superseded search ends before it reads a folder is not exercised by a test: it needs two searches queued behind the walk on the pool's two threads, which a test cannot hold. The change is read in the code, and the existing search cases show numbering and answers unchanged.",
+    "The replaced-roots case cannot make the pool thread be mid-walk at a chosen moment. From the owner's thread the old walk's first hand-over cannot arrive before setRoots, so the case is the same whichever comes first; the early end between two entries was not observed on its own.",
+    "The disk's own root is walked in one case, to 60 folders: the names it reads depend on the Mac, and the case asserts none of them.",
+    "Two roots that name one folder through a link (not by case) are still listed twice: roots are kept as written, so labels and the conversations' folders keep their spelling.",
+    "The window's fallback search was not changed: a host that passes no library still gets one with no roots. Only its contract is now stated, where the option is declared and in architecture.md.",
+    "The first three levels are handed over as each ends and the rest once when the walk ends. The walk was not measured again: lapis_folder_walk_probe is opt-in and its numbers depend on the machine.",
+    "No native window, GPU presentation, macOS input routing or IME was exercised.",
+    "The Debug preset, the headless sanitizer presets, just ui-check, just native-input, Linux and the full analysis stage of just check were not run: the round changes two desktop sources, one QML file, one header comment and two desktop tests, all covered above."
+  ]
+}
