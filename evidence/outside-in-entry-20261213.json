@@ -11,7 +11,7 @@
     "digest": "4d1d11a2e1d7f0f01a00999d92ac66403609ec544080f88516f708d66baf3b8f",
     "changed_paths": 19
   },
-  "platform": "macOS 26.7.1 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every UI check ran offscreen with the software scene graph: no native GPU presentation, window or input was exercised.",
+  "platform": "macOS 26.7.4 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every UI check ran offscreen with the software scene graph: no native GPU presentation, window or input was exercised.",
   "validation": [
     {
       "command": "cmake --build --preset desktop -j 12 && QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop -j 4 --output-on-failure",
