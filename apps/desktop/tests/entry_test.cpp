@@ -16,18 +16,23 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalServer>
 #include <QLocalSocket>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QStringList>
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <exception>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -162,6 +167,12 @@ void theFolderIsReadFromTheCommandLine() {
             "a folder is not named to a launch without a window");
     launch = read({"lapis", "--serve"});
     require(!launch.plain && !launch.exit, "a launch without a window goes on as before");
+    launch = read({"lapis", "--registry", "/elsewhere/workspace.json", "."});
+    require(launch.exit == 2 &&
+                messages.constLast().contains(QStringLiteral("not with --registry")),
+            "a registry is named to a launch without a window, not with a folder");
+    launch = read({"lapis", "--registry", "/elsewhere/workspace.json"});
+    require(launch.plain && !launch.exit, "without a folder it goes on as before");
 
     require(programWords({"lapis", "--codex", "--", "codex", "--resume"}) ==
                 QStringList({QStringLiteral("codex"), QStringLiteral("--resume")}),
@@ -193,6 +204,80 @@ void nothingRunningLeavesTheLaunchToThisLapis() {
     entry.directory = fixture.made(root, QStringLiteral("project"));
     require(!lapis::desktop::hand_to_owner(options, entry).has_value(),
             "nothing holds the workspace: this lapis opens the window");
+}
+
+// A stand-in for a lapis that holds the workspace's socket without answering:
+// on a thread of its own, because the lapis asking waits without an event
+// loop, and so with none of its own. It takes each connection as it comes and
+// ends it at once, or holds it and never answers.
+class SocketHolder {
+  public:
+    enum class Manner : std::uint8_t { ends, silent };
+
+    SocketHolder(const QString& path, Manner manner) {
+        thread_ = std::thread([path, manner, this] {
+            QLocalServer server;
+            QList<QLocalSocket*> held;
+            const auto release = qScopeGuard([&] { qDeleteAll(held); });
+            listening_.store(server.listen(path));
+            ready_.release();
+            while (!stop_.load(std::memory_order_acquire)) {
+                if (!server.waitForNewConnection(50))
+                    continue;
+                while (auto* socket = server.nextPendingConnection()) {
+                    if (manner == Manner::silent)
+                        held.append(socket);
+                    else
+                        delete socket; // A local socket is aborted as it dies.
+                }
+            }
+        });
+        ready_.acquire();
+        require(listening_.load(), "the stand-in's socket");
+    }
+    ~SocketHolder() {
+        stop_.store(true, std::memory_order_release);
+        if (thread_.joinable())
+            thread_.join();
+    }
+    SocketHolder(const SocketHolder&) = delete;
+    SocketHolder& operator=(const SocketHolder&) = delete;
+
+  private:
+    QSemaphore ready_{};
+    std::atomic<bool> listening_{};
+    std::atomic<bool> stop_{};
+    std::thread thread_;
+};
+
+// A socket held by something that ends the connection without an answer is no
+// owner: this lapis opens the window. One held by something that stays
+// connected and silent is alive, so a second window must not be opened over
+// the workspace it holds: this lapis ends, saying so.
+void aSocketThatDoesNotAnswerIsNotARefusal() {
+    Folder fixture("a socket without a window");
+    const auto root = fixture.root();
+    WorkspaceOptions options;
+    options.storagePath = root.filePath(QStringLiteral("workspace.json"));
+    Entry entry;
+    entry.plain = true;
+    entry.directory = fixture.made(root, QStringLiteral("project"));
+    const auto control = WorkspaceControl::path(options.storagePath);
+    {
+        const SocketHolder ending(control, SocketHolder::Manner::ends);
+        require(
+            !lapis::desktop::hand_to_owner(options, entry).has_value(),
+            "a connection ended without an answer is not a refusal: this lapis opens the window");
+    }
+    QStringList messages;
+    printed = &messages;
+    const auto unprint = qScopeGuard([] { printed = nullptr; });
+    const auto before = qInstallMessageHandler(keep);
+    const auto restore = qScopeGuard([&] { qInstallMessageHandler(before); });
+    const SocketHolder silent(control, SocketHolder::Manner::silent);
+    const auto answer = lapis::desktop::hand_to_owner(options, entry, 700);
+    require(answer == 1 && messages.constLast().contains(QStringLiteral("has not answered in 1 s")),
+            "still connected and silent is alive: this lapis ends without opening another window");
 }
 
 // Stand-in CLIs first on PATH: an agent's real run stays up, while the update
@@ -587,6 +672,7 @@ int main(int argc, char** argv) {
     const std::pair<const char*, void (*)()> cases[] = {
         {"command line", theFolderIsReadFromTheCommandLine},
         {"nothing running", nothingRunningLeavesTheLaunchToThisLapis},
+        {"a socket that does not answer", aSocketThatDoesNotAnswerIsNotARefusal},
         {"the window", theWindowOpensTheFolderItIsAskedFor},
         {"the host", theWindowlessHostSaysItHasNoWindow},
         {"two binaries", aSecondLapisHandsItsFolderToTheOneRunning},

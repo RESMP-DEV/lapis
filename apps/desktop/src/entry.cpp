@@ -98,10 +98,16 @@ std::optional<int> read_entry(const QCommandLineParser& parser, const QStringLis
     }
     if (after_dash_dash(typed) > 0)
         return std::nullopt; // A program without a mode: the launch checks name it.
-    // A plain launch: the window alone, or with one folder to open.
+    // A plain launch: the window alone, or with one folder to open. The window
+    // alone goes on as it always did. A folder is not opened with `--registry`,
+    // which a plain window does not read: the folder would go to the lapis
+    // folder's own workspace, whatever was named.
     entry.plain = true;
     if (before.isEmpty())
         return std::nullopt;
+    if (parser.isSet(QStringLiteral("registry")))
+        return refuse(QStringLiteral("A folder to open takes a plain lapis: not with --registry"),
+                      2);
     if (before.size() > 1)
         return refuse(QStringLiteral("lapis opens one folder, its options before it: not %1")
                           .arg(before.join(QLatin1Char(' '))),
@@ -112,7 +118,8 @@ std::optional<int> read_entry(const QCommandLineParser& parser, const QStringLis
     return std::nullopt;
 }
 
-std::optional<int> hand_to_owner(const WorkspaceOptions& options, const Entry& entry) {
+std::optional<int> hand_to_owner(const WorkspaceOptions& options, const Entry& entry,
+                                 int patience_ms) {
     if (!entry.plain)
         return std::nullopt;
     QLocalSocket socket;
@@ -130,10 +137,18 @@ std::optional<int> hand_to_owner(const WorkspaceOptions& options, const Entry& e
     QElapsedTimer waited;
     waited.start();
     QByteArray answer;
-    while (!answer.contains('\n') && answer.size() < 4096 && waited.elapsed() < 10000) {
+    while (!answer.contains('\n') && answer.size() < 4096 && waited.elapsed() < patience_ms) {
         if (!socket.waitForReadyRead(500) && socket.state() != QLocalSocket::ConnectedState)
             return std::nullopt;
         answer += socket.readAll();
+    }
+    if (!answer.contains('\n')) {
+        // Still connected and silent: the window is alive, so a second one must
+        // not be opened over the workspace it holds. It may yet open the folder.
+        socket.disconnectFromServer();
+        return refuse(QStringLiteral("The lapis that is running has not answered in %1 s")
+                          .arg(qMax(1, qRound(patience_ms / 1000.0))),
+                      1);
     }
     const auto reply = QJsonDocument::fromJson(answer.trimmed()).object();
     if (reply.value(QStringLiteral("ok")).toBool())

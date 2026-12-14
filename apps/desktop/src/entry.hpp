@@ -35,10 +35,13 @@ struct Entry {
 [[nodiscard]] std::optional<int> read_entry(const QCommandLineParser& parser,
                                             const QStringList& typed, Entry& entry);
 // Asks the lapis holding the workspace of `options`' registry. Returns the exit
-// code when this process is done: the window took the request, or refused it
-// and its reason is printed here. None when this process is to open the window
-// itself: nothing runs, or only the windowless host does.
-[[nodiscard]] std::optional<int> hand_to_owner(const WorkspaceOptions& options, const Entry& entry);
+// code when this process is done: the window took the request, refused it and
+// its reason is printed here, or stayed connected without an answer for
+// `patience_ms` (ten seconds, as a terminal's lapis waits). None when this
+// process is to open the window itself: nothing runs, only the windowless host
+// does, or the connection ended without an answer.
+[[nodiscard]] std::optional<int> hand_to_owner(const WorkspaceOptions& options, const Entry& entry,
+                                               int patience_ms = 10000);
 // What the window does with such a request: shows the agent already open in
 // `directory`, or starts one there. Its id, or empty with the reason in `error`.
 [[nodiscard]] QString open_folder(Workspace& workspace, const QString& directory, QString* error);

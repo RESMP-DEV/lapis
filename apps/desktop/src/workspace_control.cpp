@@ -71,16 +71,19 @@ WorkspaceControl::~WorkspaceControl() { server_.close(); }
 void WorkspaceControl::accept() {
     while (auto* socket = server_.nextPendingConnection()) {
         connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        // A connection that sends nothing for a while is dropped. One that has
+        // asked is kept until it is answered, however long its request takes.
         auto* idle = new QTimer(socket);
         idle->setSingleShot(true);
         connect(idle, &QTimer::timeout, socket, &QLocalSocket::abort);
         idle->start(idle_ms);
         auto buffer = std::make_shared<QByteArray>();
-        connect(socket, &QLocalSocket::readyRead, this, [this, socket, buffer] {
+        connect(socket, &QLocalSocket::readyRead, this, [this, socket, buffer, idle] {
             *buffer += socket->readAll();
             const auto end = buffer->indexOf('\n');
             if (end < 0 && buffer->size() <= max_request)
                 return;
+            idle->stop();
             // One request per connection; anything after it is ignored.
             disconnect(socket, &QLocalSocket::readyRead, this, nullptr);
             socket->write(end < 0 || end > max_request

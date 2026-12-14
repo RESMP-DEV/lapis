@@ -734,8 +734,11 @@ the common case. With an agent mode (`--codex`, `--claude`, `--shell`) or a
 qualification (`--development-shell`, `--smoke-input`) the word is a program's
 first, as it always was. Options come before the folder, as every option does
 on this command line. A folder that is not one, a second word, or a folder
-named to one of those launches ends the typed lapis with its reason (exit 2)
-before anything starts (`read_entry` in `entry.cpp`).
+named together with one of those options, or with `--registry` (which a plain
+window does not read, so the folder would go to the lapis folder's own
+workspace), ends the typed lapis with its reason (exit 2) before anything
+starts (`read_entry` in `entry.cpp`). The window alone is asked for as it
+always was.
 
 A plain launch asks the lapis that already holds its workspace over
 `workspace-control.sock` (`hand_to_owner`): one version 1 request, `open`,
@@ -755,6 +758,16 @@ answers that it has no window), the typed lapis opens a window and opens the
 folder there as the window opens (`finish_entry`); with a host, it takes the
 workspace over as any window does. Agents on another machine are never
 matched: their folders are there.
+
+The typed lapis waits ten seconds for the answer. A connection the window
+ends without one is not a refusal: whatever held the socket is gone, and the
+registry's lock decides whether this lapis may open a window of its own. A
+window still connected and silent for the whole wait is alive and still holds
+the workspace, so the typed lapis ends with that said (exit 1) rather than open
+a second one; the window may yet finish opening the folder. The window's own
+socket (`WorkspaceControl`) drops a connection that sends nothing for five
+seconds, and keeps one that has asked until it is answered, however long the
+request takes.
 
 This is a request the person typed, not something an agent's output asked
 for. The focus policy's deferral of automatic changes, during typing, held
