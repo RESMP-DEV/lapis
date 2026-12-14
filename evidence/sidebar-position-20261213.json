@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-14T03:15:00Z",
+  "agent": "ZCode, one session, no subagents",
+  "base_revision": "41ecf5df378af9f817ae24ba86507e7a9f4c71a8",
+  "source_revision": "1b150645e7d689283a020427533439fd0e4ada10",
+  "runtime_validation_revision": "1b150645e7d689283a020427533439fd0e4ada10",
+  "scope": "The fourth of the slices requested on 2026-12-13 (receipt r_20261213T085453Z_5da106): the left sidebar also capable of being the top, since people differ in where they want the navigation. sidebarPosition in lapis.json says where the navigation sits, left (the built-in value, a sidebar beside the stage) or top (a bar across the window with the same groups in one row); Settings (General), Commands and the file all write the one key. TopBar.qml lists each category's name then its agents in the sidebar's order and calls the window functions the sidebar calls to select, to open the menus and to drag. Four commits from the key bindings' evidence commit: three pure moves into their own units (the drag-or-click control 3dd69755, the status mark 53d21ecf, Settings' theme swatches 6bef4476) because Main.qml and Settings.qml are at their line ceilings, then 1b150645, the feature with its tests and documents. Window, Settings and config only: no session, adapter or wire change.",
+  "changed_source_manifest": {
+    "algorithm": "shasum -a 256 of: git diff --binary --full-index 41ecf5df..1b150645 -- ':(exclude)evidence/*'",
+    "digest": "39977727cf240a2f9780b4980d60c665abe773866bba27423a47d354ae1b2650",
+    "changed_paths": 19
+  },
+  "platform": "macOS 26.7.4 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every UI check ran offscreen with the software scene graph: no native GPU presentation, window, mouse wheel, trackpad or input was exercised.",
+  "captures": {
+    "command": "build/desktop/apps/desktop/lapis_sidebar_position_tests --background --case window --capture build/reports/sidebar-position/captures",
+    "files": [
+      "evidence/navigation-top-bar.png: the bar with the needs-you badge, New agent, Commands, General with its eight agents and Side with its one; the agent on the stage lit, the waiting agent's request diamond, the stage a gap under the bar with the window's whole width",
+      "evidence/navigation-top-bar-scrolled.png: after 24 long-named agents are added, the row scrolled to its end with the agent put on the stage in view and lit"
+    ],
+    "inspected": "Both, and the other four the run saves under build/reports/sidebar-position/captures (the needs-you filter, the sidebar moved back to the left, Settings' General page, the long row before the wheel): read as images in the session that made them"
+  },
+  "validation": [
+    {
+      "command": "cmake --build --preset desktop -j 12 && QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop -j 4 --output-on-failure",
+      "result": "passed; 72 of 72 enabled tests (69 from the base and the earlier slices, and sidebar-position-config, sidebar-position and sidebar-position-live), 8 disabled as at the base. An earlier run on the same branch, before the config test's golden file gained the new key, failed that one test; the golden file was corrected and the whole suite run again",
+      "receipt": "build/outside-in/sidebar-ctest-desktop.log",
+      "revision": "tree equal to 1b150645"
+    },
+    {
+      "command": "python3 scripts/lapis.py quality",
+      "result": "passed; repository contracts, the debug hook index, the line-count budget (Main.qml at 4482 of its 4505 lines, Settings.qml at 1310 of 1358, config.cpp at 1483 of 1491, config_test.cpp at 1534 of 1534), clang-format, git diff whitespace, Ruff lint and format and 697 Python unit tests",
+      "receipt": "build/reports/quality/receipt.json",
+      "revision": "tree equal to 1b150645"
+    },
+    {
+      "command": "python3 scripts/lapis.py ui-review",
+      "result": "passed; configure, build, ui-full-background, ui-shortcuts-background and terminal-input-background. A first attempt the same hour failed ui-full-background on its 45-second limit while the machine's load average was about 29 from other processes; the same binary run directly passed in 42 seconds, and the review passed on its second attempt. The review shows the navigation on the left only: it does not run the bar",
+      "receipt": "build/reports/ui-review/20261214T031045Z-drk_bdi1/receipt.json",
+      "revision": "tree equal to 1b150645"
+    },
+    {
+      "command": "clang-tidy -p build/desktop on each of the four translation units the branch changed or added that C++ touched (config.cpp, config_layout.cpp, config_test.cpp, sidebar_position_test.cpp); cppcheck --project=<the desktop compile database's 158 first-party source entries> --library=qt --enable=warning,performance,portability --error-exitcode=1 --inline-suppr",
+      "result": "clang-tidy: no finding; cppcheck: exit 0. The first pass reported two (the live test's cognitive complexity one over the threshold, and the new getter returning a member by value); the test's setup moved into helper functions and the getter returns by const reference, and both tools ran again",
+      "receipt": "build/outside-in/sidebar-static.log",
+      "revision": "tree equal to 1b150645"
+    },
+    {
+      "command": "cmake --preset tsan -B build/desktop-tsan -DLAPIS_BUILD_DESKTOP=ON; build; sidebar-position-config, sidebar-position and sidebar-position-live under ThreadSanitizer",
+      "result": "three of three passed with no report",
+      "receipt": "build/outside-in/sidebar-desktop-tsan.log",
+      "revision": "tree equal to 1b150645"
+    },
+    {
+      "command": "cmake --preset asan -B build/desktop-asan -DLAPIS_BUILD_DESKTOP=ON; the same three under AddressSanitizer",
+      "result": "three of three passed with no report",
+      "receipt": "build/outside-in/sidebar-desktop-asan.log",
+      "revision": "tree equal to 1b150645"
+    },
+    {
+      "command": "the pure moves, each before the feature was built on it",
+      "result": "the first (3dd69755) with the whole desktop suite, 68 passed and config passing alone at 16.4 seconds after a 20-second timeout under load, and lapis_ui_preview_tests --background; the second (53d21ecf) with visual-ui, visual-new-session, visual-tab-flow, visual-view-knob and key-bindings and the same UI checks; the third (6bef4476) with the UI checks and their --shortcuts-only run, which click the theme swatches to change a theme; each with the line-count budget",
+      "receipt": "build/outside-in/sidebar-move-ctest.log, sidebar-move2-ui-preview.log, sidebar-move3-ui-preview.log and sidebar-move3-appearance-input.log",
+      "revision": "3dd69755, 53d21ecf and 6bef4476"
+    }
+  ],
+  "what_the_tests_show": {
+    "sidebar-position-config": "the left is the built-in value and is listed for Reset; another name is refused with no change signal; the top is saved beside the file's other keys and survives a reload; the same position again changes nothing; a save that fails rolls back; a file that says anything else, or nothing, reads as the left",
+    "sidebar-position": "the production QML over a workspace with fixture agents, with the navigation at the top: the bar spans the window 8 pixels in and starts a gap above the stage, which has the window's whole width, while the sidebar, its slot and the title line are gone; each category's name comes before its agents and the groups follow in the sidebar's order, every control on one row as tall as the sidebar's buttons; a chip is titled as its sidebar row is; the agent on the stage and its category are the lit ones and an agent waiting on you carries the request diamond; a click shows an agent in its category and a click on a name shows that category; a right click opens the agent's menu; New agent and Commands open the form and the palette; the needs-you filter leaves only the agent waiting on you; Commands lists the other side and running it puts the sidebar back beside the stage with the stage at its edge, and lists the top; Settings shows the choice marked and moves the navigation both ways; Command-B hides the bar, the title line and the stage take its room, and it slides back; a window 700 pixels wide hides the bar and shows the title line; an agent dragged onto another category's name moves there and a category dragged onto another's near half moves before it; with 24 long-named agents the row is longer than the window, a wheel notch scrolls it, and the agent put on the stage is scrolled into view",
+    "sidebar-position-live": "two real Shells in a live workspace: both are in the bar, in the workspace's order, the second on the stage and lit, the first titled as its sidebar row is, and a click shows the first",
+    "config": "the existing suite with sidebarPosition added to the golden file: every setting Settings changes lands on its own key beside hand-written keys left as they were",
+    "ui-full-background, ui-shortcuts-background and terminal-input-background": "the existing offscreen UI checks, which the branch does not extend: they still pass with the window's new layout properties, the Settings row and the three units moved out"
+  },
+  "non_claims": [
+    "Nothing native was exercised: no real window, mouse wheel, trackpad swipe, AppKit input routing or GPU presentation. The wheel event in sidebar-position is one the test sends; the drag and the clicks are events the test sends to the window.",
+    "The bar's buttons (Needs you, New agent, Commands) are part of its scrolling row: a row longer than the window scrolls them out of sight. Their keys still work; a fixed block was not built.",
+    "A change of position is instant. Only Command-B's show and hide slides, as it does for the sidebar.",
+    "The routine UI review (just ui-review) does not run the bar and keeps no capture of it; the captures here come from the test binary's --capture option.",
+    "The Debug preset and the headless sanitizer presets were not run: the branch changes no session source.",
+    "just ui-check, just native-input, just ios-check, Linux and the full analysis stage of just check and just desktop were not run.",
+    "The first pure move's whole-suite run was under a load average above 20 from other work: one test timed out at its 20-second limit and passed alone; no other test was re-run alone."
+  ]
+}
