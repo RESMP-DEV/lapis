@@ -72,3 +72,5 @@ CMakeLists.txt.user*
 
 # Machine-local next-prompt pair/person index (private runtime cache).
 apps/desktop/src/next_prompt_pairs.json*
+# required by the cmake canary
+build/
