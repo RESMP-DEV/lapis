@@ -12,7 +12,7 @@
 namespace lapis::session {
 // Internal launch contract v1. Arguments are passed literally, never interpreted
 // by a shell. Initial geometry is not part of attachment identity.
-enum class AgentMode : std::uint8_t { terminal, codex, claude };
+enum class AgentMode : std::uint8_t { terminal, codex, claude, shell };
 struct LaunchSpec {
     QString program;
     QStringList arguments;
@@ -28,13 +28,16 @@ struct LaunchSpec {
 // that mirror.
 struct AgentModeIdentity {
     AgentMode mode;
-    const char* name;   // codex, claude or terminal
+    const char* name;   // codex, claude, shell or terminal
     const char* option; // the person's option name; empty for a plain terminal
     const char* flag;   // the session service's flag; empty for a plain terminal
 };
-inline constexpr std::array<AgentModeIdentity, 3> agent_mode_identities{{
+inline constexpr std::array<AgentModeIdentity, 4> agent_mode_identities{{
     {AgentMode::codex, "codex", "codex", "--codex"},
     {AgentMode::claude, "claude", "claude", "--claude"},
+    // A lapis Shell: a login shell in which the CLIs' names run lapis's
+    // aliases and report to its service.
+    {AgentMode::shell, "shell", "shell", "--shell"},
     {AgentMode::terminal, "terminal", "", ""},
 }};
 

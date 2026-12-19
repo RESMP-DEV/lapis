@@ -9,7 +9,9 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QHash>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QVariantMap>
 #include <functional>
@@ -60,6 +62,7 @@ QString fixture(const QString& id) {
         {QStringLiteral("agy"), QString()},
         {QStringLiteral("kimi"), QStringLiteral("/usr/bin/true")},
         {QStringLiteral("gemini"), QStringLiteral("/usr/bin/true")},
+        {QStringLiteral("shell"), QStringLiteral("/bin/sh")},
     };
     return programs.value(id);
 }
@@ -149,6 +152,47 @@ void probes_report_their_own_answers() {
     const auto missing = rowFor(status, QStringLiteral("agy"));
     require(missing.value(QStringLiteral("state")).toString() == QStringLiteral("missing"),
             "an unresolved harness says missing without running a probe");
+    const auto shell = rowFor(status, QStringLiteral("shell"));
+    require(shell.value(QStringLiteral("state")).toString() == QStringLiteral("ok") &&
+                shell.value(QStringLiteral("resolved")).toString() == QStringLiteral("/bin/sh") &&
+                shell.value(QStringLiteral("probed")).toBool(),
+            "the Shell is probed through its resolved program");
+}
+
+// The Shell is asked with a command its login shell takes, not `--version`,
+// which not every shell takes: a stand-in that ends by 3 on that word still
+// answers ok, and says the words it was asked with.
+void the_shell_is_asked_with_a_command_not_a_version_flag() {
+    QTemporaryDir directory(QStringLiteral("/tmp/lpstat-XXXXXX"));
+    require(directory.isValid(), "the fixture's folder");
+    const auto shell = directory.filePath(QStringLiteral("shell-of-the-test"));
+    QFile out(shell);
+    require(out.open(QIODevice::WriteOnly), "the stand-in is written");
+    out.write(R"sh(#!/bin/sh
+printf '%s\n' "$*"
+case "$1" in --version) exit 3 ;; esac
+exit 0
+)sh");
+    out.close();
+    require(out.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner),
+            "the stand-in runs");
+    const auto programs = [&shell](const QString& id) {
+        return id == QStringLiteral("shell") ? shell : fixture(id);
+    };
+    ToolStatus status(programs);
+    status.refresh();
+    require(settle([&status] {
+                return rowFor(status, QStringLiteral("shell"))
+                           .value(QStringLiteral("state"))
+                           .toString() != QStringLiteral("unknown");
+            }),
+            "the Shell answered");
+    const auto row = rowFor(status, QStringLiteral("shell"));
+    require(row.value(QStringLiteral("state")).toString() == QStringLiteral("ok") &&
+                row.value(QStringLiteral("resolved")).toString() == shell &&
+                row.value(QStringLiteral("probed")).toBool() &&
+                row.value(QStringLiteral("detail")).toString() == QStringLiteral("-c exit 0"),
+            "the Shell is asked with a command its login shell takes, not --version");
 }
 
 void answers_expire_to_stale_without_rewording() {
@@ -231,6 +275,7 @@ int main(int argc, char** argv) {
     try {
         catalog_is_the_only_row_source();
         probes_report_their_own_answers();
+        the_shell_is_asked_with_a_command_not_a_version_flag();
         answers_expire_to_stale_without_rewording();
         noisy_probe_output_is_bounded_while_running();
         one_harness_can_be_asked_again();

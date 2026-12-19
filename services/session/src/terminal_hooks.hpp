@@ -25,11 +25,15 @@ namespace lapis::session {
 // line and in no file. The first init sequence binds it; later inits, and
 // events without it, are ignored, so text the agent displays cannot pose as
 // a hook. For a local Codex agent the session service makes the nonce and
-// binds it itself (bind), so no init sequence is ever printed. Every lapis
+// binds it itself (bind), so no init sequence is ever printed. A lapis Shell
+// binds one nonce per CLI the same way, since any of them may be typed; each
+// alias (shell_alias.hpp) writes its own frames. Every lapis
 // sequence is removed from the output before the terminal sees it. Frames
 // carry bounded metadata only, never prompts.
 struct TerminalHookEvent {
-    QString cli; // "claude", "codex" or "omp", as bound by the init sequence
+    // "claude", "codex" or "omp" as bound by an init sequence; for a lapis
+    // Shell, the alias whose nonce the frame carried.
+    QString cli;
     QJsonObject source;
 };
 
@@ -42,20 +46,31 @@ class TerminalHookChannel {
     // Quarantine is bounded in output bytes so a stream without a terminator
     // cannot suppress the terminal forever.
     static constexpr qsizetype max_discard = max_sequence * 4;
+    // The most CLIs one terminal binds (a lapis Shell binds one per alias).
+    static constexpr std::size_t max_bindings = 8;
     // The output without lapis sequences, in order. A possible sequence cut
     // by the end of this read is held until the next one; it cannot draw
     // anything by itself. Authenticated events are appended to `events`.
     [[nodiscard]] QByteArray filter(QByteArrayView output, std::vector<TerminalHookEvent>& events);
     // Binds a nonce lapis made itself, as the init sequence would: a local
     // Codex agent's notify program is started with it in its environment, so
-    // nothing ever prints it. False when already bound or the values are not
-    // valid; later init sequences are then ignored.
+    // nothing ever prints it. False when the CLI or the nonce is bound
+    // already, the values are not valid, or max_bindings are bound. Init
+    // sequences are ignored once anything is bound.
     bool bind(QByteArrayView cli, QByteArrayView nonce);
-    [[nodiscard]] bool bound() const { return !nonce_.isEmpty(); }
-    [[nodiscard]] const QString& cli() const { return cli_; }
+    [[nodiscard]] bool bound() const { return !bindings_.empty(); }
+    // The CLI of the first binding, or empty when nothing is bound.
+    [[nodiscard]] QString cli() const {
+        return bindings_.empty() ? QString() : bindings_.front().cli;
+    }
 
   private:
     enum class DiscardResult : std::uint8_t { recover, partial, ready };
+
+    struct Binding {
+        QByteArray nonce;
+        QString cli;
+    };
 
     void accept(QByteArrayView body, std::vector<TerminalHookEvent>& events);
     [[nodiscard]] DiscardResult advance_discard(QByteArrayView data, qsizetype& discard_from);
@@ -63,8 +78,7 @@ class TerminalHookChannel {
     QByteArray carry_;
     bool discarding_{};
     qsizetype discarded_{};
-    QByteArray nonce_;
-    QString cli_;
+    std::vector<Binding> bindings_;
 };
 
 // Turn boundaries of a CLI whose only real signal is a finished turn: Codex

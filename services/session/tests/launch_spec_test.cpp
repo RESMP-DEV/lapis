@@ -35,24 +35,29 @@ template <typename Operation> void rejects(Operation operation) {
 void agent_mode_table() {
     require(agent_mode_name(AgentMode::codex) == QStringLiteral("codex"));
     require(agent_mode_name(AgentMode::claude) == QStringLiteral("claude"));
+    require(agent_mode_name(AgentMode::shell) == QStringLiteral("shell"));
     require(agent_mode_name(AgentMode::terminal) == QStringLiteral("terminal"));
 
     require(agent_mode_option(AgentMode::codex) == QStringLiteral("codex"));
     require(agent_mode_option(AgentMode::claude) == QStringLiteral("claude"));
+    require(agent_mode_option(AgentMode::shell) == QStringLiteral("shell"));
     // A plain terminal has no option to type.
     require(agent_mode_option(AgentMode::terminal).isEmpty());
 
     require(agent_mode_flag(AgentMode::codex) == QStringLiteral("--codex"));
     require(agent_mode_flag(AgentMode::claude) == QStringLiteral("--claude"));
+    require(agent_mode_flag(AgentMode::shell) == QStringLiteral("--shell"));
     // A plain terminal runs without a flag.
     require(agent_mode_flag(AgentMode::terminal).isEmpty());
 
     // A flag selects its mode and no other.
     require(agent_mode_from_flag(QStringLiteral("--codex")) == AgentMode::codex);
     require(agent_mode_from_flag(QStringLiteral("--claude")) == AgentMode::claude);
+    require(agent_mode_from_flag(QStringLiteral("--shell")) == AgentMode::shell);
     // The terminal has no flag, and an empty, unknown or differently cased
     // flag names no mode.
     require(!agent_mode_from_flag(QStringLiteral("--terminal")).has_value());
+    require(!agent_mode_from_flag(QStringLiteral("--aliases")).has_value());
     require(!agent_mode_from_flag(QString()).has_value());
     require(!agent_mode_from_flag(QStringLiteral("codex")).has_value());
     require(!agent_mode_from_flag(QStringLiteral("--unknown")).has_value());
@@ -61,6 +66,7 @@ void agent_mode_table() {
     // An option selects its mode and no other.
     require(agent_mode_from_option(QStringLiteral("codex")) == AgentMode::codex);
     require(agent_mode_from_option(QStringLiteral("claude")) == AgentMode::claude);
+    require(agent_mode_from_option(QStringLiteral("shell")) == AgentMode::shell);
     // The terminal has no option, and an empty, unknown or differently cased
     // option names no mode.
     require(!agent_mode_from_option(QStringLiteral("terminal")).has_value());
@@ -120,6 +126,10 @@ int main(int argc, char** argv) {
                                 .directory = QStringLiteral("/")};
         for (const auto& [mode, expected] :
              {std::pair{AgentMode::terminal,
+                        "7843c56fa9e8312702dc9138b4738a8a380b6e911386f6baa62ac54787ab42d4"},
+              // A lapis Shell runs its program as a plain terminal does, and
+              // attaches to a service started for one just the same.
+              std::pair{AgentMode::shell,
                         "7843c56fa9e8312702dc9138b4738a8a380b6e911386f6baa62ac54787ab42d4"},
               std::pair{AgentMode::codex,
                         "3481055a2227832731bcea701d32fa2747c082778bda7712bea8b554ceb0f83d"},

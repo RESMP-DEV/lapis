@@ -144,12 +144,14 @@ QByteArray TerminalHookChannel::filter(QByteArrayView output,
 }
 
 bool TerminalHookChannel::bind(QByteArrayView cli, QByteArrayView nonce) {
-    if (!nonce_.isEmpty() || !valid_nonce(nonce) ||
-        (cli != QByteArrayView("claude") && cli != QByteArrayView("codex") &&
-         cli != QByteArrayView("omp")))
+    if (!valid_nonce(nonce) || bindings_.size() >= max_bindings)
         return false;
-    nonce_ = nonce.toByteArray();
-    cli_ = QString::fromLatin1(cli);
+    const auto taken = std::any_of(bindings_.cbegin(), bindings_.cend(), [&](const auto& bound) {
+        return bound.nonce == nonce || bound.cli == QString::fromLatin1(cli);
+    });
+    if (taken)
+        return false;
+    bindings_.push_back({nonce.toByteArray(), QString::fromLatin1(cli)});
     return true;
 }
 
@@ -162,10 +164,20 @@ void TerminalHookChannel::accept(QByteArrayView body, std::vector<TerminalHookEv
     const auto subject = body.sliced(first + 1, second - first - 1);
     const auto value = body.sliced(second + 1);
     if (kind == QByteArrayView("init")) {
+        // Only the first init binds, and only a CLI lapis's own launch names;
+        // a lapis Shell's aliases are bound by its service instead.
+        if (!bindings_.empty() ||
+            (subject != QByteArrayView("claude") && subject != QByteArrayView("codex") &&
+             subject != QByteArrayView("omp")))
+            return;
         static_cast<void>(bind(subject, value));
         return;
     }
-    if (kind != QByteArrayView("event") || nonce_.isEmpty() || subject != nonce_)
+    if (kind != QByteArrayView("event"))
+        return;
+    const auto bound = std::find_if(bindings_.cbegin(), bindings_.cend(),
+                                    [&](const auto& entry) { return entry.nonce == subject; });
+    if (bound == bindings_.cend())
         return;
     const auto decoded = QByteArray::fromBase64Encoding(value.toByteArray(),
                                                         QByteArray::AbortOnBase64DecodingErrors);
@@ -175,7 +187,7 @@ void TerminalHookChannel::accept(QByteArrayView body, std::vector<TerminalHookEv
     const auto document = QJsonDocument::fromJson(*decoded, &error);
     if (error.error != QJsonParseError::NoError || !document.isObject())
         return;
-    events.push_back({cli_, document.object()});
+    events.push_back({bound->cli, document.object()});
 }
 
 bool NotifyTurns::completed(const QJsonObject& source, attention::Tick now) {

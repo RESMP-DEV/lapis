@@ -48,81 +48,6 @@
 
 namespace lapis::desktop {
 namespace {
-// Writes `content` to `path` atomically and owner-only.
-bool update_private_file(const QString& path, const QByteArray& content) {
-    QString error;
-    if (!session::posix::write_private_file(path, content, &error)) {
-        qWarning().noquote() << "lapis cannot write" << error;
-        return false;
-    }
-    return true;
-}
-// OMP has no hook socket or observer, so its turns are reported by an
-// extension the overlay below loads. It prints the terminal sequences of the
-// session service's terminal_hooks.hpp with the nonce lapis puts in OMP's
-// environment, from the top-level agent only (OMP rebinds extensions to every
-// subagent). OMP does not expose an agent identity in ExtensionContext, but
-// its top-level TUI runner is mode "tui" while rebound subagent runners stay
-// in the default print mode. Without the nonce, as in an OMP lapis did not
-// start, it prints nothing. Frames carry the event name and OMP's session id,
-// never text.
-constexpr char kOmpTurnsExtension[] =
-    R"ts(// Written by lapis: report this OMP agent's turns to lapis.
-const nonce = process.env.LAPIS_HOOK_NONCE ?? "";
-let bound = false;
-function send(event: Record<string, string>) {
-  const body = Buffer.from(JSON.stringify(event)).toString("base64");
-  process.stdout.write(`\x1b]7717;lapis-event;${nonce};${body}\x07`);
-}
-export default function lapisTurns(api: any) {
-  if (!/^[0-9a-f]{32}$/.test(nonce)) return;
-  const main = (ctx: any) => ctx?.mode === "tui";
-  const report = (type: string) => (_event: unknown, ctx: any) => {
-    if (!main(ctx)) return;
-    if (!bound) {
-      process.stdout.write(`\x1b]7717;lapis-init;omp;${nonce}\x07`);
-      bound = true;
-    }
-    const session = ctx?.sessionManager?.getSessionId?.();
-    send(typeof session === "string" && session ? { type, session_id: session } : { type });
-  };
-  api.on("session_start", report("session_start"));
-  api.on("session_switch", report("session_switch"));
-  api.on("agent_end", report("agent_end"));
-}
-)ts";
-// lapis's OMP config overlay (PI_CONFIG_FILES). OMP's main UI is inline, and
-// its default `tui.resizeScrollback` rebuild erases the scrollback and replays
-// the whole transcript on every settled resize; lapis shows that as the
-// conversation scrolling past, so the overlay keeps the repaint to the
-// viewport. It also loads the turn extension above.
-QString omp_overlay(const QString& directory) {
-    if (directory.isEmpty())
-        return {};
-    const QDir root(directory);
-    const auto extension = root.filePath(QStringLiteral("omp-lapis-turns.ts"));
-    if (!update_private_file(extension, QByteArray(kOmpTurnsExtension)))
-        return {};
-    const auto path = root.filePath(QStringLiteral("omp-lapis.yml"));
-    const QByteArray content =
-        "# Written by lapis: keep an inline OMP transcript in place when the\n"
-        "# terminal resizes; the default rebuild erases and replays every row.\n"
-        "tui:\n  resizeScrollback: preserve\n"
-        "# Report this agent's turns to lapis.\n"
-        "extensions:\n  - " +
-        QJsonDocument(QJsonArray{extension}).toJson(QJsonDocument::Compact).mid(1).chopped(1) +
-        "\n";
-    return update_private_file(path, content) ? path : QString();
-}
-// A fresh 32-hex-digit nonce for the terminal hook channel.
-QString hook_nonce() {
-    std::array<quint32, 4> words{};
-    QRandomGenerator::system()->fillRange(words.data(), words.size());
-    QString text;
-    for (const auto word : words)
-        text += QStringLiteral("%1").arg(word, 8, 16, QLatin1Char('0'));
-    return text;
-}
 
 // Returns true once the lock holder identifies itself as a helper, or false
 // if the lock becomes available before its marker is published.
@@ -239,7 +164,8 @@ QString Workspace::defaultEndpoint() {
 }
 
 Workspace::Workspace(WorkspaceMode mode, WorkspaceOptions options)
-    : restore_agents_(options.restoreAgents), update_harnesses_(options.updateHarnesses),
+    : harness_arguments_(options.harnessArguments), agent_defaults_(options.agentDefaults),
+      restore_agents_(options.restoreAgents), update_harnesses_(options.updateHarnesses),
       headless_(options.headless), update_timeout_ms_(std::max(qint64{1}, options.updateTimeoutMs)),
       fixture_mode_(mode == WorkspaceMode::fixture) {
     transcript_ = new TranscriptModel(this);
@@ -275,6 +201,8 @@ Workspace::Workspace(WorkspaceMode mode, WorkspaceOptions options)
             const AgentRecord agent{active_category_, endpoint, launch, harness};
             items_.front()->setHarnessId(harness);
             items_.front()->setStatusSource(statusSource(agent));
+            if (launch.agent == session::AgentMode::shell)
+                items_.front()->setServiceEnvironment(alias_environment());
             agents_.insert(QStringLiteral("shell"), agent);
             watch(items_.front().get());
             update_log_directory_ = QFileInfo(endpoint).absolutePath();
@@ -1333,11 +1261,23 @@ QString Agent::agentName() const {
     return harness ? harness->label : QStringLiteral("Agent");
 }
 void Agent::setHarnessId(const QString& id) {
-    if (harness_id_ == id)
+    if (harness_id_ == id) {
+        emit identityChanged();
         return;
+    }
+    // The CLI an alias has in front belongs to the harness set before.
+    front_harness_.clear();
     harness_id_ = id;
     emit identityChanged();
     emit statusChanged();
+}
+// A lapis Shell shows the CLI its alias has in front, and the shell again
+// when the CLI is gone (wire::shell_front, in each attention snapshot).
+void Agent::setFrontHarness(const QString& id) {
+    if (front_harness_ == id)
+        return;
+    front_harness_ = id;
+    emit identityChanged();
 }
 QString configured_model_label(const QString& id) {
     static const QRegularExpression glm(QStringLiteral(R"(^glm-(\d+(?:\.\d+)?)(.*)$)"),
@@ -1634,6 +1574,10 @@ std::optional<Workspace::ResumeLaunch> Workspace::agentLaunch(const AgentRequest
         arguments += generated;
     else
         arguments = arguments.first(literal) + generated + arguments.sliced(literal);
+    // A lapis Shell is the person's login shell of the folder, as the side
+    // terminal's is of home.
+    if (harness->adapter == HarnessAdapter::shell)
+        arguments = QStringList{QStringLiteral("-l"), QStringLiteral("-i")} + arguments;
     if (!request.machine.isEmpty()) {
         std::optional<session::LaunchSpec> launch;
         const auto refusal = remoteLaunch(request, harness->command, arguments, launch);
@@ -2466,34 +2410,6 @@ void Workspace::finishReload(const QString& id, int waits) {
 QString Workspace::agentMachine(const AgentRecord& agent) {
     const auto remote = remoteCommand(agent.launch);
     return remote ? remote->first : QString();
-}
-void Workspace::prepareStart(AgentRecord& agent, Agent& item) {
-    QHash<QString, QString> environment;
-    // Charts a local agent draws follow the visual view's theme: matplotlib
-    // reads the style lapis writes, and other plotting code can read the
-    // palette. Only once the view has written one, and never over a
-    // MATPLOTLIBRC the person set.
-    const auto charts = transcript::chart_style_folder();
-    if (!remoteCommand(agent.launch) && QFile::exists(charts + QStringLiteral("/matplotlibrc")) &&
-        qEnvironmentVariableIsEmpty("MATPLOTLIBRC")) {
-        environment.insert(QStringLiteral("MATPLOTLIBRC"), charts);
-        environment.insert(QStringLiteral("LAPIS_CHART_PALETTE"),
-                           charts + QStringLiteral("/palette.json"));
-    }
-    if (agent.harness == QLatin1String("omp") && !remoteCommand(agent.launch)) {
-        const auto overlay = omp_overlay(QFileInfo(storage_path_).absolutePath());
-        if (!overlay.isEmpty()) {
-            // Append to a user's overlays rather than replace them.
-            const auto existing = qEnvironmentVariable("PI_CONFIG_FILES");
-            environment.insert(QStringLiteral("PI_CONFIG_FILES"),
-                               existing.isEmpty() ? overlay
-                                                  : existing + QDir::listSeparator() + overlay);
-            environment.insert(QStringLiteral("LAPIS_HOOK_NONCE"), hook_nonce());
-        }
-    }
-    if (remoteCommand(agent.launch))
-        agent.launch.arguments.last().remove(retiredPlanPreamble());
-    item.setServiceEnvironment(std::move(environment));
 }
 void Workspace::reconnectIfDropped(const QString& id) {
     using namespace std::chrono_literals;

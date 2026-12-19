@@ -20,6 +20,11 @@ QString harnessExecutable(const HarnessDescriptor& harness) {
 }
 } // namespace
 
+QString login_shell_program() {
+    const auto shell = qEnvironmentVariable("SHELL");
+    return shell.isEmpty() ? session::login_shell() : shell;
+}
+
 QStringList HarnessDescriptor::defaultArguments() const {
     if (id == QLatin1String("codex"))
         return {QStringLiteral("-c"), QStringLiteral("check_for_update_on_startup=false")};
@@ -64,6 +69,14 @@ const std::vector<HarnessDescriptor>& harnesses() {
          .adapter = HarnessAdapter::codex,
          .modelOption = HarnessModelOption::shortOption,
          .resumeOption = QStringLiteral("resume")},
+        {.id = QStringLiteral("shell"),
+         .label = QStringLiteral("Shell"),
+         .command = QString(),
+         .updateCommand = {},
+         .offered = true,
+         .adapter = HarnessAdapter::shell,
+         .modelOption = HarnessModelOption::unsupported,
+         .resumeOption = QString()},
         {.id = QStringLiteral("opencode"),
          .label = QStringLiteral("OpenCode"),
          .command = QStringLiteral("opencode"),
@@ -127,6 +140,8 @@ QString harness_adapter_name(HarnessAdapter adapter) {
         return session::agent_mode_name(session::AgentMode::claude);
     case HarnessAdapter::terminal:
         return session::agent_mode_name(session::AgentMode::terminal);
+    case HarnessAdapter::shell:
+        return session::agent_mode_name(session::AgentMode::shell);
     }
     return session::agent_mode_name(session::AgentMode::terminal);
 }
@@ -141,6 +156,15 @@ const HarnessDescriptor* find_harness(const QString& id) {
 
 QString harness_program(const QString& id) {
     const auto* harness = find_harness(id);
-    return harness ? harnessExecutable(*harness) : QString();
+    if (harness == nullptr)
+        return QString();
+    if (harness->adapter == HarnessAdapter::shell) {
+        auto shell = login_shell_program();
+        // A name without a folder is looked up on PATH, as the other CLIs are.
+        if (!QFileInfo(shell).isExecutable() && !shell.contains(QLatin1Char('/')))
+            shell = QStandardPaths::findExecutable(shell);
+        return QFileInfo(shell).isExecutable() ? shell : QString();
+    }
+    return harnessExecutable(*harness);
 }
 } // namespace lapis::desktop

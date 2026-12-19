@@ -39,7 +39,11 @@ CATALOG_LABELS = {
     "agy": "Antigravity",
     "kimi": "Kimi",
     "gemini": "Gemini",
+    "shell": "Shell",
 }
+# The catalog's one entry that runs no CLI of its own: a Shell is the person's
+# login shell with lapis's aliases in front of it (docs/agents.md, "Shell").
+SHELL = "shell"
 # The model flag each CLI takes, as its own help gives it. The catalog's
 # modelOption has to write exactly this flag: another shape would start the
 # CLI with a flag it does not read.
@@ -372,7 +376,13 @@ class HarnessParityTests(unittest.TestCase):
             )
 
     def test_offered_catalog_matches_remote_commands_and_folders(self):
-        offered_commands = [harness.command for harness in catalog() if harness.offered]
+        # The gateway finds each offered CLI's program by its command name. The
+        # Shell runs the person's login shell, which is no program to find.
+        offered_commands = [
+            harness.command
+            for harness in catalog()
+            if harness.offered and harness.adapter != SHELL
+        ]
         self.assertEqual(
             offered_commands,
             list(HARNESS_COMMANDS),
@@ -397,12 +407,15 @@ class HarnessParityTests(unittest.TestCase):
             )
         )
         catalog_ids = {harness.id for harness in catalog()}
+        # A Shell records no conversation to resume, so it writes no checkpoint.
+        checkpoint_agents = catalog_ids - {SHELL}
         self.assertEqual(
             known_agents,
-            catalog_ids,
+            checkpoint_agents,
             "services/session/src/agent_checkpoint.cpp known_agents and "
-            f"{CATALOG_FILE} ids disagree: missing {sorted(catalog_ids - known_agents)}, "
-            f"extra {sorted(known_agents - catalog_ids)}",
+            f"{CATALOG_FILE} ids disagree: missing "
+            f"{sorted(checkpoint_agents - known_agents)}, "
+            f"extra {sorted(known_agents - checkpoint_agents)}",
         )
 
     def test_catalog_adapters_match_the_agent_modes_they_name(self):
@@ -546,12 +559,14 @@ class HarnessParityTests(unittest.TestCase):
         documented = documented_update_commands((ROOT / AGENTS_DOC).read_text())
         offered = {harness.id for harness in catalog() if harness.offered}
         # The guide names the update command of every offered CLI but Codex,
-        # whose observer keeps the qualified build instead of updating it.
+        # whose observer keeps the qualified build instead of updating it, and
+        # the Shell, which runs no CLI of its own.
         self.assertEqual(
             set(documented),
-            offered - {"codex"},
+            offered - {"codex", SHELL},
             f"{AGENTS_DOC} names the update command of {sorted(documented)} but "
-            f"the offered CLIs are {sorted(offered)} and Codex takes none",
+            f"the offered CLIs are {sorted(offered)}, Codex takes none and the "
+            f"Shell runs no CLI",
         )
         for identifier, command in sorted(documented.items()):
             self.assertEqual(
@@ -611,13 +626,21 @@ class HarnessParityTests(unittest.TestCase):
         # The gateway keys the installed programs by the CLI's command name and
         # looks them up by harness id, so every CLI's command is its id.
         for harness in catalog():
+            if harness.adapter == SHELL:
+                self.assertEqual(
+                    harness.command,
+                    "",
+                    f"{CATALOG_FILE} entry {harness.id} is the Shell and runs "
+                    f"{harness.command}, but it is the person's login shell",
+                )
+                continue
             self.assertEqual(
                 harness.command,
                 harness.id,
                 f"{CATALOG_FILE} entry {harness.id} runs {harness.command}, but "
                 f"the phone looks the program up by the harness id",
             )
-        commands = [harness.command for harness in catalog()]
+        commands = [harness.command for harness in catalog() if harness.command]
         self.assertEqual(
             len(set(commands)),
             len(commands),
