@@ -161,6 +161,7 @@ for n, line in enumerate(sys.stdin, 1):
         static_cast<void>(waitFor([&] { return !servicesListening(); }, 5000));
     });
     {
+        QHash<QString, int> pings;
         Workspace workspace(WorkspaceMode::live, options);
         const auto close_owned = qScopeGuard([&] {
             for (const auto& value : workspace.agents())
@@ -176,7 +177,6 @@ for n, line in enumerate(sys.stdin, 1):
             static_cast<void>(waitFor([&] { return closedFully(workspace); }, 10000));
             static_cast<void>(waitFor([&] { return !servicesListening(); }, 10000));
         });
-        QHash<QString, int> pings;
         QObject::connect(&workspace, &Workspace::turnFinished,
                          [&pings](Agent* item) { ++pings[item->agentId()]; });
         workspace.setHarnessArguments(

@@ -84,6 +84,7 @@ constexpr std::array mode_aliases{
     std::pair{"codex", "--ask-for-approval"},
     std::pair{"codex", "--sandbox"},
     std::pair{"codex", "--full-auto"},
+    std::pair{"codex", "--yolo"},
 };
 static bool configuredModeOption(const QString& harness, const QString& option) {
     for (const auto& entry : mode_flags) {

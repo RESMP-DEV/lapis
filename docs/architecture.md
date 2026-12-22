@@ -616,7 +616,6 @@ nothing the shell starts inherits a nonce, the CLI in front included, so none
 can speak for another CLI. The alias folder sits beside the agent's endpoint,
 owner-only, holding that file, a link named after each CLI to the service
 binary and the startup files bash and zsh read in place of the person's own. A
-link of lapis's to a CLI no longer aliasedthe person's own. A
 link of lapis's to a CLI no longer aliased is removed at the next start; a
 file or link of the person's is never replaced. It never changes a CLI's
 configuration or the person's shell files, and refuses a folder that is a

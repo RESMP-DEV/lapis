@@ -477,6 +477,17 @@ void shell_names_the_cli_in_front() {
     require(cut.diagnostic.startsWith(QStringLiteral("lapis shell: codex\n")) &&
             shell_front(cut.diagnostic) == std::optional(QStringLiteral("codex")) &&
             cut.diagnostic.toUtf8().size() > 4000);
+    // A cut that lands on a character's end keeps the character whole: the
+    // bytes of the line are the room the bound left, none fewer.
+    const auto line = QStringLiteral("lapis shell: codex");
+    const auto room = 4096 - line.toUtf8().size() - 1;
+    require(room % 3 == 0);
+    auto exact_state = snapshot();
+    exact_state.diagnostic =
+        shell_diagnostic(QStringLiteral("codex"), QString(qsizetype{3000}, QChar(0x20AC)));
+    const auto exact = decode_attention_snapshot(encode_attention_snapshot(exact_state));
+    const auto exact_body = exact.diagnostic.section(QLatin1Char('\n'), 1).toUtf8();
+    require(exact_body.size() == room && !exact.diagnostic.contains(QChar(0xFFFD)));
     // A snapshot with no attention source says only that.
     AttentionSnapshot none;
     none.attachment = original.attachment;

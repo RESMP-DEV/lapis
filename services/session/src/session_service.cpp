@@ -369,9 +369,11 @@ class SessionService final : public QObject {
         claude_state_.reset();
         notify_turns_.reset();
         notify_state_.reset();
+        omp_extension_ = false;
         // The CLI that is gone, or replaced, leaves nothing of its own behind.
         resume_ = {};
-        static_cast<void>(forget_resume_record(resume_endpoint_));
+        if (!forget_resume_record(resume_endpoint_) && read_resume_record(resume_endpoint_))
+            qWarning() << "lapis: the resume record of the CLI that left could not be removed";
         journaled_.clear();
         decision_error_.clear();
         subagent_threads_.clear();
@@ -389,6 +391,8 @@ class SessionService final : public QObject {
             snapshot.attachment = attachment_;
             snapshot.diagnostic = wire::shell_diagnostic(front_cli_, QString());
             send_attention(snapshot);
+            // Sent at once, and known to the pacer: the next one keeps its spacing.
+            attention_pace_.published(attention_clock_.elapsed());
         } catch (const std::exception& error) {
             send_status(client_, wire::StatusCode::overloaded, QString::fromUtf8(error.what()));
             detach_client();
@@ -660,13 +664,20 @@ class SessionService final : public QObject {
                 entry->nonce = hook_nonce();
                 // A CLI's frames arrive under its adapter's name, as all hooks do.
                 const auto adapter = entry->hooks.isEmpty() ? entry.key() : entry->hooks;
+                const bool shared =
+                    std::any_of(alias_adapters_.cbegin(), alias_adapters_.cend(),
+                                [&](const auto& bound) { return bound == adapter; });
                 alias_adapters_.insert(entry.key(), adapter);
-                if (!terminal_hooks_->bind(adapter.toLatin1(), entry->nonce.toLatin1())) {
-                    // More CLIs than one terminal binds: this shell gets no
-                    // aliases rather than some.
+                if (shared || !terminal_hooks_->bind(adapter.toLatin1(), entry->nonce.toLatin1())) {
+                    // More CLIs than one terminal binds, or two that go by one
+                    // adapter: this shell gets no aliases rather than some.
                     terminal_hooks_.reset();
                     table.reset();
-                    qWarning() << "lapis aliases are off for this shell: too many CLIs";
+                    if (shared)
+                        qWarning()
+                            << "lapis aliases are off for this shell: two aliases go by" << adapter;
+                    else
+                        qWarning() << "lapis aliases are off for this shell: too many CLIs";
                     break;
                 }
             }

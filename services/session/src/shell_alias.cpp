@@ -65,7 +65,8 @@ if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a' &&
     ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
     PROMPT_COMMAND+=(__lapis_first)
 else
-    PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }__lapis_first"
+    PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
+}__lapis_first"
 fi
 )sh";
 constexpr std::string_view env_sh =
@@ -648,8 +649,8 @@ bool write_alias_frame(const QString& terminal, const QByteArray& frame) {
     if (!terminal.startsWith(QLatin1String("/dev/")) ||
         QFileInfo(terminal).canonicalFilePath() != terminal)
         return false;
-    const auto descriptor =
-        ::open(QFile::encodeName(terminal).constData(), O_WRONLY | O_NOCTTY | O_NOFOLLOW);
+    const auto descriptor = ::open(QFile::encodeName(terminal).constData(),
+                                   O_WRONLY | O_NOCTTY | O_NOFOLLOW | O_NONBLOCK);
     if (descriptor < 0)
         return false;
     struct stat info{};
@@ -666,7 +667,7 @@ bool write_alias_frame(const QString& terminal, const QByteArray& frame) {
         else if (count < 0 && errno == EINTR)
             continue;
         else
-            written = false;
+            written = false; // a full terminal drops the frame rather than wait
     }
     ::close(descriptor);
     return written;

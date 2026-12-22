@@ -110,11 +110,22 @@ void shares_harness_identity_and_configuration() {
             "a Shell cannot start without a login shell");
     // A login shell named without its folder is looked up on PATH, as the
     // other CLIs are.
+    // A PATH of the test's own, so the lookup does not depend on the machine.
+    QTemporaryDir path_folder;
+    const auto sh_folder = path_folder.filePath(QStringLiteral("bin"));
+    require(QDir().mkpath(sh_folder));
+    require(QFile::copy(QStringLiteral("/bin/sh"), QDir(sh_folder).filePath(QStringLiteral("sh"))));
+    require(QFile::setPermissions(QDir(sh_folder).filePath(QStringLiteral("sh")),
+                                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const auto old_path = qgetenv("PATH");
+    const auto restore_path = qScopeGuard([old_path] { qputenv("PATH", old_path); });
+    qputenv("PATH", QFile::encodeName(sh_folder));
     qputenv("SHELL", "sh");
     require(lapis::desktop::harness_program(QStringLiteral("shell")) ==
-                    QStandardPaths::findExecutable(QStringLiteral("sh")) &&
-                !QStandardPaths::findExecutable(QStringLiteral("sh")).isEmpty(),
+                QDir(sh_folder).filePath(QStringLiteral("sh")),
             "a Shell's login shell named alone is found on PATH");
+    qputenv("PATH", old_path);
+    restore_path.dismiss();
     qputenv("SHELL", "no-such-shell-xyz");
     require(lapis::desktop::harness_program(QStringLiteral("shell")).isEmpty(),
             "a login shell named alone that PATH lacks starts no Shell");
@@ -156,7 +167,7 @@ void makes_shell_aliases() {
                 codex.overlay.isEmpty() && codex.nonce.isEmpty(),
             "Codex's alias names its program and reports under its own name");
     for (const auto* option : {"--dangerously-bypass-approvals-and-sandbox", "--ask-for-approval",
-                               "--sandbox", "--full-auto"})
+                               "--sandbox", "--full-auto", "--yolo"})
         require(codex.mode_options.contains(QLatin1String(option)),
                 "each way a typed Codex command chooses its mode is known");
     require(!codex.mode_options.contains(QStringLiteral("check_for_update_on_startup")),

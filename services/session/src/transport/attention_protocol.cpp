@@ -272,11 +272,19 @@ QString shell_diagnostic(const QString& front_cli, const QString& diagnostic) {
     if (bytes.size() <= room)
         return line + QLatin1Char('\n') + diagnostic;
     auto kept = bytes.left(room);
-    while (!kept.isEmpty() &&
-           (static_cast<unsigned char>(kept.back()) & 0xC0U) == 0x80U) // a cut-off continuation
-        kept.chop(1);
-    if (!kept.isEmpty() && (static_cast<unsigned char>(kept.back()) & 0xC0U) == 0xC0U)
-        kept.chop(1); // the lead byte of a character that did not fit
+    // The last character's lead byte: at most three continuation bytes follow one.
+    auto lead = kept.size();
+    for (auto back = 0; back < 4 && lead > 0; ++back) {
+        --lead;
+        if ((static_cast<unsigned char>(kept[lead]) & 0xC0U) != 0x80U)
+            break;
+    }
+    if (lead < kept.size()) {
+        const auto first = static_cast<unsigned char>(kept[lead]);
+        const auto expected = first >= 0xF0U ? 4 : first >= 0xE0U ? 3 : first >= 0xC0U ? 2 : 1;
+        if ((first & 0xC0U) == 0x80U || kept.size() - lead < expected)
+            kept.truncate(lead); // the last character did not fit whole
+    }
     return line + QLatin1Char('\n') + QString::fromUtf8(kept);
 }
 

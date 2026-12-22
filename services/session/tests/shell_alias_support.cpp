@@ -59,7 +59,7 @@ AliasSettings alias(QStringList mode, QString hooks, QString nonce_value) {
 void write(const QString& path, const QByteArray& text, bool executable) {
     require(QDir().mkpath(QFileInfo(path).absolutePath()));
     QFile out(path);
-    require(out.open(QIODevice::WriteOnly) && out.write(text) == text.size());
+    require(out.open(QIODevice::WriteOnly | QIODevice::Truncate) && out.write(text) == text.size());
     out.close();
     if (executable)
         require(out.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
@@ -171,7 +171,10 @@ QByteArray Terminal::taken() {
         struct pollfd ready{};
         ready.fd = master;
         ready.events = POLLIN;
-        if (::poll(&ready, 1, 200) <= 0)
+        const auto ready_count = ::poll(&ready, 1, 200);
+        if (ready_count < 0 && errno == EINTR)
+            continue;
+        if (ready_count <= 0)
             break;
         char chunk[4096];
         const auto count = ::read(master, chunk, sizeof(chunk));
@@ -197,9 +200,15 @@ int in_child(const std::function<int()>& work) {
     const auto deadline = std::chrono::steady_clock::now() + kChildDeadline;
     int status = 0;
     pid_t ended = 0;
-    while ((ended = ::waitpid(child, &status, WNOHANG)) == 0) {
+    for (;;) {
+        ended = ::waitpid(child, &status, WNOHANG);
+        if (ended > 0 || (ended < 0 && errno != EINTR))
+            break;
+        if (ended < 0)
+            continue;
         if (std::chrono::steady_clock::now() >= deadline) {
             static_cast<void>(::kill(-child, SIGKILL));
+            static_cast<void>(::kill(child, SIGKILL));
             while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
             }
             throw std::runtime_error("a process of the test's own did not end in time");
