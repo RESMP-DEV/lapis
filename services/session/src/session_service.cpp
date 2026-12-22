@@ -1987,14 +1987,16 @@ class SessionService final : public QObject {
 
         const std::string_view haystack(pending.constData(),
                                         static_cast<std::size_t>(pending.size()));
-        qsizetype best = pending.size();
+        qsizetype best = -1;
         for (const auto& marker : markers) {
             const auto found = haystack.find(marker);
-            if (found != std::string_view::npos)
-                best = std::min(best, static_cast<qsizetype>(found) +
-                                          static_cast<qsizetype>(marker.size()));
+            if (found == std::string_view::npos)
+                continue;
+            const auto end = static_cast<qsizetype>(found) + static_cast<qsizetype>(marker.size());
+            if (best < 0 || end < best)
+                best = end;
         }
-        if (best != pending.size())
+        if (best >= 0)
             return best;
         // A marker split by a PTY read can only be a prefix at the tail.
         for (const auto& marker : markers) {
