@@ -19,6 +19,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <string_view>
+#include <sys/event.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <system_error>
@@ -131,6 +132,13 @@ constexpr QStringView settings_file = u"aliases.json";
 volatile sig_atomic_t forwarded = 0;
 extern "C" void note_forwarded(int number) { forwarded = number; }
 
+// The signals a waiting alias sends on to its CLI: the two a person sends to
+// end a run, and the other catchable ones whose default action ends a process.
+// A hardware fault of the alias itself, an abort, or a debugger's trap is the
+// alias's own and stays where it is.
+constexpr int forwarded_signals[]{SIGHUP,  SIGTERM, SIGUSR1,   SIGUSR2, SIGALRM, SIGPIPE,
+                                  SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGSYS};
+
 // The alias process only waits for the CLI: an interrupt is the CLI's to
 // answer (it reaches the CLI through the terminal too), and a signal sent to
 // the waiting process alone goes on to the CLI, so the end frame is written
@@ -141,8 +149,8 @@ void wait_like_a_parent() {
     ::signal(SIGQUIT, SIG_IGN);
     struct sigaction forward{};
     forward.sa_handler = note_forwarded;
-    ::sigaction(SIGTERM, &forward, nullptr);
-    ::sigaction(SIGHUP, &forward, nullptr);
+    for (const auto number : forwarded_signals)
+        ::sigaction(number, &forward, nullptr);
 }
 
 bool plain_profile_name(const QString& value) {
@@ -667,10 +675,20 @@ std::optional<int> alias_invocation(int argc, char** argv) {
         argc > 0 ? QFileInfo(QString::fromLocal8Bit(argv[0])).fileName() : QString();
     const auto table = read_alias_settings(environment);
     const bool aliased = table && table->contains(invoked);
-    if (!aliased && argc > 2 && QByteArrayView(argv[1]) == QByteArrayView("--lapis-alias")) {
+    // A link of a lapis Shell whose settings cannot be read is still that
+    // Shell's alias, not a start of the service: the real program runs, as
+    // typed, or the run says it is not found.
+    const auto invoked_info = argc > 0 ? QFileInfo(QString::fromLocal8Bit(argv[0])) : QFileInfo();
+    const auto alias_folder = environment.value(QStringLiteral("LAPIS_ALIAS_DIR"));
+    const bool through_alias_link =
+        !alias_folder.isEmpty() &&
+        invoked_info.absolutePath() == QDir(alias_folder).absolutePath() &&
+        invoked_info.canonicalFilePath() == posix::executable_path();
+    if (!aliased && !through_alias_link && argc > 2 &&
+        QByteArrayView(argv[1]) == QByteArrayView("--lapis-alias")) {
         cli = QString::fromLocal8Bit(argv[2]);
         first = 3;
-    } else if (aliased) {
+    } else if (aliased || through_alias_link) {
         cli = invoked;
     }
     if (cli.isEmpty())
@@ -783,23 +801,65 @@ int end_by_signal(int number) {
 // the signal that ended it, as the shell would report a CLI that ran alone.
 // A CLI that cannot be waited for is reported as not found rather than as a
 // run that ended well.
+// macOS has no sigtimedwait: the held signals are noted by a kqueue while
+// they stay blocked, repeats coalesced. A queue that could not be made is -1.
+int queue_of() {
+    const int queue = ::kqueue();
+    if (queue < 0)
+        return -1;
+    for (const auto number : forwarded_signals) {
+        struct kevent change{};
+        EV_SET(&change, static_cast<uintptr_t>(number), EVFILT_SIGNAL, EV_ADD | EV_ENABLE, 0, 0,
+               nullptr);
+        // NOLINTNEXTLINE(concurrency-mt-unsafe)
+        static_cast<void>(::kevent(queue, &change, 1, nullptr, 0, nullptr));
+    }
+    return queue;
+}
+
+// Waits a moment for the next held signal and sends it on to the CLI.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+void send_next(int queue, pid_t child) {
+    struct kevent event{};
+    const timespec pause{0, 50'000'000};
+    if (queue < 0)
+        return;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    if (::kevent(queue, nullptr, 0, &event, 1, &pause) > 0 && event.filter == EVFILT_SIGNAL)
+        ::kill(child, static_cast<int>(event.ident));
+}
+
 int await_cli(pid_t child, const QString& terminal, const QString& nonce) {
     int status = 0;
     pid_t waited = 0;
-    for (;;) {
-        // A signal that came before this wait, or ended the last one, goes on
-        // to the CLI before the wait begins again.
-        if (forwarded != 0) {
-            ::kill(child, forwarded);
-            forwarded = 0;
-        }
-        waited = ::waitpid(child, &status, 0);
-        if (waited >= 0)
-            break;
-        const int error = errno;
-        if (error != EINTR)
-            break;
+    // A signal that came before the mask goes up goes on first.
+    if (forwarded != 0) {
+        ::kill(child, forwarded);
+        forwarded = 0;
     }
+    // Held from here on: a signal that comes while the CLI is waited for is
+    // taken from the pending set and sent on, never left to a handler that
+    // could not run before the wait ended.
+    sigset_t held{}, previous{};
+    sigemptyset(&held);
+    for (const auto number : forwarded_signals)
+        sigaddset(&held, number);
+    const int queue = queue_of();
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    const bool masked = queue >= 0 && ::sigprocmask(SIG_BLOCK, &held, &previous) == 0;
+    for (;;) {
+        waited = ::waitpid(child, &status, masked ? WNOHANG : 0);
+        if (waited > 0 || (waited < 0 && errno != EINTR))
+            break;
+        if (waited < 0)
+            continue;
+        send_next(queue, child); // nothing ended yet: wait a moment for a signal
+    }
+    if (queue >= 0)
+        ::close(queue);
+    if (masked)
+        static_cast<void>(
+            ::sigprocmask(SIG_SETMASK, &previous, nullptr)); // NOLINT(concurrency-mt-unsafe)
     // Written however the wait ended: the CLI is not in front any more.
     if (valid_nonce(nonce))
         static_cast<void>(write_alias_frame(terminal, alias_frame(nonce, false)));

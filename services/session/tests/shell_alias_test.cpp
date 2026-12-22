@@ -541,6 +541,45 @@ void the_binary_is_entered_by_a_link_or_by_its_flag() {
     }
 }
 
+// A link of a lapis Shell whose settings cannot be read is still that Shell's
+// alias: the real program runs as typed, and never a start of the service.
+void a_link_whose_settings_cannot_be_read_runs_the_real_program() {
+    using lapis::session::alias_invocation;
+    Shell shell;
+    Folder elsewhere;
+    stand_in(elsewhere.path(), QStringLiteral("codex"), "exit 7\n");
+    require(QDir().mkpath(shell.aliases) &&
+            QFile::link(shell.self, QDir(shell.aliases).filePath(QStringLiteral("codex"))));
+    auto environment = shell.environment;
+    environment.insert(QStringLiteral("PATH"), elsewhere.path() + QLatin1Char(':') +
+                                                   environment.value(QStringLiteral("PATH")));
+    QHash<QByteArray, QByteArray> previous;
+    for (const auto& key : environment.keys()) {
+        const auto name = key.toLocal8Bit();
+        previous.insert(name, qgetenv(name));
+        qputenv(name, environment.value(key).toLocal8Bit());
+    }
+    const auto restore = qScopeGuard([&previous] {
+        for (auto entry = previous.cbegin(); entry != previous.cend(); ++entry) {
+            if (entry.value().isNull())
+                qunsetenv(entry.key());
+            else
+                qputenv(entry.key(), entry.value());
+        }
+    });
+    // The link is there and its settings are not readable: a truncated table.
+    write(QDir(shell.aliases).filePath(QStringLiteral("aliases.json")), "{\"codex\":{\"mo");
+    auto link_bytes = QFile::encodeName(QDir(shell.aliases).filePath(QStringLiteral("codex")));
+    char* link = link_bytes.data();
+    char* as_link[] = {link, nullptr};
+    const int entered = in_child([&] {
+        if (const auto status = alias_invocation(1, as_link))
+            return *status;
+        throw std::runtime_error("a link of a Shell was taken for a start of the service");
+    });
+    require(WIFEXITED(entered) && WEXITSTATUS(entered) == 7);
+}
+
 // A name with a slash, or one a CLI cannot have, is looked up nowhere; and a
 // signal sent to the waiting alias process alone goes on to the CLI, whose
 // end is still reported.
@@ -842,6 +881,7 @@ int main(int argc, char** argv) {
         claude_commands();
         omp_goes_by_its_own_name();
         the_real_program_is_found_behind_the_alias();
+        a_link_whose_settings_cannot_be_read_runs_the_real_program();
         frames_reach_the_service_through_the_terminal();
         the_alias_runs_the_cli_and_reports_its_end();
         the_binary_is_entered_by_a_link_or_by_its_flag();
