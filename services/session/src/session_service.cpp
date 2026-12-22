@@ -1985,17 +1985,23 @@ class SessionService final : public QObject {
     static qsizetype synchronized_output_limit(const QByteArray& pending) {
         static constexpr std::array<std::string_view, 2> markers{{"\x1b[?2026h", "\x1b[?2026l"}};
 
-        for (qsizetype offset = 0; offset < pending.size(); ++offset) {
-            for (const auto& marker : markers) {
-                const auto available =
-                    std::min(static_cast<qsizetype>(marker.size()), pending.size() - offset);
-                if (!std::equal(pending.cbegin() + offset, pending.cbegin() + offset + available,
-                                marker.cbegin()))
-                    continue;
-                return available == static_cast<qsizetype>(marker.size())
-                           ? offset + static_cast<qsizetype>(marker.size())
-                           : -static_cast<qsizetype>(marker.size());
-            }
+        const std::string_view haystack(pending.constData(),
+                                        static_cast<std::size_t>(pending.size()));
+        qsizetype best = pending.size();
+        for (const auto& marker : markers) {
+            const auto found = haystack.find(marker);
+            if (found != std::string_view::npos)
+                best = std::min(best, static_cast<qsizetype>(found) +
+                                          static_cast<qsizetype>(marker.size()));
+        }
+        if (best != pending.size())
+            return best;
+        // A marker split by a PTY read can only be a prefix at the tail.
+        for (const auto& marker : markers) {
+            const auto marker_size = static_cast<qsizetype>(marker.size());
+            for (auto length = std::min(marker_size - 1, pending.size()); length > 0; --length)
+                if (std::equal(pending.cend() - length, pending.cend(), marker.cbegin()))
+                    return -marker_size;
         }
         return pending.size();
     }
