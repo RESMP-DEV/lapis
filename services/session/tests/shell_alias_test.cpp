@@ -693,16 +693,6 @@ void an_exposed_folder_is_refused() {
 // The words lapis starts each shell with, for the ones the window asked for.
 void shell_start_words() {
     using lapis::session::shell_start;
-    // The ZDOTDIR of the shell that runs the tests is not a fixture of them.
-    const auto developer_zdotdir = qgetenv("ZDOTDIR");
-    const bool developer_had_zdotdir = qEnvironmentVariableIsSet("ZDOTDIR");
-    qunsetenv("ZDOTDIR");
-    const auto restore_zdotdir = qScopeGuard([developer_zdotdir, developer_had_zdotdir] {
-        if (developer_had_zdotdir)
-            qputenv("ZDOTDIR", developer_zdotdir);
-        else
-            qunsetenv("ZDOTDIR");
-    });
     const QString program = QStringLiteral("/opt/homebrew/bin/bash");
     const auto directory = QStringLiteral("/runtime/aliases");
     const auto bash = shell_start(program,
@@ -836,6 +826,9 @@ int main(int argc, char** argv) {
     if (const auto status = lapis::session::alias_invocation(argc, argv); status)
         return *status;
     QCoreApplication application{argc, argv};
+    // The ZDOTDIR of the shell that runs the tests is not a fixture of them:
+    // every test builds the environment its shell is to read.
+    qunsetenv("ZDOTDIR");
     try {
         codex_words();
         settings_read_back_and_refuse_drift();
