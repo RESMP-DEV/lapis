@@ -669,6 +669,8 @@ class SessionService final : public QObject {
             QDir(QFileInfo(resume_endpoint_).absolutePath())
                 .filePath(QFileInfo(resume_endpoint_).fileName() + QStringLiteral(".aliases"));
         bool aliases = false;
+        // The bindings of an earlier start of this Shell are not this one's.
+        alias_adapters_.clear();
         if (table && !table->isEmpty()) {
             terminal_hooks_.emplace();
             for (auto entry = table->begin(); entry != table->end(); ++entry) {

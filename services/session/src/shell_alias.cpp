@@ -296,7 +296,7 @@ bool is_one_of(std::initializer_list<QStringView> words, const QString& word) {
 // A subcommand or a run that answers and exits keeps its own. A CLI whose
 // words lapis does not know takes the mode only when typed as options alone.
 // Options whose word after them is a value, never a subcommand of their own.
-bool takes_a_value(const QString& option) {
+bool takes_a_value(const QString& adapter, const QString& option) {
     static constexpr std::array values{u"-m",
                                        u"--model",
                                        u"-c",
@@ -312,7 +312,11 @@ bool takes_a_value(const QString& option) {
                                        u"--agent",
                                        u"--agents",
                                        u"--approval-mode"};
-    return std::find(values.begin(), values.end(), QStringView(option)) != values.end();
+    if (std::find(values.begin(), values.end(), QStringView(option)) != values.end())
+        return true;
+    // Codex's -p is its profile; Claude's and OMP's -p is --print, a print
+    // of their own that never reaches here.
+    return adapter == QLatin1String("codex") && option == QLatin1String("-p");
 }
 
 bool own_screen(const QString& adapter, const QStringList& typed) {
@@ -331,7 +335,7 @@ bool own_screen(const QString& adapter, const QStringList& typed) {
     qsizetype index = 0;
     while (index < options.size() && options.at(index).startsWith(QLatin1Char('-'))) {
         const auto name = options.at(index).section(QLatin1Char('='), 0, 0);
-        if (!options.at(index).contains(QLatin1Char('=')) && takes_a_value(name) &&
+        if (!options.at(index).contains(QLatin1Char('=')) && takes_a_value(adapter, name) &&
             index + 1 < options.size())
             ++index;
         ++index;
