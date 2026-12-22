@@ -85,7 +85,7 @@ if [[ -r "$LAPIS_USER_ZDOTDIR/.zshenv" ]]; then
     builtin source "$LAPIS_USER_ZDOTDIR/.zshenv"
     # A .zshenv may move ZDOTDIR (an XDG layout, say): your other files follow it.
     if [[ "$ZDOTDIR" != "$LAPIS_ALIAS_DIR/zsh" ]]; then
-        LAPIS_USER_ZDOTDIR="$ZDOTDIR"
+        LAPIS_USER_ZDOTDIR="${ZDOTDIR:-$HOME}"
         export LAPIS_USER_ZDOTDIR
         ZDOTDIR="$LAPIS_ALIAS_DIR/zsh"
     fi
@@ -269,17 +269,17 @@ constexpr CliWords codex_words{{u"agents",
                                 u"features",
                                 u"help"},
                                {u"resume", u"fork"},
-                               {}};
+                               {u"--version", u"--help"}};
 constexpr CliWords claude_words{
     {u"agents",  u"attach", u"auth", u"auto",   u"doctor",      u"gateway", u"import",
      u"install", u"logs",   u"mcp",  u"plugin", u"plugins",     u"purge",   u"respawn",
      u"rm",      u"setup",  u"stop", u"kill",   u"ultrareview", u"update",  u"upgrade"},
     {},
-    {u"-p", u"--print"}};
+    {u"-p", u"--print", u"--version"}};
 constexpr CliWords omp_words{
     {u"install", u"remove", u"uninstall", u"update", u"list", u"config", u"auth", u"mcp"},
     {},
-    {u"-p", u"--print"}};
+    {u"-p", u"--print", u"--version"}};
 
 bool has_option(const QStringList& words, std::initializer_list<QStringView> options) {
     return std::any_of(words.cbegin(), words.cend(), [&](const auto& word) {
@@ -295,6 +295,26 @@ bool is_one_of(std::initializer_list<QStringView> words, const QString& word) {
 // takes lapis's approval mode: with or without an opening prompt, or resuming.
 // A subcommand or a run that answers and exits keeps its own. A CLI whose
 // words lapis does not know takes the mode only when typed as options alone.
+// Options whose word after them is a value, never a subcommand of their own.
+bool takes_a_value(const QString& option) {
+    static constexpr std::array values{u"-m",
+                                       u"--model",
+                                       u"-c",
+                                       u"--config",
+                                       u"--profile",
+                                       u"-a",
+                                       u"--ask-for-approval",
+                                       u"-s",
+                                       u"--sandbox",
+                                       u"--permission-mode",
+                                       u"--settings",
+                                       u"--add-dir",
+                                       u"--agent",
+                                       u"--agents",
+                                       u"--approval-mode"};
+    return std::find(values.begin(), values.end(), QStringView(option)) != values.end();
+}
+
 bool own_screen(const QString& adapter, const QStringList& typed) {
     const auto* words = adapter == QLatin1String("codex")    ? &codex_words
                         : adapter == QLatin1String("claude") ? &claude_words
@@ -305,11 +325,23 @@ bool own_screen(const QString& adapter, const QStringList& typed) {
         return true;
     if (words && has_option(options, words->prints))
         return false;
-    const bool flag = options.first().startsWith(QLatin1Char('-'));
-    if (flag || !words)
-        return flag;
-    return is_one_of(words->opens_screen, options.first()) ||
-           !is_one_of(words->subcommands, options.first());
+    // A global option before a subcommand does not hide it: the first word that
+    // is neither an option nor an option's value is the subcommand, or the
+    // prompt. Options alone start the screen, as a bare run does.
+    qsizetype index = 0;
+    while (index < options.size() && options.at(index).startsWith(QLatin1Char('-'))) {
+        const auto name = options.at(index).section(QLatin1Char('='), 0, 0);
+        if (!options.at(index).contains(QLatin1Char('=')) && takes_a_value(name) &&
+            index + 1 < options.size())
+            ++index;
+        ++index;
+    }
+    if (index >= options.size())
+        return true;
+    if (!words)
+        return false;
+    const auto& first = options.at(index);
+    return is_one_of(words->opens_screen, first) || !is_one_of(words->subcommands, first);
 }
 
 QString path_without(const ProgramSearch& search) {
@@ -513,6 +545,7 @@ void instrument(AliasPlan& plan, QStringList& front, const AliasSettings& settin
                 const QString& adapter, const QStringList& arguments,
                 const QProcessEnvironment& environment) {
     const auto relay = environment.value(QStringLiteral("LAPIS_HOOK_RELAY"));
+    const auto asked_options = options_only(arguments);
     if (adapter == QLatin1String("codex")) {
         // As lapis starts Codex: its update prompt off, and lapis's notify
         // program first, which tells the service when a turn ends and then
@@ -530,8 +563,8 @@ void instrument(AliasPlan& plan, QStringList& front, const AliasSettings& settin
         if (!profile.isEmpty())
             plan.environment.insert(QStringLiteral("LAPIS_CODEX_PROFILE"), profile);
     } else if (adapter == QLatin1String("claude") && !relay.isEmpty() &&
-               !has_option(arguments, {u"--bare", u"--safe-mode"}) &&
-               std::none_of(arguments.cbegin(), arguments.cend(), [](const auto& word) {
+               !has_option(asked_options, {u"--bare", u"--safe-mode"}) &&
+               std::none_of(asked_options.cbegin(), asked_options.cend(), [](const auto& word) {
                    return word == QLatin1String("--settings") ||
                           word.startsWith(QLatin1String("--settings="));
                })) {
@@ -803,16 +836,32 @@ int run_alias(const QString& cli, const QStringList& arguments,
     const auto words = command_words(plan.program, plan.arguments, stored);
     QList<QByteArray> lines = environment_lines(plan.environment);
     const auto environment_words = pointers(lines);
+    // Held across the fork, so a TERM or HUP cannot run the handler in the
+    // child before it has put the defaults back.
+    sigset_t held{}, previous{};
+    sigemptyset(&held); // a macro on macOS, as its kin below
+    sigaddset(&held, SIGTERM);
+    sigaddset(&held, SIGHUP);
+    // The alias is one thread by design: the mask is process state this
+    // function alone holds across the fork.
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    const bool masked = ::sigprocmask(SIG_BLOCK, &held, &previous) == 0;
     const pid_t child = ::fork();
     if (child == 0) {
         ::signal(SIGINT, SIG_DFL);
         ::signal(SIGQUIT, SIG_DFL);
         ::signal(SIGTERM, SIG_DFL);
         ::signal(SIGHUP, SIG_DFL);
+        if (masked)
+            // NOLINTNEXTLINE(concurrency-mt-unsafe)
+            static_cast<void>(::sigprocmask(SIG_SETMASK, &previous, nullptr));
         ::execve(words.front(), words.data(), environment_words.data());
         std::fprintf(stderr, "lapis: %s\n", errno_message().c_str());
         ::_exit(127);
     }
+    if (masked)
+        // NOLINTNEXTLINE(concurrency-mt-unsafe)
+        static_cast<void>(::sigprocmask(SIG_SETMASK, &previous, nullptr));
     if (child < 0) {
         std::fprintf(stderr, "lapis: %s\n", errno_message().c_str());
         if (!nonce.isEmpty())
@@ -908,6 +957,12 @@ ShellStart shell_start(const QString& program, const QStringList& asked,
                            QDir(alias_directory).filePath(QStringLiteral("bashrc"))};
         for (qsizetype index = 0; index < asked.size(); ++index) {
             const auto& argument = asked.at(index);
+            if (argument == QLatin1String("-c") || argument == QLatin1String("-s") ||
+                argument == QLatin1String("--")) {
+                // The command, and every word of it, is the person's own.
+                start.arguments += asked.sliced(index);
+                break;
+            }
             if (argument == QLatin1String("--rcfile") || argument == QLatin1String("--init-file"))
                 ++index; // And the file named for it.
             else if (argument != QLatin1String("-l") && argument != QLatin1String("--login") &&

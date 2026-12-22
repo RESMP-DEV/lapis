@@ -655,8 +655,11 @@ class SessionService final : public QObject {
         auto table = parse_alias_settings(qEnvironmentVariable("LAPIS_ALIASES"));
         qunsetenv("LAPIS_ALIASES");
         QMap<QString, QString> environment;
+        // Beside the endpoint and named for it, as its lock is: two Shells of
+        // one workspace would else write each other's nonces into one table.
         const auto directory =
-            QDir(QFileInfo(resume_endpoint_).absolutePath()).filePath(QStringLiteral("aliases"));
+            QDir(QFileInfo(resume_endpoint_).absolutePath())
+                .filePath(QFileInfo(resume_endpoint_).fileName() + QStringLiteral(".aliases"));
         bool aliases = false;
         if (table && !table->isEmpty()) {
             terminal_hooks_.emplace();

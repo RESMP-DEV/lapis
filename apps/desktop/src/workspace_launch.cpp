@@ -400,19 +400,20 @@ QString alias_settings(const AliasSources& sources) {
                              harness.id == QLatin1String("omp");
         if (!harness.offered || !reports)
             continue;
-        const auto configured = sources.configured.value(harness.id);
-        // As a new agent of that CLI would choose it, with nothing else asked.
-        AgentRequest request;
-        request.harness = harness.id;
-        const auto approval = launch_mode(request, configured, sources.fallback_mode);
-        const auto mode = modeArguments(harness.id, approval);
-        QStringList args = configured;
-        if (!fits_alias(args) || !fits_alias(mode)) {
-            // The person's words are dropped rather than the mode.
+        auto args = sources.configured.value(harness.id);
+        if (!fits_alias(args)) {
             qWarning() << "A lapis Shell's" << harness.label
                        << "starts without the configured arguments: they do not fit an alias";
             args.clear();
         }
+        // As a new agent of that CLI would choose it from the words that are
+        // left: a mode the dropped words chose goes with them.
+        AgentRequest request;
+        request.harness = harness.id;
+        const auto approval = launch_mode(request, args, sources.fallback_mode);
+        auto mode = modeArguments(harness.id, approval);
+        if (!fits_alias(mode))
+            mode.clear();
         // The adapter a CLI's runs report as is its own name, unless the CLI
         // goes by another.
         const auto hooks = harness.command == harness.id ? QString() : harness.id;
@@ -431,10 +432,23 @@ QString alias_settings(const AliasSources& sources) {
     // The service reads no more than this much and would refuse every alias
     // beyond: the last CLIs go until what is left fits.
     auto text = QJsonDocument(aliases).toJson(QJsonDocument::Compact);
-    while (text.size() > max_alias_settings_bytes && !aliases.isEmpty()) {
-        qWarning() << "A lapis Shell has no alias for" << aliases.keys().constLast()
+    // The service writes the table again with a 32-byte nonce in every entry,
+    // and its own reader refuses a larger one: that room is left here.
+    const auto with_nonces = [&] {
+        return text.size() +
+               aliases.size() *
+                   (QStringLiteral("\",\"nonce\":\"") + QString(32, QChar('0'))).toUtf8().size();
+    };
+    // The last CLI of the catalog goes first, not whichever a hash holds last.
+    QStringList order;
+    for (const auto& harness : harnesses())
+        if (aliases.contains(harness.id))
+            order.append(harness.id);
+    while (with_nonces() > max_alias_settings_bytes && !order.isEmpty()) {
+        const auto dropped = order.takeLast();
+        qWarning() << "A lapis Shell has no alias for" << dropped
                    << ": the settings of its aliases do not fit together";
-        aliases.remove(aliases.keys().constLast());
+        aliases.remove(dropped);
         text = QJsonDocument(aliases).toJson(QJsonDocument::Compact);
     }
     return QString::fromUtf8(text);

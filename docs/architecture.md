@@ -611,9 +611,13 @@ program as the window resolved it, for a `PATH` that lacks it), `hooks` (the
 adapter a CLI's frames arrive under: its own name, unless it goes by
 another), `overlay` (OMP) and `nonce` (made by the service). The service makes
 the nonces, reads `LAPIS_ALIASES` once and unsets it, and writes the table with
-them to `aliases.json` in the alias folder, readable by the account alone:
-nothing the shell starts inherits a nonce, the CLI in front included, so none
-can speak for another CLI. The alias folder sits beside the agent's endpoint,
+them to `aliases.json` in the alias folder, readable by the account alone. The
+table is the only place the nonces are kept: the shell's startup files and the
+other aliases see none. The CLI in front receives its own, in its environment,
+because its hooks sign with it; what that CLI starts inherits it in turn, which
+is that CLI's own trust boundary. A nonce speaks for the one adapter it was
+bound to: a frame under another CLI's nonce is refused while a different CLI is
+in front (the forged-hook case of `shell_service_test`). The alias folder sits beside the agent's endpoint,
 owner-only, holding that file, a link named after each CLI to the service
 binary and the startup files bash and zsh read in place of the person's own. A
 link of lapis's to a CLI no longer aliased is removed at the next start; a

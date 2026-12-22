@@ -248,7 +248,9 @@ done
     require(Access::resume_record(service).has_value()); // Saved, as a restart reads it
     // A hook of a CLI that is not in front (a process an earlier CLI left
     // running) opens no state beside the front CLI's.
-    const auto alias_folder = QDir(QFileInfo(endpoint).absolutePath()).filePath("aliases");
+    const auto alias_folder =
+        QDir(QFileInfo(endpoint).absolutePath())
+            .filePath(QFileInfo(endpoint).fileName() + QStringLiteral(".aliases"));
     const auto nonce_of = [&alias_folder](const QString& cli) {
         QFile settings(QDir(alias_folder).filePath(QStringLiteral("aliases.json")));
         require(settings.open(QIODevice::ReadOnly));
@@ -315,6 +317,30 @@ done
     require(Access::write_pty(service, QByteArray(1, '\x04')));
     require(wait_for([&] { return Access::front_cli(service).isEmpty(); }));
     require(!Access::attention_snapshot(service));
+    // A Shell of the same workspace has a folder of its own, named for its
+    // endpoint: the two services never write each other's nonces.
+    const auto second_endpoint = lapis::session::posix::prepare_endpoint(
+        directory.filePath(QStringLiteral("service-two.sock")));
+    // A service reads LAPIS_ALIASES once and unsets it, as each has its own.
+    qputenv(
+        "LAPIS_ALIASES",
+        R"({"codex":{"mode":["--yolo"]},"claude":{"mode":["--dangerously-skip-permissions"]}})");
+    SessionService second{second_endpoint, QByteArray(32, '3'), launch, QByteArray(32, '4')};
+    require(wait_for([&] { return Access::terminal_snapshot(second).size.rows > 0; }));
+    const auto second_folder =
+        QDir(QFileInfo(second_endpoint).absolutePath())
+            .filePath(QFileInfo(second_endpoint).fileName() + QStringLiteral(".aliases"));
+    require(second_folder != alias_folder);
+    QFile second_settings(QDir(second_folder).filePath(QStringLiteral("aliases.json")));
+    require(second_settings.open(QIODevice::ReadOnly));
+    const auto second_nonce = QJsonDocument::fromJson(second_settings.readAll())
+                                  .object()
+                                  .value(QStringLiteral("codex"))
+                                  .toObject()
+                                  .value(QStringLiteral("nonce"))
+                                  .toString()
+                                  .toLatin1();
+    require(second_nonce.size() == 32 && second_nonce != nonce_of(QStringLiteral("codex")));
 }
 
 } // namespace

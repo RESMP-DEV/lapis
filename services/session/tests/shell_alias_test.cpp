@@ -252,7 +252,8 @@ void claude_commands() {
              {},
              {QStringLiteral("explain this")},
              {QStringLiteral("--continue")},
-             {QStringLiteral("--"), QStringLiteral("--dangerously-skip-permissions")}}) {
+             {QStringLiteral("--"), QStringLiteral("--dangerously-skip-permissions")},
+             {QStringLiteral("--"), QStringLiteral("--settings")}}) {
         const auto plan = shell.plan(QStringLiteral("claude"), typed);
         require(plan.front && adds(plan, skip()) && hook_settings(plan));
         // lapis's settings come first, then the approval mode, then the words typed.
@@ -278,7 +279,6 @@ void claude_commands() {
              {QStringLiteral("--settings={\"a\":1}")},
              {QStringLiteral("--bare")},
              {QStringLiteral("--safe-mode")},
-             {QStringLiteral("--"), QStringLiteral("--settings")},
              {QStringLiteral("install"), QStringLiteral("--settings")}}) {
         const auto plan = shell.plan(QStringLiteral("claude"), typed);
         require(plan.front && !hook_settings(plan) && typed_last(plan, typed));
@@ -809,7 +809,8 @@ void shells_put_the_aliases_first() {
         require(lines.at(0) == QDir(aliases).filePath(QStringLiteral("codex")));
         require(lines.at(1).startsWith(
             QStringLiteral("real codex: -c check_for_update_on_startup=false -c notify=")));
-        require(lines.at(1).endsWith(mode() + QStringLiteral(" --version")));
+        // A run that answers and exits takes no approval mode.
+        require(!lines.at(1).contains(mode()) && lines.at(1).endsWith(QStringLiteral("--version")));
         require(lines.at(2).endsWith(QStringLiteral("count=1")) &&
                 lines.at(2).contains(QStringLiteral("=read")));
         if (bash)
