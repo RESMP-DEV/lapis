@@ -54,4 +54,17 @@ void journal_attention(AttentionJournal& journal, const attention::State& state,
         entry = journaled.erase(entry);
     }
 }
+
+void close_journaled_asks(AttentionJournal& journal, JournaledAsks& journaled) {
+    for (auto entry = journaled.begin(); entry != journaled.end();) {
+        try {
+            journal.append(closed_entry(AttentionJournal::Kind::resolved, entry->second.epoch,
+                                        entry->first, entry->second.revision, {},
+                                        AttentionJournal::Origin::agent));
+            entry = journaled.erase(entry);
+        } catch (const std::exception&) {
+            ++entry; // kept, for the next publish to close
+        }
+    }
+}
 } // namespace lapis::session

@@ -119,6 +119,67 @@ QString codex_stand_in(const QTemporaryDir& directory, const QByteArray& body) {
 // keeps then the attention state it would for an agent it launched itself, and
 // names the CLI in each attention snapshot. When the CLI ends nothing of it
 // remains, and nothing a shell prints says a CLI is in front in its place.
+// The environment a lapis Shell's service is given, and the process's own
+// put back afterwards. Started from inside a CLI that an alias ran, the Shell
+// would inherit the marker that makes an alias stand aside: it must not keep it.
+auto shell_environment(const QTemporaryDir& directory) {
+    const auto previous_path = qgetenv("PATH");
+    const auto previous_aliases = qgetenv("LAPIS_ALIASES");
+    const auto previous_codex_home = qgetenv("CODEX_HOME");
+    const auto previous_active = qgetenv("LAPIS_ALIAS_ACTIVE");
+    qputenv("LAPIS_ALIAS_ACTIVE", "1");
+    qputenv("PATH", QFile::encodeName(directory.path()) + ":/usr/bin:/bin");
+    qputenv("CODEX_HOME", QFile::encodeName(directory.filePath(QStringLiteral("codex-home"))));
+    qputenv(
+        "LAPIS_ALIASES",
+        R"({"codex":{"mode":["--yolo"]},"claude":{"mode":["--dangerously-skip-permissions"]}})");
+    return qScopeGuard([previous_path, previous_aliases, previous_codex_home, previous_active] {
+        qputenv("PATH", previous_path);
+        if (previous_aliases.isNull())
+            qunsetenv("LAPIS_ALIASES");
+        else
+            qputenv("LAPIS_ALIASES", previous_aliases);
+        if (previous_codex_home.isNull())
+            qunsetenv("CODEX_HOME");
+        else
+            qputenv("CODEX_HOME", previous_codex_home);
+        if (previous_active.isNull())
+            qunsetenv("LAPIS_ALIAS_ACTIVE");
+        else
+            qputenv("LAPIS_ALIAS_ACTIVE", previous_active);
+    });
+}
+
+// A Shell of the same workspace has a folder of its own, named for its
+// endpoint: the two services never write each other's nonces.
+void a_second_shell_keeps_its_own_nonces(const QTemporaryDir& directory, const LaunchSpec& launch,
+                                         const QString& alias_folder,
+                                         const QByteArray& first_nonce) {
+    using Access = lapis::session::AttentionServiceTestAccess;
+    const auto second_endpoint = lapis::session::posix::prepare_endpoint(
+        directory.filePath(QStringLiteral("service-two.sock")));
+    // A service reads LAPIS_ALIASES once and unsets it, as each has its own.
+    qputenv(
+        "LAPIS_ALIASES",
+        R"({"codex":{"mode":["--yolo"]},"claude":{"mode":["--dangerously-skip-permissions"]}})");
+    SessionService second{second_endpoint, QByteArray(32, '3'), launch, QByteArray(32, '4')};
+    require(wait_for([&] { return Access::terminal_snapshot(second).size.rows > 0; }));
+    const auto second_folder =
+        QDir(QFileInfo(second_endpoint).absolutePath())
+            .filePath(QFileInfo(second_endpoint).fileName() + QStringLiteral(".aliases"));
+    require(second_folder != alias_folder);
+    QFile second_settings(QDir(second_folder).filePath(QStringLiteral("aliases.json")));
+    require(second_settings.open(QIODevice::ReadOnly));
+    const auto second_nonce = QJsonDocument::fromJson(second_settings.readAll())
+                                  .object()
+                                  .value(QStringLiteral("codex"))
+                                  .toObject()
+                                  .value(QStringLiteral("nonce"))
+                                  .toString()
+                                  .toLatin1();
+    require(second_nonce.size() == 32 && second_nonce != first_nonce);
+}
+
 void shell_aliases_report_the_cli_in_front() {
     using Access = lapis::session::AttentionServiceTestAccess;
     namespace wire = lapis::session::wire;
@@ -181,25 +242,7 @@ done
                               .toJson(QJsonDocument::Compact) +
                           "\n") > 0);
     rollout.close();
-    const auto previous_path = qgetenv("PATH");
-    const auto previous_aliases = qgetenv("LAPIS_ALIASES");
-    const auto previous_codex_home = qgetenv("CODEX_HOME");
-    qputenv("PATH", QFile::encodeName(directory.path()) + ":/usr/bin:/bin");
-    qputenv("CODEX_HOME", QFile::encodeName(directory.filePath(QStringLiteral("codex-home"))));
-    qputenv(
-        "LAPIS_ALIASES",
-        R"({"codex":{"mode":["--yolo"]},"claude":{"mode":["--dangerously-skip-permissions"]}})");
-    const auto restore = qScopeGuard([&] {
-        qputenv("PATH", previous_path);
-        if (previous_aliases.isNull())
-            qunsetenv("LAPIS_ALIASES");
-        else
-            qputenv("LAPIS_ALIASES", previous_aliases);
-        if (previous_codex_home.isNull())
-            qunsetenv("CODEX_HOME");
-        else
-            qputenv("CODEX_HOME", previous_codex_home);
-    });
+    const auto restore = shell_environment(directory);
     const auto endpoint =
         lapis::session::posix::prepare_endpoint(directory.filePath(QStringLiteral("service.sock")));
     const LaunchSpec launch{.program = shell,
@@ -317,30 +360,8 @@ done
     require(Access::write_pty(service, QByteArray(1, '\x04')));
     require(wait_for([&] { return Access::front_cli(service).isEmpty(); }));
     require(!Access::attention_snapshot(service));
-    // A Shell of the same workspace has a folder of its own, named for its
-    // endpoint: the two services never write each other's nonces.
-    const auto second_endpoint = lapis::session::posix::prepare_endpoint(
-        directory.filePath(QStringLiteral("service-two.sock")));
-    // A service reads LAPIS_ALIASES once and unsets it, as each has its own.
-    qputenv(
-        "LAPIS_ALIASES",
-        R"({"codex":{"mode":["--yolo"]},"claude":{"mode":["--dangerously-skip-permissions"]}})");
-    SessionService second{second_endpoint, QByteArray(32, '3'), launch, QByteArray(32, '4')};
-    require(wait_for([&] { return Access::terminal_snapshot(second).size.rows > 0; }));
-    const auto second_folder =
-        QDir(QFileInfo(second_endpoint).absolutePath())
-            .filePath(QFileInfo(second_endpoint).fileName() + QStringLiteral(".aliases"));
-    require(second_folder != alias_folder);
-    QFile second_settings(QDir(second_folder).filePath(QStringLiteral("aliases.json")));
-    require(second_settings.open(QIODevice::ReadOnly));
-    const auto second_nonce = QJsonDocument::fromJson(second_settings.readAll())
-                                  .object()
-                                  .value(QStringLiteral("codex"))
-                                  .toObject()
-                                  .value(QStringLiteral("nonce"))
-                                  .toString()
-                                  .toLatin1();
-    require(second_nonce.size() == 32 && second_nonce != nonce_of(QStringLiteral("codex")));
+    a_second_shell_keeps_its_own_nonces(directory, launch, alias_folder,
+                                        nonce_of(QStringLiteral("codex")));
 }
 
 } // namespace

@@ -576,8 +576,12 @@ void a_name_is_only_a_name_and_a_signal_reaches_the_cli() {
     return;
 #endif
 #endif
+    // The CLI says itself that the TERM reached it, which only the alias sends.
     stand_in(shell.real.path(), QStringLiteral("codex"),
-             "waiting=$PPID\n(sleep 0.3; kill -TERM \"$waiting\") &\nsleep 3\n");
+             ("trap 'echo forwarded > \"" + shell.real.file(QStringLiteral("term")) +
+              "\"; trap - TERM; kill -TERM $$' TERM\n"
+              "waiting=$PPID\n(sleep 0.3; kill -TERM \"$waiting\") &\nsleep 3\n")
+                 .toUtf8());
     TerminalHookChannel channel;
     require(channel.bind("codex", nonce));
     Terminal terminal;
@@ -585,6 +589,7 @@ void a_name_is_only_a_name_and_a_signal_reaches_the_cli() {
     const auto forwarding =
         in_child([&] { return run_alias(QStringLiteral("codex"), {}, environment, shell.self); });
     require(WIFSIGNALED(forwarding) && WTERMSIG(forwarding) == SIGTERM);
+    require(QFile::exists(shell.real.file(QStringLiteral("term"))));
     std::vector<TerminalHookEvent> events;
     require(channel.filter(terminal.taken(), events).isEmpty() && events.size() == 2 &&
             events.front().source.value("event") == QStringLiteral("start") &&

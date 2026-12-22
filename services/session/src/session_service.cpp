@@ -374,7 +374,12 @@ class SessionService final : public QObject {
         resume_ = {};
         if (!forget_resume_record(resume_endpoint_) && read_resume_record(resume_endpoint_))
             qWarning() << "lapis: the resume record of the CLI that left could not be removed";
-        journaled_.clear();
+        // The asks it held can no longer be answered by it: each is closed in the
+        // journal first, and one whose closure is not durable stays journaled.
+        if (attention_journal_)
+            lapis::session::close_journaled_asks(*attention_journal_, journaled_);
+        else
+            journaled_.clear();
         decision_error_.clear();
         subagent_threads_.clear();
     }
@@ -654,6 +659,9 @@ class SessionService final : public QObject {
         shell_ = true;
         auto table = parse_alias_settings(qEnvironmentVariable("LAPIS_ALIASES"));
         qunsetenv("LAPIS_ALIASES");
+        // Started from inside a CLI an alias ran, this Shell would inherit the
+        // marker that makes an alias stand aside: it is not that CLI's child run.
+        qunsetenv("LAPIS_ALIAS_ACTIVE");
         QMap<QString, QString> environment;
         // Beside the endpoint and named for it, as its lock is: two Shells of
         // one workspace would else write each other's nonces into one table.

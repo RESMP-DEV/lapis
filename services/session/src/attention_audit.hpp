@@ -23,6 +23,11 @@ using JournaledAsks = std::map<attention::RequestId, JournaledAskPosition>;
 // takes its answers in its own terminal, so the agent closes every ask.
 void journal_attention(AttentionJournal& journal, const attention::State& state,
                        JournaledAsks& journaled);
+
+// The CLI that held the journaled asks is gone: each is closed as resolved by
+// the agent. One whose append is not durable stays journaled, for a later
+// journal_attention to close; nothing of them is dropped silently.
+void close_journaled_asks(AttentionJournal& journal, JournaledAsks& journaled);
 } // namespace lapis::session
 
 #endif
