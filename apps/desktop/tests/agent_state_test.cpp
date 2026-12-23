@@ -16,6 +16,7 @@
 #include <iostream>
 #include <stdexcept>
 
+using lapis::desktop::Agent;
 using lapis::desktop::AgentStatePublisher;
 using lapis::desktop::Workspace;
 using lapis::desktop::WorkspaceMode;
@@ -192,6 +193,63 @@ void publishesFocusAndAgentGroundTruth() {
     require(state.value(QStringLiteral("focusedId")).toString() == QStringLiteral("ground"),
             "focus moves to the remaining neighbor");
 }
+
+void publishesLinkFolderAndRestoresFixtureFocus() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "fixture directory");
+    Workspace workspace(WorkspaceMode::fixture);
+    require(workspace.addFixtureAgent(QStringLiteral("first"), QStringLiteral("First"),
+                                      workspace.activeCategoryId(), QStringLiteral("codex"), ""),
+            "the first fixture agent");
+    require(workspace.addFixtureAgent(QStringLiteral("second"), QStringLiteral("Second"),
+                                      workspace.activeCategoryId(), QStringLiteral("codex"), ""),
+            "the second fixture agent");
+    require(workspace.selectAgent(QStringLiteral("first")), "focus the first agent");
+    AgentStatePublisher publisher(workspace, nullptr,
+                                  directory.filePath(QStringLiteral("agent_state.json")), 0);
+    require(waitFor([&] { return publisher.writes() == 1; }), "the initial state is published");
+    publisher.waitForWrites();
+
+    // A fixture category switch restores the category's own selection, so the
+    // published focus never names an agent outside activeCategoryId.
+    const auto original = workspace.activeCategoryId();
+    require(workspace.addCategory(QStringLiteral("Elsewhere")), "add an empty category");
+    const auto elsewhere = workspace.activeCategoryId();
+    require(workspace.selectCategory(elsewhere), "leave the first category");
+    require(waitFor([&] { return publisher.writes() == 2; }), "the empty focus is published");
+    publisher.waitForWrites();
+    require(read(publisher.path()).value(QStringLiteral("focusedId")).isNull(),
+            "the empty category has no focus");
+    workspace.setFixtureActiveCategory(original);
+    require(waitFor([&] { return publisher.writes() == 3; }), "the fixture focus is published");
+    publisher.waitForWrites();
+    const auto focused = read(publisher.path()).value(QStringLiteral("focusedId")).toString();
+    require(focused == QStringLiteral("first"), "the category selection is restored");
+    bool focused_in_category = false;
+    for (const auto& value : workspace.categoryAgents())
+        if (const auto* item = value.value<Agent*>(); item != nullptr && item->agentId() == focused)
+            focused_in_category = true;
+    require(focused_in_category, "the restored focus is inside the active category");
+
+    // Identity changes through the agent itself publish the link folder, and
+    // setting the same folder again is not a change to publish.
+    auto* mutable_first = workspace.focusedAgent();
+    require(mutable_first != nullptr, "find the fixture agent");
+    require(mutable_first->agentId() == QStringLiteral("first"), "the fixture agent is focused");
+    mutable_first->setLinkFolder(QStringLiteral("Shared transcripts"));
+    require(waitFor([&] { return publisher.writes() == 4; }), "the link folder is published");
+    publisher.waitForWrites();
+    require(agent(read(publisher.path()), QStringLiteral("first"))
+                    .value(QStringLiteral("linkFolder"))
+                    .toString() == QStringLiteral("Shared transcripts"),
+            "the published link folder follows the agent");
+    mutable_first->setLinkFolder(QStringLiteral("Shared transcripts"));
+    QElapsedTimer settle;
+    settle.start();
+    while (settle.elapsed() < 100) // a few event-loop passes past interval zero
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    require(publisher.writes() == 4, "an unchanged link folder is not rewritten");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -200,6 +258,7 @@ int main(int argc, char** argv) {
     try {
         publishesEachAgentPrivately();
         publishesFocusAndAgentGroundTruth();
+        publishesLinkFolderAndRestoresFixtureFocus();
     } catch (const std::exception& error) {
         std::cerr << "agent state test failed: " << error.what() << '\n';
         return 1;

@@ -601,6 +601,7 @@ void Workspace::setFixtureActiveCategory(const QString& id) {
     if (!fixture_mode_)
         return;
     active_category_ = id;
+    restoreSelection();
     emit categoryChanged();
     emit agentsChanged();
     emit focusChanged();

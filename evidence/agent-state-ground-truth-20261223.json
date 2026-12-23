@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-23T18:26:21Z",
+  "scope": "Extended owner-only agent_state.json ground truth with focusedId, activeCategoryId and per-agent harnessId, directory, title and linkFolder.",
+  "base_revision": "20ce64495368b24a67bf351c034a4ed7659898bf",
+  "source_revision": "9d8f6b68d04d2b597cc097112574437a32f34af2",
+  "changed_paths": [
+    "apps/desktop/src/agent_state.cpp",
+    "apps/desktop/src/workspace.cpp",
+    "apps/desktop/tests/agent_state_test.cpp",
+    "docs/status.md"
+  ],
+  "observed": [
+    "focusedId and activeCategoryId are top-level state fields; focusedId is null with no focused agent and activeCategoryId is null with no active category.",
+    "Each agent row carries harnessId, directory, title and linkFolder; Agent identity changes republish only changed documents.",
+    "A fixture category switch restores that category's selected agent before change signals, so published focus stays inside activeCategoryId.",
+    "Setting a new linkFolder publishes one changed document; setting the same linkFolder again does not write."
+  ],
+  "validation": [
+    {
+      "command": "python3 scripts/lapis.py format",
+      "result": "passed"
+    },
+    {
+      "command": "cmake --build build/desktop --parallel 8",
+      "result": "passed"
+    },
+    {
+      "command": "ctest --test-dir build/desktop --output-on-failure -R '^(agent-state|workspace|live-connection)$' --no-tests=error",
+      "result": "3 tests passed; agent-state, workspace and live-connection"
+    },
+    {
+      "command": "git diff --check",
+      "result": "passed"
+    },
+    {
+      "command": "python3 scripts/check_loc.py",
+      "result": "failed on four files already failing at HEAD (next_prompt.cpp, session_service.cpp, attention_service_test.cpp, shell_alias.cpp); none is a changed file"
+    }
+  ],
+  "non_claims": [
+    "No live desktop app, real CLI agent, gateway client or external reader was exercised; this receipt covers focused source tests only.",
+    "No sanitizer, native-window or GPU qualification was run for this change."
+  ]
+}
