@@ -60,7 +60,9 @@ class AttentionServiceTestAccess final {
             throw std::runtime_error("the dedicated session's reporter did not bind");
     }
 
-    [[nodiscard]] static QString front(const SessionService& service) { return service.front_cli_; }
+    [[nodiscard]] static const QString& front(const SessionService& service) {
+        return service.front_cli_;
+    }
 
     [[nodiscard]] static bool holds_notify(const SessionService& service) {
         return service.notify_turns_ != nullptr;
