@@ -25,13 +25,13 @@ QString firstLine(QByteArray output) {
 }
 
 ToolStatus::Probe defaultProbe(const QString& id) {
-    // The Shell's program is the person's login shell, and `--version` is not
-    // every shell's option; a command that ends at once is.
+    // The Shell's program is the person's login shell. Asking it anything runs
+    // its startup files (zsh reads /etc/zshenv and ~/.zshenv for every -c), so
+    // a slow home would report an installed Shell as timed out: it is resolved,
+    // and that is its presence.
     const auto* harness = find_harness(id);
     if (harness != nullptr && harness->adapter == HarnessAdapter::shell)
-        return {.argv = {id, QStringLiteral("-c"), QStringLiteral("exit 0")},
-                .timeoutMs = 3000,
-                .expectedExit = 0};
+        return std::nullopt;
     return {.argv = {id, QStringLiteral("--version")}, .timeoutMs = 3000, .expectedExit = 0};
 }
 

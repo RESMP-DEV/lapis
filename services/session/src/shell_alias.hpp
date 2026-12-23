@@ -62,6 +62,11 @@ struct AliasPlan {
     // This CLI is the one in front of the shell, and its frames carry `nonce`.
     bool front{};
     QString nonce;
+    // This run of the alias: two runs of one CLI in a shell are told apart by
+    // it, in the frames and in what its hooks report.
+    QString invocation;
+    // Lapis's notify program was put in front of the CLI's own.
+    bool notify{};
 };
 
 // Where the real CLI behind an alias is looked up: the PATH as typed, the
@@ -87,7 +92,8 @@ struct ProgramSearch {
                                                   const QProcessEnvironment& environment,
                                                   const QString& self);
 // One frame for the service, as terminal_hooks.hpp documents.
-[[nodiscard]] QByteArray alias_frame(const QString& nonce, bool started);
+[[nodiscard]] QByteArray alias_frame(const QString& nonce, bool started,
+                                     const QString& invocation = {}, bool notify = false);
 // This binary reached through a link named after a CLI, or started as
 // `--lapis-alias CLI ARGS...`: the status that run_alias ends with. Nullopt for
 // any other start of the binary.

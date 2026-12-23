@@ -54,6 +54,11 @@ def relay(cli, text):
     for k in ("background_tasks", "session_crons"):
         if cli == "claude" and k in source:
             event[k] = work(k, source[k])
+    # Which run of the alias this hook belongs to: an older run's report is
+    # not the one in front's.
+    inv = os.environ.get("LAPIS_INVOCATION", "")
+    if valid_nonce(inv):
+        event["inv"] = inv
     body = base64.b64encode(json.dumps(event, separators=(",", ":")).encode())
     frame = b"\x1b]7717;lapis-event;" + n.encode() + b";" + body + b"\x07"
     path = os.environ.get("LAPIS_HOOK_TTY", "")

@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QThread>
@@ -207,7 +208,7 @@ case "$*" in *--yolo*) ;; *) echo "stand-in: no approval mode"; exit 7 ;; esac
 [ "$LAPIS_ALIAS_ACTIVE" = 1 ] && [ "$LAPIS_HOOK_TTY" = "$(tty)" ] ||
   { echo "stand-in: $LAPIS_ALIAS_ACTIVE, $LAPIS_HOOK_TTY, $(tty)"; exit 5; }
 stty -echo
-echo "codex ready"
+echo "codex ready $LAPIS_INVOCATION"
 while read -r thread; do
   sh -c 'exec python3 -c "$LAPIS_HOOK_RELAY" codex "$1" 2>/dev/null' lapis \
     "{\"type\":\"agent-turn-complete\",\"thread-id\":\"$thread\",\"turn-id\":\"t1\"}"
@@ -283,6 +284,20 @@ done
     if (!wait_for([&] { return Access::front_cli(service) == QStringLiteral("codex"); }))
         std::cerr << "the shell's terminal shows:\n" << screen().toStdString() << '\n';
     require(Access::front_cli(service) == QStringLiteral("codex"));
+    // The run of the alias in front names itself on start, and its hooks carry it.
+    const auto run =
+        QRegularExpression(QStringLiteral("codex ready ([0-9a-f]{32})")).match(screen());
+    require(run.hasMatch());
+    const auto front_inv = run.captured(1).toLatin1();
+    const auto run_frame = [](const char* event, const QByteArray& nonce, const QByteArray& inv) {
+        return "\x1b]7717;lapis-event;" + nonce + ";" +
+               QJsonDocument(QJsonObject{{"event", event},
+                                         {"type", "lapis-alias"},
+                                         {"inv", QString::fromLatin1(inv)}})
+                   .toJson(QJsonDocument::Compact)
+                   .toBase64() +
+               "\x07";
+    };
     const auto started = Access::attention_snapshot(service);
     require(started && started->available && !started->ready &&
             wire::shell_front(started->diagnostic) == std::optional(QStringLiteral("codex")));
@@ -311,7 +326,8 @@ done
                                  QJsonDocument(QJsonObject{{"hook_event_name", "SessionStart"},
                                                            {"session_id",
                                                             "5e550000-0000-4000-8000-00000000000a"},
-                                                           {"source", "startup"}})
+                                                           {"source", "startup"},
+                                                           {"inv", QString::fromLatin1(front_inv)}})
                                      .toJson(QJsonDocument::Compact)
                                      .toBase64() +
                                  "\x07");
@@ -324,6 +340,13 @@ done
     require(!screen().contains(QStringLiteral("7717")) &&
             !screen().contains(QStringLiteral("lapis-")));
 
+    // An older run of the same CLI ends: the run in front is not ended by
+    // it, and what it had is kept.
+    Access::receive(service,
+                    run_frame("end", nonce_of(QStringLiteral("codex")), QByteArray(32, '0')));
+    QThread::msleep(50);
+    require(Access::front_cli(service) == QStringLiteral("codex") &&
+            Access::attention_snapshot(service));
     // The CLI ends: the shell is in front again, and nothing of it remains.
     require(Access::write_pty(service, QByteArray(1, '\x04')));
     require(wait_for([&] { return Access::front_cli(service).isEmpty(); }));

@@ -153,16 +153,17 @@ void probes_report_their_own_answers() {
     require(missing.value(QStringLiteral("state")).toString() == QStringLiteral("missing"),
             "an unresolved harness says missing without running a probe");
     const auto shell = rowFor(status, QStringLiteral("shell"));
-    require(shell.value(QStringLiteral("state")).toString() == QStringLiteral("ok") &&
+    require(shell.value(QStringLiteral("state")).toString() == QStringLiteral("present") &&
                 shell.value(QStringLiteral("resolved")).toString() == QStringLiteral("/bin/sh") &&
-                shell.value(QStringLiteral("probed")).toBool(),
-            "the Shell is probed through its resolved program");
+                !shell.value(QStringLiteral("probed")).toBool(),
+            "an installed Shell is resolved, and asked nothing: its login shell runs its startup "
+            "files for any -c");
 }
 
-// The Shell is asked with a command its login shell takes, not `--version`,
-// which not every shell takes: a stand-in that ends by 3 on that word still
-// answers ok, and says the words it was asked with.
-void the_shell_is_asked_with_a_command_not_a_version_flag() {
+// The Shell is asked nothing: a login shell runs its startup files for any
+// -c, so a probe would time out on a slow home. A stand-in that fails every
+// -c still says present, which is what resolving it proves.
+void the_shell_is_asked_nothing() {
     QTemporaryDir directory(QStringLiteral("/tmp/lpstat-XXXXXX"));
     require(directory.isValid(), "the fixture's folder");
     const auto shell = directory.filePath(QStringLiteral("shell-of-the-test"));
@@ -170,7 +171,7 @@ void the_shell_is_asked_with_a_command_not_a_version_flag() {
     require(out.open(QIODevice::WriteOnly), "the stand-in is written");
     out.write(R"sh(#!/bin/sh
 printf '%s\n' "$*"
-case "$1" in --version) exit 3 ;; esac
+case "$1" in -c | --version) exit 3 ;; esac
 exit 0
 )sh");
     out.close();
@@ -188,11 +189,10 @@ exit 0
             }),
             "the Shell answered");
     const auto row = rowFor(status, QStringLiteral("shell"));
-    require(row.value(QStringLiteral("state")).toString() == QStringLiteral("ok") &&
+    require(row.value(QStringLiteral("state")).toString() == QStringLiteral("present") &&
                 row.value(QStringLiteral("resolved")).toString() == shell &&
-                row.value(QStringLiteral("probed")).toBool() &&
-                row.value(QStringLiteral("detail")).toString() == QStringLiteral("-c exit 0"),
-            "the Shell is asked with a command its login shell takes, not --version");
+                !row.value(QStringLiteral("probed")).toBool(),
+            "the Shell is resolved and asked nothing, however its login shell answers -c");
 }
 
 void answers_expire_to_stale_without_rewording() {
@@ -275,7 +275,7 @@ int main(int argc, char** argv) {
     try {
         catalog_is_the_only_row_source();
         probes_report_their_own_answers();
-        the_shell_is_asked_with_a_command_not_a_version_flag();
+        the_shell_is_asked_nothing();
         answers_expire_to_stale_without_rewording();
         noisy_probe_output_is_bounded_while_running();
         one_harness_can_be_asked_again();

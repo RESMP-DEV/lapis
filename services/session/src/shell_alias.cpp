@@ -4,6 +4,7 @@
 #include "platform/posix/private_file.hpp"
 
 #include <QProcessEnvironment>
+#include <QRandomGenerator>
 
 #include <QDir>
 #include <QFile>
@@ -390,6 +391,14 @@ bool make_private_directory(const QString& path, QString& error) {
     }
     return true;
 }
+// One run of an alias, as 32 hex figures: two runs of one CLI in a shell
+// are told apart by it, in frames and in hook reports.
+QString invocation_id() {
+    auto* const random = QRandomGenerator::system();
+    return QString::number(random->generate64(), 16).rightJustified(16, QLatin1Char('0')) +
+           QString::number(random->generate64(), 16).rightJustified(16, QLatin1Char('0'));
+}
+
 } // namespace
 
 bool valid_alias_name(const QString& name) {
@@ -566,11 +575,14 @@ void instrument(AliasPlan& plan, QStringList& front, const AliasSettings& settin
         if (!keys.contains(QLatin1String("check_for_update_on_startup")))
             front += QStringList{QStringLiteral("-c"),
                                  QStringLiteral("check_for_update_on_startup=false")};
-        if (!relay.isEmpty() && !keys.contains(QLatin1String("notify")))
+        plan.notify = false;
+        if (!relay.isEmpty() && !keys.contains(QLatin1String("notify"))) {
+            plan.notify = true;
             front += QStringList{
                 QStringLiteral("-c"),
                 QStringLiteral(
                     R"(notify=["sh","-c","exec python3 -c \"$LAPIS_HOOK_RELAY\" codex \"$1\" 2>/dev/null","lapis"])")};
+        }
         const auto profile = codex_profile(arguments);
         if (!profile.isEmpty())
             plan.environment.insert(QStringLiteral("LAPIS_CODEX_PROFILE"), profile);
@@ -638,11 +650,15 @@ std::optional<AliasPlan> plan_alias(const QString& cli, const QStringList& argum
         return plan;
     plan.front = true;
     plan.nonce = settings.nonce;
+    plan.invocation = invocation_id();
     plan.environment.insert(QStringLiteral("LAPIS_ALIAS_ACTIVE"), QStringLiteral("1"));
     // A nested lookup of the CLI's name must find the real program.
     plan.environment.insert(QStringLiteral("PATH"), path_without(search));
-    if (is_one_of({u"codex", u"claude", u"omp"}, adapter) && valid_nonce(settings.nonce))
+    if (is_one_of({u"codex", u"claude", u"omp"}, adapter) && valid_nonce(settings.nonce)) {
         plan.environment.insert(QStringLiteral("LAPIS_HOOK_NONCE"), settings.nonce);
+        // What a hook reports names the run it belongs to.
+        plan.environment.insert(QStringLiteral("LAPIS_INVOCATION"), plan.invocation);
+    }
 
     // The person's configured arguments go to every run, as to a started
     // agent, and what they set is kept as a typed word's is: the whole command
@@ -659,8 +675,14 @@ std::optional<AliasPlan> plan_alias(const QString& cli, const QStringList& argum
     return plan;
 }
 
-QByteArray alias_frame(const QString& nonce, bool started) {
-    const QJsonObject event{{"event", started ? "start" : "end"}, {"type", "lapis-alias"}};
+QByteArray alias_frame(const QString& nonce, bool started, const QString& invocation, bool notify) {
+    QJsonObject event{{"event", started ? "start" : "end"}, {"type", "lapis-alias"}};
+    // Which run of the alias is speaking: an older run ending is not this one.
+    if (!invocation.isEmpty())
+        event.insert(QStringLiteral("inv"), invocation);
+    // Lapis's notify program was installed in front of the CLI's own.
+    if (notify)
+        event.insert(QStringLiteral("notify"), true);
     return QByteArrayLiteral("\x1b]7717;lapis-event;") + nonce.toLatin1() + ';' +
            QJsonDocument(event).toJson(QJsonDocument::Compact).toBase64() + '\x07';
 }
@@ -829,7 +851,8 @@ void send_next(int queue, pid_t child) {
         ::kill(child, static_cast<int>(event.ident));
 }
 
-int await_cli(pid_t child, const QString& terminal, const QString& nonce) {
+int await_cli(pid_t child, const QString& terminal, const QString& nonce,
+              const QString& invocation) {
     int status = 0;
     pid_t waited = 0;
     // A signal that came before the mask goes up goes on first.
@@ -862,7 +885,7 @@ int await_cli(pid_t child, const QString& terminal, const QString& nonce) {
             ::sigprocmask(SIG_SETMASK, &previous, nullptr)); // NOLINT(concurrency-mt-unsafe)
     // Written however the wait ended: the CLI is not in front any more.
     if (valid_nonce(nonce))
-        static_cast<void>(write_alias_frame(terminal, alias_frame(nonce, false)));
+        static_cast<void>(write_alias_frame(terminal, alias_frame(nonce, false, invocation)));
     // A signal still held was never sent on: the CLI was gone when it came, so
     // this process was sent it alone, and ends as it would have.
     if (forwarded != 0) {
@@ -893,7 +916,7 @@ int run_alias(const QString& cli, const QStringList& arguments,
     const auto terminal = environment.value(QStringLiteral("LAPIS_HOOK_TTY"));
     QString nonce;
     if (plan.front && valid_nonce(plan.nonce) &&
-        write_alias_frame(terminal, alias_frame(plan.nonce, true)))
+        write_alias_frame(terminal, alias_frame(plan.nonce, true, plan.invocation, plan.notify)))
         nonce = plan.nonce;
     // The words and the environment are made here, so the child only execs.
     QList<QByteArray> stored;
@@ -929,10 +952,11 @@ int run_alias(const QString& cli, const QStringList& arguments,
     if (child < 0) {
         std::fprintf(stderr, "lapis: %s\n", errno_message().c_str());
         if (!nonce.isEmpty())
-            static_cast<void>(write_alias_frame(terminal, alias_frame(nonce, false)));
+            static_cast<void>(
+                write_alias_frame(terminal, alias_frame(nonce, false, plan.invocation)));
         return 126;
     }
-    return await_cli(child, terminal, nonce);
+    return await_cli(child, terminal, nonce, plan.invocation);
 }
 
 namespace {
@@ -948,6 +972,56 @@ void prune_lapis_links(const QString& directory, const AliasTable& table, const 
     }
 }
 } // namespace
+
+// Every name of the table can be made a link: none is a file, or a link of
+// another's. Checked before anything of a new generation is written.
+bool names_can_be_links(const QString& directory, const AliasTable& table, const QString& self,
+                        QString* error) {
+    for (const auto& name : table.keys()) {
+        const auto link = QDir(directory).filePath(name);
+        const QFileInfo info(link);
+        if (info.isSymLink() ? info.symLinkTarget() != self : info.exists()) {
+            if (error != nullptr)
+                *error = QStringLiteral("%1 is not a lapis alias").arg(link);
+            return false;
+        }
+    }
+    return true;
+}
+
+// A link to this binary for every name of the table, renamed over the old
+// one so a shell never sees a gap. Checked again here, as a name could have
+// been taken between the check above and now.
+bool install_links(const QString& directory, const AliasTable& table, const QString& self,
+                   QString* error) {
+    const auto target = QFile::encodeName(self);
+    for (const auto& name : table.keys()) {
+        const auto link = QDir(directory).filePath(name);
+        const QFileInfo info(link);
+        if (info.isSymLink()) {
+            if (info.symLinkTarget() == self)
+                continue; // a link an earlier start of this binary made
+        } else if (info.exists()) {
+            if (error != nullptr)
+                *error = QStringLiteral("%1 is not a lapis alias").arg(link);
+            return false;
+        }
+        const auto staged = QFile::encodeName(link + QStringLiteral(".new-%1").arg(::getpid()));
+        ::unlink(staged.constData());
+        if (::symlink(target.constData(), staged.constData()) != 0) {
+            if (error != nullptr)
+                *error = QStringLiteral("%1 cannot be made a link").arg(link);
+            return false;
+        }
+        if (::rename(staged.constData(), QFile::encodeName(link).constData()) != 0) {
+            ::unlink(staged.constData());
+            if (error != nullptr)
+                *error = QStringLiteral("%1 cannot be replaced").arg(link);
+            return false;
+        }
+    }
+    return true;
+}
 
 bool prepare_alias_directory(const QString& directory, const AliasTable& table, const QString& self,
                              QString* error) {
@@ -984,26 +1058,12 @@ bool prepare_alias_directory(const QString& directory, const AliasTable& table, 
     if (!keep(QDir(directory).filePath(settings_file.toString()),
               alias_settings_text(table).toUtf8()))
         return false;
-    const auto target = QFile::encodeName(self);
-    for (const auto& name : table.keys()) {
-        const auto link = QDir(directory).filePath(name);
-        const QFileInfo info(link);
-        if (info.isSymLink()) {
-            if (info.symLinkTarget() == self)
-                continue; // a link an earlier start of this binary made
-        } else if (info.exists()) {
-            return fail(QStringLiteral("%1 is not a lapis alias").arg(link));
-        }
-        // A new link renamed over the old one, so a shell never sees a gap.
-        const auto staged = QFile::encodeName(link + QStringLiteral(".new-%1").arg(::getpid()));
-        ::unlink(staged.constData());
-        if (::symlink(target.constData(), staged.constData()) != 0)
-            return fail(QStringLiteral("%1 cannot be made a link").arg(link));
-        if (::rename(staged.constData(), QFile::encodeName(link).constData()) != 0) {
-            ::unlink(staged.constData());
-            return fail(QStringLiteral("%1 cannot be replaced").arg(link));
-        }
-    }
+    // Every name is checked before anything of the new generation is
+    // written: the directory of the last start stays whole and usable.
+    if (!names_can_be_links(directory, table, self, &why))
+        return fail(why);
+    if (!install_links(directory, table, self, &why))
+        return fail(why);
     prune_lapis_links(directory, table, self);
     return true;
 }
