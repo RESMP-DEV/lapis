@@ -39,7 +39,9 @@ AgentStatePublisher::AgentStatePublisher(Workspace& workspace, NextPrompt* next,
         changed();
     });
     connect(&workspace_, &Workspace::categoriesChanged, this, &AgentStatePublisher::changed);
+    connect(&workspace_, &Workspace::focusChanged, this, &AgentStatePublisher::changed);
     connect(&workspace_, &Workspace::parkedChanged, this, &AgentStatePublisher::changed);
+    connect(&workspace_, &Workspace::categoryChanged, this, &AgentStatePublisher::changed);
     connect(&workspace_, &Workspace::turnFinished, this, [this](Agent* item) {
         if (item != nullptr)
             turn_at_ms_.insert(item->agentId(), QDateTime::currentMSecsSinceEpoch());
@@ -62,6 +64,8 @@ void AgentStatePublisher::watchAgents() {
         if (item == nullptr)
             continue;
         live.insert(item->agentId());
+        connect(item, &Agent::identityChanged, this, &AgentStatePublisher::changed,
+                Qt::UniqueConnection);
         connect(item, &Agent::statusChanged, this, &AgentStatePublisher::changed,
                 Qt::UniqueConnection);
         connect(item, &Agent::attentionChanged, this, &AgentStatePublisher::changed,
@@ -89,6 +93,10 @@ QJsonObject AgentStatePublisher::state() const {
         const auto& id = item->agentId();
         QJsonObject agent{{QStringLiteral("id"), id},
                           {QStringLiteral("status"), item->statusKind()},
+                          {QStringLiteral("harnessId"), item->harnessId()},
+                          {QStringLiteral("directory"), item->directory()},
+                          {QStringLiteral("title"), item->title()},
+                          {QStringLiteral("linkFolder"), item->linkFolder()},
                           {QStringLiteral("unseen"), item->unseen()},
                           {QStringLiteral("requests"), item->attentionCount()},
                           {QStringLiteral("neededAtMs"), item->neededAtMs()},
@@ -102,8 +110,13 @@ QJsonObject AgentStatePublisher::state() const {
                 agent.insert(QStringLiteral("offer"), offer);
         agents.append(agent);
     }
+    auto* focused = workspace_.focusedAgent();
     return {{QStringLiteral("version"), version},
             {QStringLiteral("pid"), QCoreApplication::applicationPid()},
+            {QStringLiteral("focusedId"), focused ? QJsonValue(focused->agentId()) : QJsonValue()},
+            {QStringLiteral("activeCategoryId"), workspace_.activeCategoryId().isEmpty()
+                                                     ? QJsonValue()
+                                                     : QJsonValue(workspace_.activeCategoryId())},
             {QStringLiteral("agents"), agents}};
 }
 

@@ -591,6 +591,20 @@ bool Workspace::setFixtureConversation(const QString& id, const QString& file) {
     fixture_files_.insert(id, file);
     return true;
 }
+void Agent::setLinkFolder(const QString& folder) {
+    if (link_folder_ != folder) {
+        link_folder_ = folder;
+        emit identityChanged();
+    }
+}
+void Workspace::setFixtureActiveCategory(const QString& id) {
+    if (!fixture_mode_)
+        return;
+    active_category_ = id;
+    emit categoryChanged();
+    emit agentsChanged();
+    emit focusChanged();
+}
 // Positional contract; callers and tests pin the order.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 bool Workspace::setFixtureLaunch(const QString& id, const QString& program,

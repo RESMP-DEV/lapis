@@ -272,6 +272,7 @@ class Agent final : public QObject {
     // The folder on this Mac that paths the agent prints are relative to;
     // empty for an agent over ssh, whose paths are on another machine.
     [[nodiscard]] const QString& linkFolder() const { return link_folder_; }
+    void setLinkFolder(const QString& folder);
     [[nodiscard]] const QString& activity() const { return activity_; }
     [[nodiscard]] QColor accent() const { return accent_; }
     // The screen shown: a history page, else the newest live screen, decoded
@@ -746,6 +747,7 @@ class Workspace final : public QObject {
     // and a conversation file to show for one.
     bool addFixtureAgent(const QString& id, const QString& title, const QString& category,
                          const QString& harness, const QString& content);
+    void setFixtureActiveCategory(const QString& id);
     bool setFixtureConversation(const QString& id, const QString& file);
     // One pass of the agy transcript check the two-second timer runs.
     void checkAgyTurnsForTesting() { checkAgyTurns(); }

@@ -20,7 +20,9 @@ class Workspace;
 // Read-only toward lapis: nothing in lapis reads the file back.
 //
 // Version 1: {"version": 1, "pid": <this window>, "publishedAtMs": ...,
+// "focusedId" (the stage's agent or null), "activeCategoryId" (or null),
 // "agents": [{"id", "status" (Agent::statusKind), "unseen",
+// "harnessId", "directory", "title", "linkFolder",
 // "requests" (pending count), "request" (the first one's reason),
 // "neededAtMs", "turnAtMs" (the last finished turn or request, this window's
 // clock; 0 before one), "offer": {"key", "text", "seen", "said"} when a
