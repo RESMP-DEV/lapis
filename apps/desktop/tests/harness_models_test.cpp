@@ -113,12 +113,14 @@ void shares_harness_identity_and_configuration() {
     // A PATH of the test's own, so the lookup does not depend on the machine.
     QTemporaryDir path_folder;
     const auto sh_folder = path_folder.filePath(QStringLiteral("bin"));
-    require(QDir().mkpath(sh_folder));
-    require(QFile::copy(QStringLiteral("/bin/sh"), QDir(sh_folder).filePath(QStringLiteral("sh"))));
+    require(QDir().mkpath(sh_folder), "the fixture's PATH folder is made");
+    require(QFile::copy(QStringLiteral("/bin/sh"), QDir(sh_folder).filePath(QStringLiteral("sh"))),
+            "the fixture's sh is copied");
     require(QFile::setPermissions(QDir(sh_folder).filePath(QStringLiteral("sh")),
-                                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+                                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner),
+            "the fixture's sh runs");
     const auto old_path = qgetenv("PATH");
-    const auto restore_path = qScopeGuard([old_path] { qputenv("PATH", old_path); });
+    auto restore_path = qScopeGuard([old_path] { qputenv("PATH", old_path); });
     qputenv("PATH", QFile::encodeName(sh_folder));
     qputenv("SHELL", "sh");
     require(lapis::desktop::harness_program(QStringLiteral("shell")) ==
