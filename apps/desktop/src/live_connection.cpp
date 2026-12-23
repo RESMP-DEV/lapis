@@ -51,8 +51,8 @@ bool start_service_detached(const ServiceLaunchRequest& launch, QString* error) 
 Agent::~Agent() { live_.reset(); }
 void Agent::startLive(const QString& endpoint, const session::LaunchSpec& launch,
                       wire::AttachMode mode) {
-    link_folder_ =
-        QFileInfo(launch.program).fileName() == QLatin1String("ssh") ? QString() : launch.directory;
+    setLinkFolder(QFileInfo(launch.program).fileName() == QLatin1String("ssh") ? QString()
+                                                                               : launch.directory);
     // A replacement connection means the old program and its screen are gone.
     // Reattaching to the same connection keeps the debt.
     program_wheel_debt_ = 0;
