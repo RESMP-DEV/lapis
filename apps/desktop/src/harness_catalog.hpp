@@ -10,7 +10,7 @@ namespace lapis::desktop {
 
 // How lapis observes a CLI. This is the launch-transport choice, not evidence
 // that the observer has produced activity or approval capability.
-enum class HarnessAdapter : unsigned char { codex, claude, terminal };
+enum class HarnessAdapter : unsigned char { codex, claude, terminal, shell };
 
 // The argument shape accepted by the CLIs that expose a model choice.
 enum class HarnessModelOption : unsigned char { unsupported, shortOption, longOption, assignment };
@@ -38,8 +38,14 @@ struct HarnessDescriptor {
     [[nodiscard]] QStringList modelArguments(const QString& model) const;
 };
 
-// Every known CLI in the pickers' order, including retired CLIs.
+// Every known CLI in the pickers' order, including retired CLIs. A lapis Shell
+// is among them: the person's login shell in the agent's folder, in which the
+// CLIs' names run lapis's aliases (the session service's shell_alias.hpp), and
+// whose command is empty because its program is the shell itself.
 [[nodiscard]] const std::vector<HarnessDescriptor>& harnesses();
+// The shell a lapis Shell and the side terminal run: the person's own, as
+// their terminal runs it. Empty when none can be found.
+[[nodiscard]] QString login_shell_program();
 // The name of an adapter, as the catalog's own vocabulary: the CLI identity
 // a session's agent mode carries.
 [[nodiscard]] QString harness_adapter_name(HarnessAdapter adapter);

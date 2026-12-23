@@ -8,6 +8,9 @@
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QObject>
 #include <QStandardPaths>
 #include <QUuid>
@@ -81,6 +84,7 @@ constexpr std::array mode_aliases{
     std::pair{"codex", "--ask-for-approval"},
     std::pair{"codex", "--sandbox"},
     std::pair{"codex", "--full-auto"},
+    std::pair{"codex", "--yolo"},
 };
 static bool configuredModeOption(const QString& harness, const QString& option) {
     for (const auto& entry : mode_flags) {
@@ -277,6 +281,8 @@ session::AgentMode launchMode(const HarnessDescriptor& harness) {
         return session::AgentMode::claude;
     case HarnessAdapter::terminal:
         return session::AgentMode::terminal;
+    case HarnessAdapter::shell:
+        return session::AgentMode::shell;
     }
     return session::AgentMode::terminal;
 }
@@ -288,6 +294,21 @@ QString harness_id(session::AgentMode mode) {
     return harness == nullptr ? QString() : harness->id;
 }
 
+QStringList modeOptions(const QString& harness) {
+    QStringList options;
+    for (const auto& entry : mode_flags) {
+        if (harness != QLatin1String(entry.harness))
+            continue;
+        for (const auto* flag : entry.flags)
+            if (flag && flag[0] == '-')
+                options << QString::fromLatin1(flag).section(QLatin1Char('='), 0, 0);
+    }
+    for (const auto& alias : mode_aliases)
+        if (harness == QLatin1String(alias.first))
+            options << QString::fromLatin1(alias.second);
+    options.removeDuplicates();
+    return options;
+}
 QStringList modeArguments(const QString& harness, const QString& mode) {
     for (const auto& entry : mode_flags)
         if (harness == QLatin1String(entry.harness) && mode == QLatin1String(entry.mode)) {
@@ -357,6 +378,85 @@ QVariantList approvalModeChoices() {
         choices.append(QVariantMap{{QStringLiteral("id"), QString::fromLatin1(entry.id)},
                                    {QStringLiteral("label"), QObject::tr(entry.name)}});
     return choices;
+}
+// What one alias's list of words may hold, as the service reads it (its
+// shell_alias.cpp): more, and it would refuse every alias of the shell. The
+// whole table of settings may be this large.
+constexpr qsizetype max_alias_words = 32;
+constexpr qsizetype max_alias_settings_bytes = qsizetype{64} * 1024;
+constexpr qsizetype max_alias_word_bytes = 4096;
+bool fits_alias(const QStringList& words) {
+    return words.size() <= max_alias_words &&
+           std::all_of(words.cbegin(), words.cend(), [](const QString& word) {
+               return !word.isEmpty() && !word.contains(QChar::Null) &&
+                      word.toUtf8().size() <= max_alias_word_bytes;
+           });
+}
+QString alias_settings(const AliasSources& sources) {
+    QJsonObject aliases;
+    for (const auto& harness : harnesses()) {
+        const bool reports = harness.adapter == HarnessAdapter::codex ||
+                             harness.adapter == HarnessAdapter::claude ||
+                             harness.id == QLatin1String("omp");
+        if (!harness.offered || !reports)
+            continue;
+        auto args = sources.configured.value(harness.id);
+        bool dropped = false;
+        if (!fits_alias(args)) {
+            qWarning() << "A lapis Shell's" << harness.label
+                       << "starts without the configured arguments: they do not fit an alias";
+            args.clear();
+            dropped = true;
+        }
+        // As a new agent of that CLI would choose it from the words that are
+        // left: a mode the dropped words chose goes with them.
+        AgentRequest request;
+        request.harness = harness.id;
+        const auto approval = launch_mode(request, args, sources.fallback_mode);
+        auto mode = modeArguments(harness.id, approval);
+        // A list that was dropped was the person's policy for this CLI: lapis
+        // puts none in its place, so the CLI runs under its own default rather
+        // than under a mode the person never chose.
+        if (dropped || !fits_alias(mode))
+            mode.clear();
+        // The adapter a CLI's runs report as is its own name, unless the CLI
+        // goes by another.
+        const auto hooks = harness.command == harness.id ? QString() : harness.id;
+        aliases.insert(
+            harness.id,
+            QJsonObject{{QStringLiteral("args"), QJsonArray::fromStringList(args)},
+                        {QStringLiteral("mode"), QJsonArray::fromStringList(mode)},
+                        {QStringLiteral("modeOptions"),
+                         QJsonArray::fromStringList(modeOptions(harness.id))},
+                        {QStringLiteral("program"), sources.programs.value(harness.id)},
+                        {QStringLiteral("hooks"), hooks},
+                        {QStringLiteral("overlay"),
+                         harness.id == QLatin1String("omp") ? sources.omp_overlay : QString()},
+                        {QStringLiteral("nonce"), QString()}});
+    }
+    // The service reads no more than this much and would refuse every alias
+    // beyond: the last CLIs go until what is left fits.
+    auto text = QJsonDocument(aliases).toJson(QJsonDocument::Compact);
+    // The service writes the table again with a 32-byte nonce in every entry,
+    // and its own reader refuses a larger one: that room is left here.
+    const auto with_nonces = [&] {
+        return text.size() +
+               aliases.size() *
+                   (QStringLiteral("\",\"nonce\":\"") + QString(32, QChar('0'))).toUtf8().size();
+    };
+    // The last CLI of the catalog goes first, not whichever a hash holds last.
+    QStringList order;
+    for (const auto& harness : harnesses())
+        if (aliases.contains(harness.id))
+            order.append(harness.id);
+    while (with_nonces() > max_alias_settings_bytes && !order.isEmpty()) {
+        const auto dropped = order.takeLast();
+        qWarning() << "A lapis Shell has no alias for" << dropped
+                   << ": the settings of its aliases do not fit together";
+        aliases.remove(dropped);
+        text = QJsonDocument(aliases).toJson(QJsonDocument::Compact);
+    }
+    return QString::fromUtf8(text);
 }
 bool validApprovalMode(const QString& mode) {
     return std::any_of(kApprovalModes.cbegin(), kApprovalModes.cend(),
@@ -504,6 +604,25 @@ QString remoteLaunch(const AgentRequest& request, const QString& command, QStrin
         return QStringLiteral("Unknown machine name.");
     if (request.program.contains(QChar::Null) || request.program.contains(QLatin1Char('\n')))
         return QStringLiteral("Invalid program path.");
+    // A lapis Shell there is that machine's login shell, in the folder: its
+    // CLIs have no lapis aliases to run.
+    if (const auto* shell = find_harness(request.harness);
+        shell && shell->adapter == HarnessAdapter::shell) {
+        // Its words go as they would here: the login and interactive flags
+        // first, then the configured arguments.
+        QString words;
+        for (const auto& argument : arguments)
+            words += QLatin1Char(' ') + shellWord(argument);
+        launch = session::validate_launch(
+            {ssh,
+             remoteOptions() + QStringList{QStringLiteral("-t"), request.machine,
+                                           QStringLiteral("cd %1 && exec \"${SHELL:-/bin/sh}\"%2")
+                                               .arg(remoteFolder(request.directory), words)},
+             QDir::homePath(),
+             {100, 30},
+             session::AgentMode::terminal});
+        return {};
+    }
     // Claude Code keeps one conversation id for the agent's life: the first
     // launch names it with --session-id and every later one (a restart, or a
     // reconnect after the connection dropped) resumes it. A copy still

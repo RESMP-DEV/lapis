@@ -444,6 +444,58 @@ void malformed_decisions() {
     rejects(
         [&] { static_cast<void>(lapis::session::wire::encode_attention_decision(zero_choice)); });
 }
+// A lapis Shell names the CLI in front of it in the first line of every
+// snapshot's diagnostic, a string every client already reads, so a window
+// built before it shows the line; nothing else changes on the wire.
+void shell_names_the_cli_in_front() {
+    using lapis::session::wire::decode_attention_snapshot;
+    using lapis::session::wire::encode_attention_snapshot;
+    using lapis::session::wire::shell_diagnostic;
+    using lapis::session::wire::shell_front;
+    require(shell_diagnostic(QStringLiteral("codex"), QStringLiteral("Codex notify turns")) ==
+            QStringLiteral("lapis shell: codex\nCodex notify turns"));
+    require(shell_diagnostic(QString(), QString()) == QStringLiteral("lapis shell"));
+    require(shell_front(QStringLiteral("lapis shell: omp\nOMP extension")) ==
+            std::optional(QStringLiteral("omp")));
+    require(shell_front(QStringLiteral("lapis shell")) == std::optional<QString>(QString()));
+    for (const auto& text :
+         {QString(), QStringLiteral("Codex notify turns"), QStringLiteral("lapis shellfish: codex"),
+          QStringLiteral("Lapis shell: codex")})
+        require(!shell_front(text).has_value());
+
+    auto original = snapshot();
+    original.diagnostic = shell_diagnostic(QStringLiteral("codex"), QStringLiteral("synchronized"));
+    const auto decoded = decode_attention_snapshot(encode_attention_snapshot(original));
+    require(decoded.diagnostic == original.diagnostic &&
+            shell_front(decoded.diagnostic) == std::optional(QStringLiteral("codex")));
+    // The line is kept whole and what follows it is cut to the snapshot's
+    // bound, on a character's end: a long diagnostic still encodes.
+    auto long_state = snapshot();
+    long_state.diagnostic =
+        shell_diagnostic(QStringLiteral("codex"), QString(qsizetype{3000}, QChar(0x00E9)));
+    const auto cut = decode_attention_snapshot(encode_attention_snapshot(long_state));
+    require(cut.diagnostic.startsWith(QStringLiteral("lapis shell: codex\n")) &&
+            shell_front(cut.diagnostic) == std::optional(QStringLiteral("codex")) &&
+            cut.diagnostic.toUtf8().size() > 4000);
+    // A cut that lands on a character's end keeps the character whole: the
+    // bytes of the line are the room the bound left, none fewer.
+    const auto line = QStringLiteral("lapis shell: codex");
+    const auto room = 4096 - line.toUtf8().size() - 1;
+    require(room % 3 == 0);
+    auto exact_state = snapshot();
+    exact_state.diagnostic =
+        shell_diagnostic(QStringLiteral("codex"), QString(qsizetype{3000}, QChar(0x20AC)));
+    const auto exact = decode_attention_snapshot(encode_attention_snapshot(exact_state));
+    const auto exact_body = exact.diagnostic.section(QLatin1Char('\n'), 1).toUtf8();
+    require(exact_body.size() == room && !exact.diagnostic.contains(QChar(0xFFFD)));
+    // A snapshot with no attention source says only that.
+    AttentionSnapshot none;
+    none.attachment = original.attachment;
+    none.diagnostic = shell_diagnostic(QString(), QString());
+    const auto bare = decode_attention_snapshot(encode_attention_snapshot(none));
+    const auto bare_front = shell_front(bare.diagnostic);
+    require(!bare.available && bare_front == std::optional<QString>(QString()));
+}
 void update_pacing_is_publish_to_publish() {
     using lapis::session::wire::UpdatePace;
     UpdatePace pace{16};
@@ -484,6 +536,7 @@ int main() {
         golden_wire_bytes();
         malformed_snapshots();
         malformed_decisions();
+        shell_names_the_cli_in_front();
         update_pacing_is_publish_to_publish();
         std::cout << "Attention v6 codec boundary and recovery checks passed\n";
     } catch (const std::exception& error) {

@@ -257,6 +257,48 @@ AttentionItem request(Reader& reader) {
 }
 } // namespace
 
+QString shell_diagnostic(const QString& front_cli, const QString& diagnostic) {
+    QString line = QStringLiteral("lapis shell");
+    if (!front_cli.isEmpty())
+        line += QStringLiteral(": ") + front_cli;
+    if (diagnostic.isEmpty())
+        return line;
+    // A snapshot carries at most max_diagnostic_bytes (valid_snapshot), so the
+    // line is kept whole and the rest is cut, on a character's end.
+    const auto room = static_cast<qsizetype>(max_diagnostic_bytes) - line.toUtf8().size() - 1;
+    const auto bytes = diagnostic.toUtf8();
+    if (room <= 0)
+        return line;
+    if (bytes.size() <= room)
+        return line + QLatin1Char('\n') + diagnostic;
+    auto kept = bytes.left(room);
+    // The last character's lead byte: at most three continuation bytes follow one.
+    auto lead = kept.size();
+    for (auto back = 0; back < 4 && lead > 0; ++back) {
+        --lead;
+        if ((static_cast<unsigned char>(kept[lead]) & 0xC0U) != 0x80U)
+            break;
+    }
+    if (lead < kept.size()) {
+        const auto first = static_cast<unsigned char>(kept[lead]);
+        const auto expected = first >= 0xF0U ? 4 : first >= 0xE0U ? 3 : first >= 0xC0U ? 2 : 1;
+        if ((first & 0xC0U) == 0x80U || kept.size() - lead < expected)
+            kept.truncate(lead); // the last character did not fit whole
+    }
+    return line + QLatin1Char('\n') + QString::fromUtf8(kept);
+}
+
+std::optional<QString> shell_front(const QString& diagnostic) {
+    const auto line = diagnostic.section(QLatin1Char('\n'), 0, 0);
+    constexpr QLatin1String none{"lapis shell"};
+    if (line == none)
+        return QString();
+    constexpr QLatin1String named{"lapis shell: "};
+    if (!line.startsWith(named))
+        return std::nullopt;
+    return line.mid(named.size());
+}
+
 QByteArray encode_attention_snapshot(const AttentionSnapshot& snapshot, bool observation_phase) {
     check(valid_snapshot(snapshot));
     QByteArray bytes;

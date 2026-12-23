@@ -128,6 +128,10 @@ QString checkpoint_agent_for_launch(const LaunchSpec& launch) {
         return QStringLiteral("codex");
     case AgentMode::claude:
         return QStringLiteral("claude");
+    // Nothing printed in a lapis Shell is a conversation of the shell's; what
+    // a CLI typed there reports arrives authenticated instead.
+    case AgentMode::shell:
+        return {};
     case AgentMode::terminal:
         break;
     }
@@ -271,5 +275,10 @@ void write_resume_record(const QString& endpoint, const ResumeRecord& record) {
                                    &error))
         throw std::runtime_error(
             QStringLiteral("Cannot write resume record: %1").arg(error).toStdString());
+}
+
+bool forget_resume_record(const QString& endpoint) {
+    const auto path = record_path(endpoint);
+    return safe_existing(path) && (QFile::remove(path) || !QFile::exists(path));
 }
 } // namespace lapis::session

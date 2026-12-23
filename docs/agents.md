@@ -4,9 +4,10 @@
 
 **New agent** (Command-T) asks three things in turn:
 
-1. **The CLI.** Claude, Codex, OpenCode, Grok, OMP, Antigravity and Kimi appear
-   in that order; one that is not installed is marked unavailable. Arrows and
-   Return pick one; Escape goes back from the folder step.
+1. **The CLI.** Claude, Codex, Shell, OpenCode, Grok, OMP, Antigravity and Kimi
+   appear in that order; one that is not installed is marked unavailable
+   (Shell is your login shell, so it always is). Arrows and Return pick one;
+   Escape goes back from the folder step.
 2. **The folder.** The field starts at your home folder; arrows pick a
    suggestion and Tab or Return completes it, and the browse button opens the
    native picker. Folder lists put the ten folders with the most recent and
@@ -39,7 +40,8 @@ in each CLI's own config, apart from documented launch defaults (Grok
 `--fullscreen` and Codex's update prompt off) and the per-session Codex notify
 override below. To add arguments to every new agent of a CLI, set
 `harnessArguments` (see [config](config.md)). Shell aliases do not apply,
-because lapis starts the executable directly.
+because lapis starts the executable directly; a [Shell](#shell) is the
+exception, since it is your shell.
 
 The form's **Machine** row offers this Mac and the hosts in your ssh config (left
 and right arrows, while up and down choose the CLI). On another machine the agent
@@ -71,6 +73,64 @@ are passed to that one process by its service. An agent on another machine
 gets its hooks (Claude Code) or notify program (Codex) on its command line, and
 reports its turns through its own terminal, so its finished turns ping and get
 suggestions as a local agent's do; that needs `python3` there.
+
+## Shell
+
+**Shell** is an agent that is your login shell (`$SHELL`, a login shell in the
+folder you chose) with lapis's aliases in front of it. Type `codex`, `claude`
+or `omp` there and lapis's alias of that CLI runs: the program you have
+installed, started as a new agent of that CLI is, so its turns and requests
+reach lapis as a started agent's do. The agent's sidebar mark follows the CLI
+in front, and returns to the Shell's when the CLI exits and the prompt comes
+back. The Shell stays open; each CLI you start there takes its turn in front.
+
+lapis's words go first: your `harnessArguments` for the CLI, then the approval
+mode (`newAgent.mode`, or Full access), and then what you typed. No model, an
+effort or a conversation is added. The mode goes only to the CLI's own screen:
+a command typed with flags alone or with an opening prompt, `codex resume`,
+`codex fork`. A subcommand (`codex exec`, `claude mcp`) or a run that answers
+and exits (`claude -p`) keeps its own arguments, and a command that names a
+mode of its own (`codex --yolo`, `claude --permission-mode plan`, a configured
+`approval_policy`) keeps that one. Your flags pass through as typed, so
+`claude --model opus` starts with that model.
+
+The hooks are the ones a started agent gets, for that one process and by its
+command line (see [What lapis knows about an agent](#what-lapis-knows-about-an-agent)):
+Claude Code's by `--settings`, Codex's notify program, which runs your own
+`notify` after it, and OMP's by lapis's overlay, beside your own. A command
+that brings its own (`--settings`, `--bare` or `--safe-mode` for Claude Code, a
+`notify` or `check_for_update_on_startup` setting for Codex) keeps it, and
+lapis then sees none of that Claude Code run's turns. This needs `python3`, as
+for a started agent.
+
+Nothing else in the shell is lapis's. bash and zsh read your own startup files
+(a login shell's, for bash) and keep your aliases and functions: an alias of
+yours that runs the CLI under its own flags, as `command claude --model …`,
+runs lapis's alias inside it, with your flags. The real CLI is looked up on
+your `PATH` without the alias folder, and where lapis looks for a started
+agent's when it is not there, so a CLI that calls its own name (a script it
+runs, a shell it opens) starts the plain program, and those turns are not the
+agent's. One lapis cannot find ends at once with exit status 127, as an
+unknown command. A name with a slash, or one a CLI cannot have (`Codex`,
+`codex.js`), is the shell's own to find: lapis looks nowhere for it.
+
+bash and zsh put the alias folder back in front of `PATH` before every prompt,
+so a tool that reorders `PATH` at each prompt (nvm, mise, direnv) does not hide
+the aliases. Another shell gets them when it starts only. The aliases are
+links to the agent's session service in a folder lapis keeps beside that
+agent's endpoint, private to your account; lapis writes them when the Shell
+starts and leaves them, as a link an earlier start made is reused, and removes
+a link to a CLI it no longer aliases. The settings the aliases read, with the
+nonces that let a CLI's hooks speak for it, are a file in that folder that
+only your account can read; nothing you start in the Shell inherits them.
+
+A Shell starts with the arguments you configured for `shell`
+(`harnessArguments`), after the flags that make it a login shell. On another
+machine (the form's **Machine** row) a Shell is that machine's login shell,
+with those arguments and without lapis's aliases, as it has no session service
+there. A Shell has
+no model, approval mode or Thread view of its own, and nothing to update or to
+resume.
 
 ## What lapis knows about an agent
 

@@ -1,5 +1,6 @@
 #include "live_connection.hpp"
 #include "workspace.hpp"
+#include "workspace_launch.hpp"
 
 #include <QJsonObject>
 #include <algorithm>
@@ -26,6 +27,16 @@ QString display_token(const session::wire::AttentionSnapshot& snapshot,
                       const QHash<QString, QString>& aliases) {
     const auto current = token(snapshot, pending);
     return aliases.value(current, current);
+}
+// A lapis Shell's snapshot says in its first diagnostic line which CLI its
+// alias has in front; the agent is shown as that CLI until it is gone. A
+// line that names no CLI lapis knows, or no such line, leaves the shell's
+// own mark.
+void show_front_harness(Agent& agent, const QString& diagnostic) {
+    if (agent.harnessId() != QLatin1String("shell"))
+        return;
+    const auto front = session::wire::shell_front(diagnostic);
+    agent.setFrontHarness(front && find_harness(*front) ? *front : QString());
 }
 } // namespace
 // A connected agent without an observer reads from the output estimate.
@@ -163,6 +174,7 @@ QVariantList Agent::attentionRequests() const {
     return values;
 }
 void Agent::applyAttention(session::wire::AttentionSnapshot snapshot) {
+    show_front_harness(*this, snapshot.diagnostic);
     // Claude Code's idle notice follows a finished turn and has no response;
     // the finished turn already marks the agent, so only actionable requests
     // count toward attention, the Requests list and the unseen mark.

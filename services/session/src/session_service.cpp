@@ -5,9 +5,12 @@
 #include "history_worker.hpp"
 #include "hook_relay.hpp"
 #include "launch_spec.hpp"
+#include "platform/posix/executable.hpp"
 #include "platform/posix/local_endpoint.hpp"
 #include "platform/posix/pty_process.hpp"
 #include "rewidth.hpp"
+#include "service_options.hpp"
+#include "shell_alias.hpp"
 #include "terminal_hook_relay.hpp"
 #include "terminal_hooks.hpp"
 #include "transport/attention_protocol.hpp"
@@ -64,31 +67,6 @@ quint64 monotonic_ns() {
                                     std::chrono::steady_clock::now().time_since_epoch())
                                     .count());
 }
-int hex_nibble(char16_t value) {
-    if (value >= u'0' && value <= u'9')
-        return value - u'0';
-    if (value >= u'a' && value <= u'f')
-        return value - u'a' + 10;
-    if (value >= u'A' && value <= u'F')
-        return value - u'A' + 10;
-    return -1;
-}
-QByteArray parse_session_id(const QString& value) {
-    QByteArray id;
-    if (value.size() != 32)
-        throw std::invalid_argument("Session ID must be exactly 32 hexadecimal characters");
-    for (qsizetype index = 0; index < value.size(); index += 2) {
-        const int high = hex_nibble(value[index].unicode());
-        const int low = hex_nibble(value[index + 1].unicode());
-        if (high < 0 || low < 0)
-            throw std::invalid_argument("Session ID must be exactly 32 hexadecimal characters");
-        id.append(static_cast<char>((static_cast<unsigned int>(high) << 4U) |
-                                    static_cast<unsigned int>(low)));
-    }
-    if (id == QByteArray(16, '\0'))
-        throw std::invalid_argument("Session ID cannot be zero");
-    return id;
-}
 // The Codex app-server earlier services ran for a Codex agent listened beside
 // the endpoint, through a symlink Codex 0.156 removes on a clean exit. A
 // power loss leaves the link or socket behind; nothing listens there now.
@@ -103,56 +81,7 @@ void remove_stale_codex_endpoint(const QString& path) {
 }
 // Whether Codex's arguments set a config key with -c/--config before `--`.
 bool codex_sets(const QStringList& arguments, QLatin1StringView key) {
-    for (qsizetype index = 0; index < arguments.size(); ++index) {
-        const auto& argument = arguments.at(index);
-        if (argument == QLatin1String("--"))
-            break; // Following words are literal prompt data.
-        QString setting;
-        if ((argument == QLatin1String("-c") || argument == QLatin1String("--config")) &&
-            index + 1 < arguments.size())
-            setting = arguments.at(++index);
-        else if (argument.startsWith(QLatin1String("--config=")))
-            setting = argument.sliced(9);
-        else if (argument.startsWith(QLatin1String("-c")) && argument.size() > 2)
-            setting = argument.sliced(argument.at(2) == QLatin1Char('=') ? 3 : 2);
-        if (setting.section(QLatin1Char('='), 0, 0).trimmed() == key)
-            return true;
-    }
-    return false;
-}
-// Codex profiles layer `<name>.config.toml` over the base user config. Record
-// the selected profile before `--`; Codex itself rejects conflicting repeated
-// selections before a turn can run.
-bool plain_profile_name(const QString& value) {
-    if (value.isEmpty())
-        return false;
-    for (const auto character : value)
-        if ((character < QLatin1Char('0') || character > QLatin1Char('9')) &&
-            (character < QLatin1Char('A') || character > QLatin1Char('Z')) &&
-            (character < QLatin1Char('a') || character > QLatin1Char('z')) &&
-            character != QLatin1Char('_') && character != QLatin1Char('-'))
-            return false;
-    return true;
-}
-
-QString codex_profile(const QStringList& arguments) {
-    QString profile;
-    for (qsizetype index = 0; index < arguments.size(); ++index) {
-        const auto& argument = arguments.at(index);
-        if (argument == QLatin1String("--"))
-            break;
-        QString selected;
-        if ((argument == QLatin1String("-p") || argument == QLatin1String("--profile")) &&
-            index + 1 < arguments.size())
-            selected = arguments.at(++index);
-        else if (argument.startsWith(QLatin1String("--profile=")))
-            selected = argument.sliced(10);
-        else if (argument.startsWith(QLatin1String("-p")) && argument.size() > 2)
-            selected = argument.sliced(argument.at(2) == QLatin1Char('=') ? 3 : 2);
-        if (plain_profile_name(selected))
-            profile = selected;
-    }
-    return profile;
+    return codex_config_keys(arguments).contains(QString(key));
 }
 // A fresh 32-hex-digit nonce for the terminal hook channel.
 QString hook_nonce() {
@@ -311,6 +240,8 @@ class SessionService final : public QObject {
             start_codex(launch);
         } else if (launch.agent == AgentMode::claude)
             start_claude(launch);
+        else if (launch.agent == AgentMode::shell)
+            start_shell(launch);
         else
             pty_.start(launch);
     }
@@ -352,38 +283,35 @@ class SessionService final : public QObject {
     // the desktop knows the current one and restarts resume it. Only a local
     // Codex agent's notify event records a Codex identity (note_codex_thread).
     void receive_terminal_hook(const TerminalHookEvent& hook) {
+        // An alias of a lapis Shell says which CLI is in front of it.
+        if (hook.source.value(QStringLiteral("type")) == QLatin1String("lapis-alias")) {
+            // The lifecycle of a lapis Shell's CLI is a Shell's alone: in a
+            // dedicated session a bound reporter's word retires nothing.
+            if (!shell_)
+                return;
+            receive_alias(hook.cli, hook.source.value(QStringLiteral("event")).toString(),
+                          hook.source.value(QStringLiteral("inv")).toString(),
+                          hook.source.value(QStringLiteral("notify")).toBool());
+            return;
+        }
+        // In a Shell only the CLI in front reports, not a process an earlier one
+        // left, nor an older run of the CLI in front.
+        if (shell_ && (front_cli_.isEmpty() || hook.cli != front_adapter_ ||
+                       hook.source.value(QStringLiteral("inv")).toString() != front_invocation_))
+            return;
         if (hook.cli == QLatin1String("claude")) {
-            if (!claude_observer_) {
-                claude_state_ = std::make_unique<attention::State>(
-                    identity_.session_id.toHex().toStdString(), "claude-code");
-                claude_observer_ = std::make_unique<lapis::claude::Observer>(
-                    *claude_state_, lapis::claude::Observer::Transport::terminal);
-                connect(claude_observer_.get(), &lapis::claude::Observer::changed, this, [this] {
-                    note_conversation(QStringLiteral("claude"), claude_observer_->sessionId(),
-                                      ResumeSource::relayed);
-                    observer_changed();
-                });
-            }
+            begin_relayed_claude();
             claude_observer_->receiveRelayed(hook.source);
         } else if (hook.cli == QLatin1String("codex")) {
-            if (!notify_turns_) {
-                notify_state_ = std::make_unique<attention::State>(
-                    identity_.session_id.toHex().toStdString(), "codex-notify");
-                notify_turns_ = std::make_unique<NotifyTurns>(*notify_state_);
-            }
-            if (codex_notify_)
+            begin_notify("codex-notify", QStringLiteral("Codex notify"));
+            if (codex_reports())
                 note_codex_thread(hook.source.value(QStringLiteral("thread-id")).toString());
             if (notify_turns_->completed(hook.source, attention_tick()))
                 observer_changed();
         } else if (hook.cli == QLatin1String("omp")) {
             // agent_end ends the person's turn; the start of the next one is
             // their submitted input, as for Codex (note_submitted).
-            if (!notify_turns_) {
-                notify_state_ = std::make_unique<attention::State>(
-                    identity_.session_id.toHex().toStdString(), "omp-extension");
-                notify_turns_ =
-                    std::make_unique<NotifyTurns>(*notify_state_, QStringLiteral("OMP extension"));
-            }
+            begin_notify("omp-extension", QStringLiteral("OMP extension"));
             const auto session = hook.source.value(QStringLiteral("session_id")).toString();
             if (!session.isEmpty()) {
                 omp_extension_ = true;
@@ -394,6 +322,101 @@ class SessionService final : public QObject {
                     {{QStringLiteral("type"), QStringLiteral("agent-turn-complete")}},
                     attention_tick()))
                 observer_changed();
+        }
+    }
+    // Whether this service's own Codex reports: an agent it launched, or in a
+    // lapis Shell the Codex its alias has in front.
+    [[nodiscard]] bool codex_reports() const {
+        return codex_notify_ && (!shell_ || front_cli_ == QLatin1String("codex"));
+    }
+    // The attention state of a Claude Code whose hooks arrive through this
+    // terminal: an agent on another machine, or one typed in a lapis Shell.
+    void begin_relayed_claude() {
+        if (claude_observer_)
+            return;
+        claude_state_ = std::make_unique<attention::State>(
+            identity_.session_id.toHex().toStdString(), "claude-code");
+        claude_observer_ = std::make_unique<lapis::claude::Observer>(
+            *claude_state_, lapis::claude::Observer::Transport::terminal);
+        connect(claude_observer_.get(), &lapis::claude::Observer::changed, this, [this] {
+            note_conversation(QStringLiteral("claude"), claude_observer_->sessionId(),
+                              ResumeSource::relayed);
+            observer_changed();
+        });
+    }
+    // That of a CLI whose one real signal is a finished turn, through this terminal.
+    void begin_notify(const char* source, const QString& label) {
+        if (notify_turns_)
+            return;
+        notify_state_ =
+            std::make_unique<attention::State>(identity_.session_id.toHex().toStdString(), source);
+        notify_turns_ = std::make_unique<NotifyTurns>(*notify_state_, label);
+    }
+    // An alias of a lapis Shell started `cli`, or `cli` ended (shell_alias.hpp):
+    // a launched agent's attention state; snapshots name the CLI in front.
+    void receive_alias(const QString& cli, const QString& event, const QString& invocation,
+                       bool notify) {
+        const bool starts = event == QLatin1String("start");
+        // An end counts only from the run in front: an older run of the same
+        // CLI ending does not end it, and its hooks are not taken for its.
+        if (!starts && !(event == QLatin1String("end") && front_cli_ == cli &&
+                         front_invocation_ == invocation))
+            return;
+        clear_alias_state();
+        front_cli_ = starts ? cli : QString();
+        front_adapter_ = alias_adapters_.value(cli, cli);
+        const bool codex = cli == QLatin1String("codex");
+        // What the start frame says lapis's alias put in front of the CLI: a
+        // Codex whose own notify was kept reports nothing through lapis's.
+        if (starts)
+            front_invocation_ = invocation;
+        codex_notify_ = codex && (starts ? notify : codex_notify_);
+        if (starts && cli == QLatin1String("claude"))
+            begin_relayed_claude();
+        else if (starts && (codex || cli == QLatin1String("omp")))
+            begin_notify(codex ? "codex-notify" : "omp-extension",
+                         codex ? QStringLiteral("Codex notify") : QStringLiteral("OMP extension"));
+        alias_changed();
+    }
+    void clear_alias_state() {
+        if (claude_observer_)
+            claude_observer_->stop();
+        claude_observer_.reset();
+        claude_state_.reset();
+        notify_turns_.reset();
+        notify_state_.reset();
+        omp_extension_ = false;
+        // The CLI that is gone, or replaced, leaves nothing of its own behind.
+        resume_ = {};
+        if (!forget_resume_record(resume_endpoint_) && read_resume_record(resume_endpoint_))
+            qWarning() << "lapis: the resume record of the CLI that left could not be removed";
+        // The asks it held can no longer be answered by it: each is closed in the
+        // journal first, and one whose closure is not durable stays journaled.
+        if (attention_journal_)
+            lapis::session::close_journaled_asks(*attention_journal_, journaled_);
+        else
+            journaled_.clear();
+        decision_error_.clear();
+        subagent_threads_.clear();
+    }
+    // The CLI in front reaches the window with the next snapshot, or at once without one.
+    void alias_changed() {
+        if (!client_ || !ready_ || stopping_)
+            return;
+        if (attention_state()) {
+            observer_changed();
+            return;
+        }
+        try {
+            wire::AttentionSnapshot snapshot;
+            snapshot.attachment = attachment_;
+            snapshot.diagnostic = wire::shell_diagnostic(front_cli_, QString());
+            send_attention(snapshot);
+            // Sent at once, and known to the pacer: the next one keeps its spacing.
+            attention_pace_.published(attention_clock_.elapsed());
+        } catch (const std::exception& error) {
+            send_status(client_, wire::StatusCode::overloaded, QString::fromUtf8(error.what()));
+            detach_client();
         }
     }
     static attention::Tick attention_tick() {
@@ -496,7 +519,7 @@ class SessionService final : public QObject {
         // an identity already learned through its independent protocol or an
         // older Codex/Claude legacy record.
         if (source == ResumeSource::terminal &&
-            (codex_notify_ || claude_observer_ || resume_.source == ResumeSource::observer ||
+            (codex_reports() || claude_observer_ || resume_.source == ResumeSource::observer ||
              resume_.source == ResumeSource::relayed ||
              (resume_.source == ResumeSource::legacy && observer_backed_agent(checkpoint_agent_))))
             return;
@@ -567,6 +590,25 @@ class SessionService final : public QObject {
             }
         }
     }
+    // The snapshot the window gets for the attention state as it is now.
+    [[nodiscard]] wire::AttentionSnapshot attention_snapshot(const attention::State& state) const {
+        auto diagnostic = !decision_error_.isEmpty() ? decision_error_ : attention_diagnostic();
+        // A lapis Shell says which CLI is in front of it.
+        if (shell_)
+            diagnostic = wire::shell_diagnostic(front_cli_, diagnostic);
+        wire::AttentionSnapshot snapshot{.attachment = attachment_,
+                                         .available = true,
+                                         .connected = state.connected(),
+                                         .ready = state.ready(),
+                                         .source_epoch = state.epoch(),
+                                         .activity = state.activity(),
+                                         .observation_phase = attention::ObservationPhase::unknown,
+                                         .diagnostic = diagnostic,
+                                         .requests = {}};
+        for (const auto& [id, pending] : state.pending())
+            snapshot.requests.push_back({pending, attention_details(id)});
+        return snapshot;
+    }
     void publish_attention() {
         const auto* state = attention_state();
         if (!state || !client_ || !ready_ || stopping_)
@@ -575,24 +617,7 @@ class SessionService final : public QObject {
         const auto owner = attachment_;
         journal_attention();
         try {
-            wire::AttentionSnapshot snapshot{
-                .attachment = owner,
-                .available = true,
-                .connected = state->connected(),
-                .ready = state->ready(),
-                .source_epoch = state->epoch(),
-                .activity = state->activity(),
-                .observation_phase = attention::ObservationPhase::unknown,
-                .diagnostic = !decision_error_.isEmpty() ? decision_error_ : attention_diagnostic(),
-                .requests = {}};
-            for (const auto& [id, pending] : state->pending())
-                snapshot.requests.push_back({pending, attention_details(id)});
-            const auto bytes =
-                wire::frame(wire::Kind::attention_snapshot,
-                            wire::encode_attention_snapshot(snapshot, client_attention_phase_));
-            if (destination->bytesToWrite() + bytes.size() > wire::max_frame_bytes ||
-                destination->write(bytes) != bytes.size())
-                throw std::runtime_error("Attention output queue unavailable");
+            send_attention(attention_snapshot(*state));
             attention_pace_.published(attention_clock_.elapsed());
             attention_dirty_ = false;
         } catch (const std::exception& error) {
@@ -602,6 +627,15 @@ class SessionService final : public QObject {
                 detach_client();
             }
         }
+    }
+    // One attention snapshot to the window, with the phase it asked for.
+    void send_attention(const wire::AttentionSnapshot& snapshot) {
+        const auto bytes =
+            wire::frame(wire::Kind::attention_snapshot,
+                        wire::encode_attention_snapshot(snapshot, client_attention_phase_));
+        if (client_->bytesToWrite() + bytes.size() > wire::max_frame_bytes ||
+            client_->write(bytes) != bytes.size())
+            throw std::runtime_error("Attention output queue unavailable");
     }
     // A local Codex agent is Codex's own TUI. After each finished turn Codex
     // runs its notify program: lapis's relay, which writes the event to the
@@ -631,6 +665,78 @@ class SessionService final : public QObject {
             pty_.setEnvironment(environment, QStringLiteral("LAPIS_HOOK_TTY"));
         }
         pty_.start(tui);
+    }
+    // A lapis Shell: the login shell of the folder asked for, in which the
+    // CLIs' names run lapis's aliases (shell_alias.hpp). The window's settings
+    // arrive in this process's environment, are read once and unset (the shell
+    // inherits none) and are kept in the private alias folder with each frame's
+    // nonce. A Shell's Codex is this Mac's, so its notify events record it.
+    void start_shell(const LaunchSpec& launch) {
+        shell_ = true;
+        auto table = parse_alias_settings(qEnvironmentVariable("LAPIS_ALIASES"));
+        qunsetenv("LAPIS_ALIASES");
+        // Started from inside a CLI an alias ran, this Shell would inherit the
+        // marker that makes an alias stand aside: it is not that CLI's child run.
+        qunsetenv("LAPIS_ALIAS_ACTIVE");
+        QMap<QString, QString> environment;
+        // Beside the endpoint and named for it, as its lock is: two Shells of
+        // one workspace would else write each other's nonces into one table.
+        const auto directory =
+            QDir(QFileInfo(resume_endpoint_).absolutePath())
+                .filePath(QFileInfo(resume_endpoint_).fileName() + QStringLiteral(".aliases"));
+        bool aliases = false;
+        // The bindings of an earlier start of this Shell are not this one's.
+        alias_adapters_.clear();
+        if (table && !table->isEmpty()) {
+            terminal_hooks_.emplace();
+            for (auto entry = table->begin(); entry != table->end(); ++entry) {
+                entry->nonce = hook_nonce();
+                // A CLI's frames arrive under its adapter's name, as all hooks do.
+                const auto adapter = entry->hooks.isEmpty() ? entry.key() : entry->hooks;
+                const bool shared =
+                    std::any_of(alias_adapters_.cbegin(), alias_adapters_.cend(),
+                                [&](const auto& bound) { return bound == adapter; });
+                alias_adapters_.insert(entry.key(), adapter);
+                if (shared || !terminal_hooks_->bind(adapter.toLatin1(), entry->nonce.toLatin1())) {
+                    // More CLIs than one terminal binds, or two that go by one
+                    // adapter: this shell gets no aliases rather than some.
+                    terminal_hooks_.reset();
+                    table.reset();
+                    if (shared)
+                        qWarning()
+                            << "lapis aliases are off for this shell: two aliases go by" << adapter;
+                    else
+                        qWarning() << "lapis aliases are off for this shell: too many CLIs";
+                    break;
+                }
+            }
+        }
+        if (table && !table->isEmpty()) {
+            QString error;
+            if (!prepare_alias_directory(directory, *table, posix::executable_path(), &error)) {
+                // A plain shell's output is not filtered.
+                terminal_hooks_.reset();
+                qWarning().noquote() << "lapis aliases are off for this shell:" << error;
+            } else {
+                aliases = true;
+                // codex_notify_ is set by the start frame of the Codex in front.
+                environment.insert(QStringLiteral("LAPIS_HOOK_RELAY"),
+                                   QString::fromUtf8(kTerminalHookRelay));
+                environment.insert(QStringLiteral("LAPIS_ALIAS_DIR"), directory);
+            }
+        }
+        auto shell = launch;
+        if (aliases) {
+            // The shell reads lapis's startup files, which read the person's
+            // own and then put the aliases first on PATH.
+            const auto start = shell_start(launch.program, launch.arguments, directory);
+            shell.arguments = start.arguments;
+            for (auto entry = start.environment.cbegin(); entry != start.environment.cend();
+                 ++entry)
+                environment.insert(entry.key(), entry.value());
+        }
+        pty_.setEnvironment(environment, aliases ? QStringLiteral("LAPIS_HOOK_TTY") : QString());
+        pty_.start(shell);
     }
     // The conversation a local Codex agent's notify event names, kept for
     // resume. The nonce is never printed, so the event is as trustworthy as an
@@ -1627,6 +1733,8 @@ class SessionService final : public QObject {
         snapshot_in_flight_ = false;
         ack_timer_.stop();
         schedule_attention();
+        if (shell_ && !attention_state())
+            alias_changed();
         schedule();
     }
     void allow_decision_retry(wire::AttentionDecision decision) {
@@ -1917,17 +2025,25 @@ class SessionService final : public QObject {
     static qsizetype synchronized_output_limit(const QByteArray& pending) {
         static constexpr std::array<std::string_view, 2> markers{{"\x1b[?2026h", "\x1b[?2026l"}};
 
-        for (qsizetype offset = 0; offset < pending.size(); ++offset) {
-            for (const auto& marker : markers) {
-                const auto available =
-                    std::min(static_cast<qsizetype>(marker.size()), pending.size() - offset);
-                if (!std::equal(pending.cbegin() + offset, pending.cbegin() + offset + available,
-                                marker.cbegin()))
-                    continue;
-                return available == static_cast<qsizetype>(marker.size())
-                           ? offset + static_cast<qsizetype>(marker.size())
-                           : -static_cast<qsizetype>(marker.size());
-            }
+        const std::string_view haystack(pending.constData(),
+                                        static_cast<std::size_t>(pending.size()));
+        qsizetype best = -1;
+        for (const auto& marker : markers) {
+            const auto found = haystack.find(marker);
+            if (found == std::string_view::npos)
+                continue;
+            const auto end = static_cast<qsizetype>(found) + static_cast<qsizetype>(marker.size());
+            if (best < 0 || end < best)
+                best = end;
+        }
+        if (best >= 0)
+            return best;
+        // A marker split by a PTY read can only be a prefix at the tail.
+        for (const auto& marker : markers) {
+            const auto marker_size = static_cast<qsizetype>(marker.size());
+            for (auto length = std::min(marker_size - 1, pending.size()); length > 0; --length)
+                if (std::equal(pending.cend() - length, pending.cend(), marker.cbegin()))
+                    return -marker_size;
         }
         return pending.size();
     }
@@ -2235,8 +2351,17 @@ class SessionService final : public QObject {
     QString checkpoint_agent_;
     bool omp_extension_ = false;
     ResumeRecord resume_;
-    // A local Codex agent whose notify program this service set.
+    // A local Codex agent whose notify program this service set; also a
+    // lapis Shell, whose typed Codex gets it from its alias.
     bool codex_notify_{};
+    // A lapis Shell, whose attention snapshots name the CLI in front of it.
+    bool shell_{};
+    // The CLI an alias has in front of a lapis Shell (empty for none), the name
+    // its hooks arrive under, and that name for every alias.
+    QString front_cli_;
+    QString front_adapter_;
+    QString front_invocation_;
+    QHash<QString, QString> alias_adapters_;
     QSet<QString> subagent_threads_;
     QTimer attention_timer_;
     bool attention_dirty_{};
@@ -2249,92 +2374,15 @@ class SessionService final : public QObject {
 
 // A desktop opened from inside another agent's terminal passes that agent's
 // per-session markers down to this service. Agents lapis launches are
-// top-level sessions of every harness: with Claude Code's markers a new agent
-// reports to the parent's messaging socket and does not save its transcript,
-// and other harnesses similarly detect a parent agent, sandbox or tool bridge.
-// Only markers a harness sets for its own children are removed; user settings
-// such as CLAUDE_CODE_EFFORT_LEVEL or GROK_DEFAULT_MODEL stay intact.
-[[maybe_unused]] void clear_parent_session_markers() {
-    for (const char* name :
-         {// Claude Code, and the cross-harness marker it sets.
-          "CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID",
-          "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH",
-          "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID",
-          "CLAUDE_EFFORT", "AI_AGENT",
-          // Codex sandboxed commands.
-          "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
-          // Grok, OpenCode and OMP child sessions and tool bridges.
-          "GROK_AGENT", "GROK_SESSION_ID", "OPENCODE", "OPENCODE_PID", "PI_SESSION_FILE",
-          "PI_TOOL_BRIDGE_SESSION", "PI_TOOL_BRIDGE_URL", "PI_TOOL_BRIDGE_TOKEN"})
-        qunsetenv(name);
-}
 } // namespace
-// The terminal the CLI starts in, COLUMNSxROWS, as the view that will show
-// it: no resize just after its first frame.
-TerminalSize parse_size(const QString& text) {
-    const auto parts = text.split(QLatin1Char('x'));
-    bool columns_ok = false;
-    bool rows_ok = false;
-    const auto columns = parts.value(0).toUShort(&columns_ok);
-    const auto rows = parts.value(1).toUShort(&rows_ok);
-    if (parts.size() != 2 || !columns_ok || !rows_ok)
-        throw std::invalid_argument("Expected --size COLUMNSxROWS");
-    return {columns, rows};
-}
-
-// The options before SOCKET; `socket` is left at the first other argument.
-struct ServiceOptions {
-    QByteArray session_id;
-    QByteArray session_epoch;
-    AgentMode agent{AgentMode::terminal};
-    std::optional<TerminalSize> size;
-    qsizetype socket{1};
-};
-// Argument parsing follows the service's documented option grammar; the
-// dedicated complexity phase owns any split.
-// NOLINTNEXTLINE(readability-function-cognitive-complexity)
-ServiceOptions parse_options(const QStringList& arguments) {
-    ServiceOptions options;
-    const auto value = [&arguments, &options](const char* usage) {
-        if (options.socket + 1 >= arguments.size())
-            throw std::invalid_argument(usage);
-        return arguments.at(++options.socket);
-    };
-    for (; options.socket < arguments.size(); ++options.socket) {
-        const auto& option = arguments.at(options.socket);
-        if (option == QStringLiteral("--session-id")) {
-            if (!options.session_id.isEmpty())
-                throw std::invalid_argument("Expected one --session-id HEX32");
-            options.session_id = parse_session_id(value("Expected one --session-id HEX32"));
-        } else if (option == QStringLiteral("--session-epoch")) {
-            if (!options.session_epoch.isEmpty())
-                throw std::invalid_argument("Expected one --session-epoch HEX32");
-            const QString epoch_value = value("Expected one --session-epoch HEX32");
-            try {
-                options.session_epoch = parse_session_id(epoch_value);
-            } catch (const std::invalid_argument&) {
-                throw std::invalid_argument(
-                    "Session epoch must be exactly 32 hexadecimal characters and nonzero");
-            }
-        } else if (const auto agent = agent_mode_from_flag(option); agent.has_value()) {
-            if (options.agent != AgentMode::terminal)
-                throw std::invalid_argument("Expected one agent mode");
-            options.agent = *agent;
-        } else if (option == QStringLiteral("--size")) {
-            if (options.size)
-                throw std::invalid_argument("Expected one --size COLUMNSxROWS");
-            options.size = parse_size(value("Expected one --size COLUMNSxROWS"));
-        } else {
-            break;
-        }
-    }
-    return options;
-}
-
 #ifndef LAPIS_SESSION_SERVICE_TEST
 int main(int argc, char** argv) {
+    // A lapis Shell's alias: this binary reached through a link named after a
+    // CLI, or as `--lapis-alias CLI`, runs that CLI (shell_alias.hpp).
+    if (const auto status = alias_invocation(argc, argv))
+        return *status;
     // Before any agent inherits the environment.
-    clear_parent_session_markers();
+    clear_child_session_markers();
     QStringList arguments;
     for (int index = 0; index < argc; ++index)
         arguments.append(QString::fromLocal8Bit(argv[index]));
@@ -2351,10 +2399,11 @@ int main(int argc, char** argv) {
         const auto socket_index = options.socket;
         if (arguments.size() - socket_index < 3)
             throw std::invalid_argument(
-                QStringLiteral("Usage: lapis_session_service [--session-id HEX32] [%1 | %2] "
+                QStringLiteral("Usage: lapis_session_service [--session-id HEX32] [%1 | %2 | %3] "
                                "[--session-epoch HEX32] "
                                "[--size COLUMNSxROWS] SOCKET DIRECTORY PROGRAM [ARG ...]")
-                    .arg(agent_mode_flag(AgentMode::codex), agent_mode_flag(AgentMode::claude))
+                    .arg(agent_mode_flag(AgentMode::codex), agent_mode_flag(AgentMode::claude),
+                         agent_mode_flag(AgentMode::shell))
                     .toStdString());
         if (options.session_id.isEmpty())
             options.session_id = wire::new_id();

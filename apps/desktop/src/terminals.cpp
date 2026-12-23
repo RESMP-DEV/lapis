@@ -83,10 +83,7 @@ bool answers(const QString& endpoint) {
     return false;
 }
 
-QString shell_program() {
-    const auto shell = qEnvironmentVariable("SHELL");
-    return shell.isEmpty() ? session::login_shell() : shell;
-}
+QString shell_program() { return login_shell_program(); }
 
 bool ready(const Agent& session) {
     return session.connectionState() == QLatin1String("ready") && session.inputReady();

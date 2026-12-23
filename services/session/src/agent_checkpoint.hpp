@@ -63,5 +63,9 @@ class CheckpointScanner {
 [[nodiscard]] std::optional<bool> codex_main_thread(const QString& codex_home,
                                                     const QString& thread);
 void write_resume_record(const QString& endpoint, const ResumeRecord& record);
+
+// Removes the record, when there is one. False, and it is left alone, when
+// what stands in its place is not a private regular file of this user's.
+[[nodiscard]] bool forget_resume_record(const QString& endpoint);
 } // namespace lapis::session
 #endif

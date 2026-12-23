@@ -10,8 +10,11 @@ it, walked in order across categories by the next and previous agent keys. An
 optional strip of throttled live previews under the stage (off by default) shows
 the category's agents; previews never take input or resize a terminal. There is
 no tab row and no tiling: the stage always
-shows exactly one agent, the category's selected one. Normal use has no sample cards; the only plain shells are the side terminal's
-(Command-`), one per machine for a quick command and never an agent. Codex is
+shows exactly one agent, the category's selected one. Normal use has no sample
+cards. A plain shell comes two ways: a Shell agent, the person's login shell
+with lapis's aliases ahead of the real CLIs so that a CLI's name typed in it
+starts a session lapis can see, or the side terminal (Command-`), one per
+machine for a quick command and never an agent. Codex is
 the first agent integration.
 Each additional CLI gets an independent, verified adapter.
 

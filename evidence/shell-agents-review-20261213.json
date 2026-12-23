@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-13T16:00:00Z",
+  "agent": "ZCode, one session, no subagents",
+  "base_revision": "db4a1616d7c45a7ddbcf50e62afdf6c6a612d8f6",
+  "source_revision": "bbbf0943e5bc6b4367292a791c84bcfea0856ac5",
+  "runtime_validation_revision": "bbbf0943e5bc6b4367292a791c84bcfea0856ac5",
+  "scope": "The first review round of the Shell agents (PR #276, 30 inline comments): the settings with their nonces leave the shell's environment for the owner-only aliases.json; hooks count only from the CLI in front; the alias run is hardened (signals, wait errors, the frame's device, name validation, self-exclusion, stale links, the typed --lapis-alias, empty PATH entries); the window keeps and validates the front mark, puts a Shell's login flags first here and on another machine, writes no OMP overlay before it has a private folder, resolves a bare SHELL name, bounds the alias settings as the service does and knows the config before it starts an agent itself. 27 comments fixed, 3 declined with the reason in the thread.",
+  "changed_source_manifest": {
+    "algorithm": "shasum -a 256 of: git diff --binary --full-index db4a1616..bbbf0943 -- ':(exclude)evidence/*'",
+    "digest": "736cc6d93470762a2457e5222373f6516ddc93da7b335f686bc25597d700fb56",
+    "changed_paths": 30
+  },
+  "platform": "macOS 26.7.1 on Apple Silicon, Qt 6.11.2, Homebrew LLVM clang. Every UI check ran offscreen with the software scene graph: no native GPU presentation, window or input was exercised.",
+  "validation": [
+    {
+      "command": "cmake --build --preset desktop && QT_QPA_PLATFORM=offscreen ctest --test-dir build/desktop -j 4 --output-on-failure",
+      "result": "passed; 65 of 65 enabled tests, 8 disabled as at the base; run alone, with no other check chain on the machine",
+      "revision": "tree equal to bbbf0943"
+    },
+    {
+      "command": "python3 scripts/lapis.py quality",
+      "result": "passed; repository contracts, the debug hook index (50 hooks), the line-count budget (336 tracked sources, 37 grandfathered), clang-format, Ruff lint and format, diff whitespace and 695 Python unit tests",
+      "receipt": "build/reports/quality/receipt.json",
+      "revision": "tree equal to bbbf0943"
+    },
+    {
+      "command": "python3 scripts/lapis.py ui-review",
+      "result": "passed; configure, build, ui-full-background, ui-shortcuts-background and terminal-input-background",
+      "receipt": "build/reports/ui-review/20261213T150721Z-8_3uqyki/receipt.json",
+      "revision": "tree equal to bbbf0943 in apps/desktop/src, apps/desktop/qml and services; only tests and documents changed afterwards"
+    },
+    {
+      "command": "cmake --preset dev; cmake --build --preset dev; ctest --test-dir build/dev -j 4 --output-on-failure",
+      "result": "19 of 20; the failure is attention-service at line 943, the 50 ms bound of bulk_output_parses_fast_at_two_hundred_columns, which fails on the base commit in the Debug build as well",
+      "revision": "tree equal to bbbf0943 in every source"
+    },
+    {
+      "command": "clang-tidy -p build/desktop on every translation unit the round changed or added (18 files)",
+      "result": "no finding in the final state of each file; five had findings on the first pass (an errno read after a failed wait, the cognitive complexity of three functions, an unchecked optional access in a test, strerror in a test's wait), each fixed and the file run again",
+      "revision": "tree equal to bbbf0943"
+    },
+    {
+      "command": "cppcheck --project=<the desktop compile database's 138 first-party entries> --library=qt --enable=warning,performance,portability --error-exitcode=1 --inline-suppr",
+      "result": "passed, exit 0 over 138 files; the first pass reported __has_feature in a test's guard, now nested behind defined(__has_feature) as workspace_test.cpp does",
+      "revision": "tree equal to bbbf0943"
+    },
+    {
+      "command": "cmake --preset asan; build; shell-alias, shell-service, terminal-hooks, attention-protocol and agent-checkpoint under AddressSanitizer and UndefinedBehaviorSanitizer",
+      "result": "five of five passed with no sanitizer report",
+      "revision": "tree equal to bbbf0943"
+    },
+    {
+      "command": "cmake --preset tsan; the same five suites under ThreadSanitizer",
+      "result": "five of five passed with no ThreadSanitizer report; shell-alias's signal-forwarding case is skipped under ThreadSanitizer, see the non-claims",
+      "revision": "tree equal to bbbf0943"
+    },
+    {
+      "command": "cmake --preset tsan -B build/desktop-tsan -DLAPIS_BUILD_DESKTOP=ON; build; shell-launch, workspace-local-shell, harness-models and tool-status under ThreadSanitizer",
+      "result": "four of four passed with no report",
+      "revision": "tree equal to bbbf0943 in every source"
+    },
+    {
+      "command": "cmake --preset asan -B build/desktop-asan -DLAPIS_BUILD_DESKTOP=ON; the same four suites under AddressSanitizer",
+      "result": "four of four passed with no report",
+      "revision": "tree equal to bbbf0943 in every source"
+    },
+    {
+      "command": "git stash push -- the four desktop sources of the round; build; ctest -R '^(shell-launch|workspace-local-shell|harness-models)$'; git stash pop",
+      "result": "the three suites fail without the desktop fixes (the remote Shell's words, the explicit launch's overlay and configured words, the mark, the bare SHELL name, the alias bounds) and pass with them",
+      "revision": "the tree before the stash and after the pop differ in nothing"
+    }
+  ],
+  "what_the_tests_show": {
+    "shell-alias": "the settings read back with each CLI's nonce from the owner-only aliases.json and no nonce in the environment of a program started in the shell; empty PATH entries dropped; exit status, a ^C the CLI goes on through, and a CLI ended by a signal; SIGTERM sent to the waiting alias alone reaching the CLI and its death reported (not under ThreadSanitizer); names with a slash or outside the CLI alphabet looked up nowhere; no program found without the binary's own path; the frame refused by /dev/null and by a path that is not a device; stale and staged links of lapis's pruned while a link of the person's stays; `codex --lapis-alias claude exec` kept as Codex's words; a forked child of the test ended at a deadline",
+    "shell-service": "through the real service: the shell's environment holds no LAPIS_ALIASES; the record saved for the CLI in front removed after it ends; a Claude hook while Codex is in front changing nothing; a late event from an ended CLI ignored",
+    "attention-protocol": "a two-byte diagnostic of 3,000 characters behind a front line encodes, the line kept whole",
+    "shell-launch": "the remote Shell asked for `-l -i` and then the configured words, each one shell word; an explicit Shell launch whose aliases hold the configured words and approval mode, with no OMP overlay named and nothing written into the folder lapis was started from; the front mark kept when the harness is set again, cleared when it changes, set only for a CLI the catalog knows and never read for another agent",
+    "workspace-local-shell": "a Shell asked `-l -i --rcfile ... -- kept word`, the login flags before the configured words and their `--`",
+    "harness-models": "a bare SHELL name resolved on PATH and an unknown one refused; 32 configured words kept and a 33rd leaving them out with the mode kept; aliases cut from the end of a table over 64 KiB and the rest still read by the service's parser",
+    "tool-status": "the Shell probed with `-c exit 0`, shown by a stand-in that ends by 3 on `--version` and says its words"
+  },
+  "non_claims": [
+    "No installed Codex, Claude Code or OMP was typed in a Shell on a tracked run: every CLI is a stand-in.",
+    "No native window, GPU presentation, macOS input routing or IME was exercised.",
+    "The signal-forwarding case of shell-alias does not run under ThreadSanitizer. Traced on 2026-12-13: with that runtime, in a process forked from one with threads, SIGTERM's handler ran only after the wait it had interrupted, when the CLI had already exited, so the signal could not reach the CLI in time; a single-threaded ThreadSanitizer process and the uninstrumented build run the handler first. The alias binary is never built with ThreadSanitizer. Under AddressSanitizer the case runs and passes.",
+    "ThreadSanitizer is not evidence for the alias's signal path, and the Debug preset's attention-service timing failure at line 943 is the base commit's own.",
+    "visual-new-session failed once (its file found in 1550 ms against a 1 s bound) while three check chains ran at once, and passed alone and in the final whole-suite run: a load effect on a wall-clock bound, not a finding about this change.",
+    "Three review comments were declined as not defects, each with its reason in its thread: the child environment's base (the process's, after the parent agent's markers are removed), a flag-first command with a subcommand (both installed CLIs take lapis's words before the subcommand), and the tests' fallback pkill (the fixture's random folder path).",
+    "The full analysis stage of `just check` and `just desktop` was not run to completion: it stops on the base commit's own findings and on the Debug timing test. clang-tidy ran over every file this round touched and cppcheck over the first-party tree.",
+    "just ui-check, just native-input, the launch runner's window and installed-agent cases, just ios-check and Linux were not run."
+  ]
+}

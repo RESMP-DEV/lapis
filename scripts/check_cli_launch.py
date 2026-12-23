@@ -62,7 +62,7 @@ TURN_COMPLETED = 3  # attention::Activity::turn_completed
 # The agent-mode flags, mirrored from the agent_mode_identities table in
 # services/session/include/lapis/session/launch_spec.hpp; keep this mirror
 # in step when that table changes.
-AGENT_MODE_FLAGS = {"codex": "--codex", "claude": "--claude"}
+AGENT_MODE_FLAGS = {"codex": "--codex", "claude": "--claude", "shell": "--shell"}
 # The notify program the session service gives a local Codex agent.
 CODEX_NOTIFY = (
     'notify=["sh","-c","exec python3 -c \\"$LAPIS_HOOK_RELAY\\" codex \\"$1\\" '

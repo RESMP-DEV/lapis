@@ -1,4 +1,5 @@
 #include "harness_models.hpp"
+#include "shell_alias.hpp"
 #include "transcript.hpp"
 #include "workspace.hpp"
 #include "workspace_launch.hpp"
@@ -9,6 +10,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QScopeGuard>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
 #include <iostream>
@@ -44,11 +49,12 @@ void shares_harness_identity_and_configuration() {
     QStringList order;
     for (const auto& harness : lapis::desktop::harnesses())
         order << harness.id;
-    require(order == QStringList({QStringLiteral("claude"), QStringLiteral("codex"),
-                                  QStringLiteral("opencode"), QStringLiteral("grok"),
-                                  QStringLiteral("omp"), QStringLiteral("agy"),
-                                  QStringLiteral("kimi"), QStringLiteral("gemini")}),
-            "the shared catalog keeps the CLI order, including retired Gemini");
+    require(
+        order ==
+            QStringList({QStringLiteral("claude"), QStringLiteral("codex"), QStringLiteral("shell"),
+                         QStringLiteral("opencode"), QStringLiteral("grok"), QStringLiteral("omp"),
+                         QStringLiteral("agy"), QStringLiteral("kimi"), QStringLiteral("gemini")}),
+        "the shared catalog keeps the CLI order, including retired Gemini");
 
     require(lapis::desktop::find_harness(QStringLiteral("not-a-cli")) == nullptr,
             "an unknown external harness has no descriptor");
@@ -78,6 +84,168 @@ void shares_harness_identity_and_configuration() {
 
     require(codex->modelArguments(QString()).isEmpty(),
             "a default model starts without the model flag");
+
+    // The Shell is the person's login shell: no CLI of its own to command, to
+    // update or to resume, and no model to choose.
+    const auto* shell = lapis::desktop::find_harness(QStringLiteral("shell"));
+    require(shell != nullptr && shell->offered && shell->label == QStringLiteral("Shell") &&
+                shell->command.isEmpty() && shell->updateCommand.isEmpty() &&
+                shell->resumeOption.isEmpty() && shell->defaultArguments().isEmpty() &&
+                shell->adapter == lapis::desktop::HarnessAdapter::shell &&
+                lapis::desktop::launchMode(*shell) == lapis::session::AgentMode::shell &&
+                lapis::desktop::harnessModes(QStringLiteral("shell")).isEmpty(),
+            "the Shell runs as the shell agent mode and takes no CLI words");
+    const auto shell_env = qgetenv("SHELL");
+    const bool shell_set = qEnvironmentVariableIsSet("SHELL");
+    const auto restore_shell = qScopeGuard([shell_env, shell_set] {
+        if (shell_set)
+            qputenv("SHELL", shell_env);
+        else
+            qunsetenv("SHELL");
+    });
+    qputenv("SHELL", "/bin/sh");
+    require(lapis::desktop::harness_program(QStringLiteral("shell")) == QStringLiteral("/bin/sh") &&
+                lapis::desktop::login_shell_program() == QStringLiteral("/bin/sh"),
+            "the Shell's program is the login shell");
+    qputenv("SHELL", "/no/such/shell");
+    require(lapis::desktop::harness_program(QStringLiteral("shell")).isEmpty(),
+            "a Shell cannot start without a login shell");
+    // A login shell named without its folder is looked up on PATH, as the
+    // other CLIs are.
+    // A PATH of the test's own, so the lookup does not depend on the machine.
+    QTemporaryDir path_folder;
+    const auto sh_folder = path_folder.filePath(QStringLiteral("bin"));
+    require(QDir().mkpath(sh_folder), "the fixture's PATH folder is made");
+    require(QFile::copy(QStringLiteral("/bin/sh"), QDir(sh_folder).filePath(QStringLiteral("sh"))),
+            "the fixture's sh is copied");
+    require(QFile::setPermissions(QDir(sh_folder).filePath(QStringLiteral("sh")),
+                                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner),
+            "the fixture's sh runs");
+    const auto old_path = qgetenv("PATH");
+    auto restore_path = qScopeGuard([old_path] { qputenv("PATH", old_path); });
+    qputenv("PATH", QFile::encodeName(sh_folder));
+    qputenv("SHELL", "sh");
+    require(lapis::desktop::harness_program(QStringLiteral("shell")) ==
+                QDir(sh_folder).filePath(QStringLiteral("sh")),
+            "a Shell's login shell named alone is found on PATH");
+    qputenv("PATH", old_path);
+    restore_path.dismiss();
+    qputenv("SHELL", "no-such-shell-xyz");
+    require(lapis::desktop::harness_program(QStringLiteral("shell")).isEmpty(),
+            "a login shell named alone that PATH lacks starts no Shell");
+}
+
+// A lapis Shell's aliases are what the session service's own parser accepts:
+// one entry for each CLI whose turns lapis can report, holding the words a new
+// agent of that CLI starts with and no model, an effort or a conversation, the
+// options by which a typed command chooses its own mode, and the program as
+// this Mac resolved it.
+void makes_shell_aliases() {
+    using lapis::desktop::AliasSources;
+    AliasSources sources;
+    sources.fallback_mode = QStringLiteral("full");
+    sources.configured.insert(QStringLiteral("codex"),
+                              {QStringLiteral("-p"), QStringLiteral("work")});
+    sources.programs.insert(QStringLiteral("codex"), QStringLiteral("/tools/codex"));
+    sources.omp_overlay = QStringLiteral("/runtime/omp-overlay.json");
+    const auto parse = [](const AliasSources& what) {
+        const auto table =
+            lapis::session::parse_alias_settings(lapis::desktop::alias_settings(what));
+        require(table.has_value(), "the service's parser accepts the window's alias settings");
+        return *table;
+    };
+    const auto table = parse(sources);
+    QStringList names;
+    for (auto entry = table.cbegin(); entry != table.cend(); ++entry)
+        names << entry.key();
+    names.sort();
+    require(names == QStringList({QStringLiteral("claude"), QStringLiteral("codex"),
+                                  QStringLiteral("omp")}),
+            "Codex, Claude Code and OMP are aliased, as the CLIs that report their turns");
+    const auto& codex = table.value(QStringLiteral("codex"));
+    require(codex.arguments == QStringList({QStringLiteral("-p"), QStringLiteral("work")}) &&
+                codex.mode ==
+                    QStringList({QStringLiteral("--dangerously-bypass-approvals-and-sandbox")}),
+            "Codex's alias holds the configured arguments and the approval mode");
+    require(codex.program == QStringLiteral("/tools/codex") && codex.hooks.isEmpty() &&
+                codex.overlay.isEmpty() && codex.nonce.isEmpty(),
+            "Codex's alias names its program and reports under its own name");
+    for (const auto* option : {"--dangerously-bypass-approvals-and-sandbox", "--ask-for-approval",
+                               "--sandbox", "--full-auto", "--yolo"})
+        require(codex.mode_options.contains(QLatin1String(option)),
+                "each way a typed Codex command chooses its mode is known");
+    require(!codex.mode_options.contains(QStringLiteral("check_for_update_on_startup")),
+            "a setting that chooses no mode is not one");
+    const auto& claude = table.value(QStringLiteral("claude"));
+    require(claude.arguments.isEmpty() &&
+                claude.mode == QStringList({QStringLiteral("--permission-mode"),
+                                            QStringLiteral("bypassPermissions")}) &&
+                claude.program.isEmpty() &&
+                claude.mode_options.contains(QStringLiteral("--dangerously-skip-permissions")),
+            "Claude Code's alias takes the approval mode alone when none is configured");
+    const auto& omp = table.value(QStringLiteral("omp"));
+    require(omp.arguments.isEmpty() &&
+                omp.mode == QStringList({QStringLiteral("--approval-mode=yolo")}) &&
+                omp.overlay == sources.omp_overlay && omp.hooks.isEmpty(),
+            "OMP's alias takes its mode and lapis's overlay");
+
+    // The mode is the one a new agent of that CLI would start with. A
+    // configured mode of its own is kept, as the arguments to every run, and
+    // no other is added.
+    sources.fallback_mode = QStringLiteral("edits");
+    sources.configured.insert(QStringLiteral("claude"),
+                              {QStringLiteral("--permission-mode"), QStringLiteral("plan")});
+    const auto chosen = parse(sources);
+    require(chosen.value(QStringLiteral("codex")).mode ==
+                QStringList({QStringLiteral("-a"), QStringLiteral("on-request"),
+                             QStringLiteral("-s"), QStringLiteral("workspace-write")}),
+            "the configured default approval mode reaches Codex's alias");
+    require(chosen.value(QStringLiteral("claude")).arguments ==
+                    QStringList({QStringLiteral("--permission-mode"), QStringLiteral("plan")}) &&
+                chosen.value(QStringLiteral("claude")).mode.isEmpty(),
+            "Claude Code's own configured mode is kept and no other is added");
+
+    // Words that do not fit an alias are left out; the mode stays.
+    sources.configured.insert(QStringLiteral("claude"), {QString(5000, QLatin1Char('x'))});
+    const auto short_enough = parse(sources).value(QStringLiteral("claude"));
+    require(short_enough.arguments.isEmpty() && short_enough.mode.isEmpty(),
+            "a configured word too long for an alias is not passed, and no mode takes its place");
+
+    // Each list is bounded as the service bounds it, 32 words; one more and
+    // the words are left out, the mode staying.
+    const auto words = [](qsizetype count) {
+        QStringList list;
+        for (qsizetype index = 0; index < count; ++index)
+            list << QStringLiteral("w%1").arg(index);
+        return list;
+    };
+    sources.configured.insert(QStringLiteral("claude"), words(32));
+    require(parse(sources).value(QStringLiteral("claude")).arguments == words(32),
+            "32 configured words reach the alias, as the service reads them");
+    sources.configured.insert(QStringLiteral("claude"), words(33));
+    const auto too_many = parse(sources).value(QStringLiteral("claude"));
+    require(too_many.arguments.isEmpty() && too_many.mode.isEmpty(),
+            "a 33rd word leaves the configured words out, and no mode takes their place");
+
+    // The whole table is bounded too, at 64 KiB as the service reads it: the
+    // last CLI's alias goes until what is left fits, and the service reads
+    // that.
+    AliasSources large;
+    large.fallback_mode = QStringLiteral("full");
+    const QString long_word(4000, QLatin1Char('x'));
+    QStringList six_words;
+    for (int index = 0; index < 6; ++index)
+        six_words << long_word;
+    for (const auto* id : {"codex", "claude", "omp"})
+        large.configured.insert(QLatin1String(id), six_words);
+    const auto text = lapis::desktop::alias_settings(large);
+    const auto read = lapis::session::parse_alias_settings(text);
+    require(text.toUtf8().size() <= qsizetype{64} * 1024 && read.has_value() &&
+                read->value(QStringLiteral("codex")).arguments == six_words &&
+                read->value(QStringLiteral("claude")).arguments == six_words &&
+                !read->contains(QStringLiteral("omp")),
+            "aliases that do not fit together are left off the end, and the service still reads "
+            "the rest");
 }
 
 // Each CLI's own list, shaped as the installed CLIs gave them on September
@@ -333,10 +501,10 @@ cat >/dev/null
     QStringList order;
     for (const auto& item : workspace.availableHarnesses())
         order << item.toMap().value(QStringLiteral("id")).toString();
-    require(order ==
-                QStringList({QStringLiteral("claude"), QStringLiteral("codex"),
-                             QStringLiteral("opencode"), QStringLiteral("grok"),
-                             QStringLiteral("omp"), QStringLiteral("agy"), QStringLiteral("kimi")}),
+    require(order == QStringList({QStringLiteral("claude"), QStringLiteral("codex"),
+                                  QStringLiteral("shell"), QStringLiteral("opencode"),
+                                  QStringLiteral("grok"), QStringLiteral("omp"),
+                                  QStringLiteral("agy"), QStringLiteral("kimi")}),
             "the pickers' order, without Gemini");
 }
 
@@ -618,6 +786,54 @@ void shares_approval_mode_table() {
         }
     }
 }
+// The OMP turn extension names the run of the alias its events belong to:
+// the service drops a report of another run, so the extension sends the
+// invocation it was started with. Run under node, as OMP runs it.
+void the_omp_extension_names_its_run() {
+    const auto node = QStandardPaths::findExecutable(QStringLiteral("node"));
+    if (node.isEmpty()) {
+        std::cout << "harness-models: node is not installed; the OMP extension is not run\n";
+        return;
+    }
+    QTemporaryDir directory(QStringLiteral("/tmp/lpomp-XXXXXX"));
+    require(directory.isValid(), "the fixture's folder");
+    QFile extension(directory.filePath(QStringLiteral("omp-lapis-turns.ts")));
+    require(extension.open(QIODevice::WriteOnly) &&
+                extension.write(lapis::desktop::omp_turns_extension()) > 0,
+            "the extension is written as OMP loads it");
+    extension.close();
+    QFile driver(directory.filePath(QStringLiteral("driver.mjs")));
+    require(driver.open(QIODevice::WriteOnly), "the driver is written");
+    driver.write(R"js(import ext from "./omp-lapis-turns.ts";
+const handlers = {};
+ext({ on: (name, fn) => { handlers[name] = fn; } });
+handlers.agent_end(null, { mode: "tui", sessionManager: { getSessionId: () => "s1" } });
+)js");
+    driver.close();
+    QProcess process;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("LAPIS_HOOK_NONCE"), QString(32, QLatin1Char('a')));
+    environment.insert(QStringLiteral("LAPIS_INVOCATION"), QString(32, QLatin1Char('b')));
+    process.setProcessEnvironment(environment);
+    process.start(node, {driver.fileName()});
+    require(process.waitForFinished(10000) && process.exitStatus() == QProcess::NormalExit &&
+                process.exitCode() == 0,
+            "node ran the extension");
+    const auto out = process.readAllStandardOutput();
+    const auto begin = out.indexOf("\x1b]7717;lapis-event;");
+    require(begin >= 0 && out.contains("\x1b]7717;lapis-init;omp;"),
+            "the extension said it started and reported the turn");
+    const auto end = out.indexOf('\x07', begin);
+    const auto body_at = out.lastIndexOf(';', end);
+    const auto event =
+        QJsonDocument::fromJson(QByteArray::fromBase64(out.mid(body_at + 1, end - body_at - 1)))
+            .object();
+    require(event.value(QStringLiteral("type")).toString() == QStringLiteral("agent_end") &&
+                event.value(QStringLiteral("session_id")).toString() == QStringLiteral("s1") &&
+                event.value(QStringLiteral("inv")).toString() == QString(32, QLatin1Char('b')),
+            "the turn report carries the run it belongs to");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -634,6 +850,8 @@ int main(int argc, char** argv) {
         asks_each_installed_cli();
         refreshes_without_restart();
         knows_what_an_agent_runs();
+        the_omp_extension_names_its_run();
+        makes_shell_aliases();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

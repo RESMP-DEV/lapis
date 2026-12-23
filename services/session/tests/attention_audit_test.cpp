@@ -161,6 +161,47 @@ void append_failure_retries_the_ask() {
             journal.entries().front().kind == AttentionJournal::Kind::asked);
 }
 
+// The CLI that held a journaled ask is gone: the ask is closed as resolved by
+// the agent, and a closure that is not durable stays journaled for the next.
+void a_cli_that_leaves_closes_its_asks() {
+    const TemporaryDirectory directory{"leaves"};
+    const auto path = directory.path() / "leaves.attention";
+    attention::State state{"session", "test"};
+    state.connect(1, {true, true, true});
+    require(state.reconcile({1, 1}, {request()}, 0) == attention::Outcome::applied);
+    JournaledAsks journaled;
+    {
+        AttentionJournal journal(path);
+        journal_attention(journal, state, journaled);
+        const auto boundary = std::filesystem::file_size(path);
+        require(journaled.size() == 1);
+        // A closure that cannot be written keeps the ask journaled.
+        const auto previous_signal = ::signal(SIGXFSZ, SIG_IGN);
+        {
+            rlimit current{};
+            require(::getrlimit(RLIMIT_FSIZE, &current) == 0);
+            const auto saved = current.rlim_cur;
+            current.rlim_cur = boundary;
+            require(::setrlimit(RLIMIT_FSIZE, &current) == 0);
+            close_journaled_asks(journal, journaled);
+            current.rlim_cur = saved;
+            require(::setrlimit(RLIMIT_FSIZE, &current) == 0);
+        }
+        static_cast<void>(::signal(SIGXFSZ, previous_signal));
+        require(journaled.size() == 1 && std::filesystem::file_size(path) == boundary);
+        close_journaled_asks(journal, journaled);
+        require(journaled.empty());
+    }
+    AttentionJournal reopened(path);
+    require(reopened.entries().size() == 2);
+    const auto& entries = reopened.entries();
+    require(count_kind(entries, AttentionJournal::Kind::asked, AttentionJournal::Origin::user) ==
+            1);
+    require(count_kind(entries, AttentionJournal::Kind::resolved,
+                       AttentionJournal::Origin::agent) == 1);
+    require(open_questions(entries).empty());
+}
+
 } // namespace
 
 int main() {
@@ -168,6 +209,7 @@ int main() {
         headless_ask_resolution_and_restart();
         unavailable_journal_fails_closed();
         append_failure_retries_the_ask();
+        a_cli_that_leaves_closes_its_asks();
         std::cout << "attention-audit: ok\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

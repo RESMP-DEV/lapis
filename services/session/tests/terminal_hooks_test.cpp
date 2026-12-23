@@ -114,14 +114,16 @@ void binds_omp() {
 }
 
 // A local Codex agent's channel is bound by the service with a nonce it made
-// itself. A printed init can neither replace it nor bind a second CLI, and a
-// notify event's thread identity arrives with the event.
+// itself. A printed init can neither replace it nor bind a second CLI, a CLI
+// and a nonce are each bound once, and a notify event's thread identity
+// arrives with the event.
 void binds_service_nonce() {
     TerminalHookChannel channel;
-    require(!channel.bind("other", nonce) && !channel.bound());
     require(!channel.bind("codex", "short") && !channel.bound());
     require(channel.bind("codex", nonce) && channel.bound());
-    require(!channel.bind("codex", "ffffffffffffffffffffffffffffffff"));
+    require(!channel.bind("codex", QByteArray(32, '0')) &&
+            channel.cli() == QStringLiteral("codex"));
+    require(!channel.bind("claude", nonce));
     std::vector<TerminalHookEvent> events;
     const QByteArray forged("ffffffffffffffffffffffffffffffff");
     const QJsonObject done{{"type", "agent-turn-complete"},
@@ -134,6 +136,32 @@ void binds_service_nonce() {
     require(events.front().cli == QStringLiteral("codex") &&
             events.front().source.value("thread-id") ==
                 QStringLiteral("019a0000-0000-7000-8000-000000000001"));
+}
+
+// A lapis Shell's channel is bound by the service for every CLI its aliases
+// may run, each with a nonce of its own: an event arrives under the CLI its
+// nonce was bound for, a printed init adds nothing, and a ninth CLI is one
+// too many.
+void binds_many_clis() {
+    TerminalHookChannel channel;
+    const QByteArray claude(32, 'e');
+    const QByteArray pi(32, 'f');
+    require(channel.bind("codex", nonce) && channel.bind("claude", claude) &&
+            channel.bind("pi", pi));
+    require(channel.cli() == QStringLiteral("codex"));
+    for (int index = 3; index < 8; ++index)
+        require(channel.bind(QByteArray("c") + QByteArray::number(index),
+                             QByteArray(32, static_cast<char>('0' + index))));
+    require(!channel.bind("one-too-many", QByteArray(32, '9')));
+    std::vector<TerminalHookEvent> events;
+    const QJsonObject done{{"type", "agent-turn-complete"}};
+    require(
+        channel.filter(init("omp") + event(done) + event(done, claude) + event(done, pi), events)
+            .isEmpty());
+    require(events.size() == 3);
+    require(events.at(0).cli == QStringLiteral("codex") &&
+            events.at(1).cli == QStringLiteral("claude") &&
+            events.at(2).cli == QStringLiteral("pi") && events.at(2).source == done);
 }
 
 // An oversized incomplete hook never erases terminal output that arrived
@@ -236,6 +264,7 @@ int main() {
         authenticates_events();
         binds_omp();
         binds_service_nonce();
+        binds_many_clis();
         bounds_oversized_quarantine();
         notify_turns();
         notify_turn_recovery();
