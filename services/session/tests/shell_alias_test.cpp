@@ -719,6 +719,12 @@ void the_alias_folder_is_made_and_kept_safe() {
     require(error.contains(QStringLiteral("not a lapis alias")) &&
             read(link) == "the person's own codex\n");
     require(QFile::remove(link));
+    // A link at a name of the table, to an earlier binary of lapis's at
+    // another path, is replaced: the name is lapis's, whatever it pointed to.
+    require(QFile::link(QStringLiteral("/bin/ls"), link));
+    error.clear();
+    require(prepare_alias_directory(directory, table, self, &error) && error.isEmpty());
+    require(QFileInfo(link).symLinkTarget() == self);
     // A startup file that is a link is not read in place of lapis's.
     const auto env = folder.filePath(QStringLiteral("env.sh"));
     require(QFile::remove(env) && QFile::link(self, env));

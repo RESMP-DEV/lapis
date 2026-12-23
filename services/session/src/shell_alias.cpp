@@ -999,14 +999,17 @@ void prune_lapis_links(const QString& directory, const AliasTable& table, const 
 }
 } // namespace
 
-// Every name of the table can be made a link: none is a file, or a link of
-// another's. Checked before anything of a new generation is written.
+// Every name of the table can be made a link: none is a file or a folder of
+// the person's. A link there, whatever it points to (an earlier binary of
+// lapis's at another path), is renamed over, as the install does. Checked
+// before anything of a new generation is written.
 bool names_can_be_links(const QString& directory, const AliasTable& table, const QString& self,
                         QString* error) {
+    static_cast<void>(self);
     for (const auto& name : table.keys()) {
         const auto link = QDir(directory).filePath(name);
         const QFileInfo info(link);
-        if (info.isSymLink() ? info.symLinkTarget() != self : info.exists()) {
+        if (!info.isSymLink() && info.exists()) {
             if (error != nullptr)
                 *error = QStringLiteral("%1 is not a lapis alias").arg(link);
             return false;
