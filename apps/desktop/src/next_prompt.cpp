@@ -119,6 +119,9 @@ QByteArray line(const QJsonObject& object) {
 }
 // An entry's own seconds under a named key: the configured value, rounded,
 // between 1 and the most, else the default, which is inside the same bound.
+// The two bounds are a named pair of the entry's own; a caller passes them
+// from one table, so they are not read as swappable.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 int bounded_seconds(const QJsonObject& entry, const QString& key, int fallback, int most) {
     const auto seconds = entry.value(key);
     const auto value = seconds.isDouble() ? qRound(seconds.toDouble()) : fallback;

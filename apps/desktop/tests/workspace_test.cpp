@@ -8152,6 +8152,9 @@ void visualThreadsAreReadAhead() {
             "then reads every thread known by then");
 }
 } // namespace
+// The suite's cases are dispatched in order, each named; the dispatch is the
+// one place that knows them all.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("lapis"));
