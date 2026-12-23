@@ -15,10 +15,12 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
 #include <string_view>
 #include <sys/event.h>
 #include <sys/stat.h>
@@ -305,6 +307,8 @@ bool is_one_of(std::initializer_list<QStringView> words, const QString& word) {
 // A subcommand or a run that answers and exits keeps its own. A CLI whose
 // words lapis does not know takes the mode only when typed as options alone.
 // Options whose word after them is a value, never a subcommand of their own.
+// The CLI comes first and its option second, as the table below is read.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 bool takes_a_value(const QString& adapter, const QString& option) {
     static constexpr std::array values{u"-m",
                                        u"--model",
@@ -323,9 +327,17 @@ bool takes_a_value(const QString& adapter, const QString& option) {
                                        u"--approval-mode"};
     if (std::find(values.begin(), values.end(), QStringView(option)) != values.end())
         return true;
-    // Codex's -p is its profile; Claude's and OMP's -p is --print, a print
-    // of their own that never reaches here.
-    return adapter == QLatin1String("codex") && option == QLatin1String("-p");
+    if (adapter != QLatin1String("codex"))
+        return false;
+    // Codex's own, as its help lists them with a value: -p is its profile
+    // (Claude's and OMP's -p is --print, a print that never reaches here),
+    // and -C's or --cd's directory before exec is the usual spelling.
+    static constexpr std::array codex_values{
+        u"-p",    u"--profile",        u"-C",       u"--cd",
+        u"-i",    u"--image",          u"--enable", u"--disable",
+        u"--env", u"--local-provider", u"--remote", u"--remote-auth-token-env"};
+    return std::find(codex_values.begin(), codex_values.end(), QStringView(option)) !=
+           codex_values.end();
 }
 
 bool own_screen(const QString& adapter, const QStringList& typed) {
@@ -721,7 +733,19 @@ std::optional<int> alias_invocation(int argc, char** argv) {
     return run_alias(cli, typed, environment, posix::executable_path());
 }
 
-bool write_alias_frame(const QString& terminal, const QByteArray& frame) {
+// Whether a write that took nothing is tried again: an interrupted call
+// always; a full terminal only while an end frame may still wait, and the
+// service is given a moment to read it.
+bool again(int error, bool wait, std::chrono::steady_clock::time_point give_up_at,
+           struct pollfd& ready) {
+    if (error == EINTR)
+        return true;
+    if (!(error == EAGAIN || error == EWOULDBLOCK) || !wait)
+        return false;
+    return std::chrono::steady_clock::now() < give_up_at && ::poll(&ready, 1, 50) > 0;
+}
+
+bool write_alias_frame(const QString& terminal, const QByteArray& frame, bool wait) {
     // The device the service named, and nothing a shell could put in its place.
     if (!terminal.startsWith(QLatin1String("/dev/")) ||
         QFileInfo(terminal).canonicalFilePath() != terminal)
@@ -735,14 +759,17 @@ bool write_alias_frame(const QString& terminal, const QByteArray& frame) {
     // and tell no one.
     bool written =
         ::fstat(descriptor, &info) == 0 && S_ISCHR(info.st_mode) && ::isatty(descriptor) == 1;
+    struct pollfd ready_for_output{descriptor, POLLOUT, 0};
+    const auto give_up_at = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     qsizetype offset = 0;
     while (written && offset < frame.size()) {
         const auto count = ::write(descriptor, frame.constData() + offset,
                                    static_cast<std::size_t>(frame.size() - offset));
         if (count > 0)
             offset += count;
-        else if (count < 0 && errno == EINTR)
-            continue;
+        else if (count < 0 &&
+                 again(errno, wait, give_up_at, ready_for_output)) // an interrupted write,
+            continue; // or a full terminal an end frame waits for
         else
             written = false; // a full terminal drops the frame rather than wait
     }
@@ -911,7 +938,7 @@ int await_cli(pid_t child, const QString& terminal, const QString& nonce,
             ::sigprocmask(SIG_SETMASK, &previous, nullptr)); // NOLINT(concurrency-mt-unsafe)
     // Written however the wait ended: the CLI is not in front any more.
     if (valid_nonce(nonce))
-        static_cast<void>(write_alias_frame(terminal, alias_frame(nonce, false, invocation)));
+        static_cast<void>(write_alias_frame(terminal, alias_frame(nonce, false, invocation), true));
     // A signal still held was never sent on: the CLI was gone when it came, so
     // this process was sent it alone, and ends as it would have.
     if (forwarded != 0) {
@@ -979,7 +1006,7 @@ int run_alias(const QString& cli, const QStringList& arguments,
         std::fprintf(stderr, "lapis: %s\n", errno_message().c_str());
         if (!nonce.isEmpty())
             static_cast<void>(
-                write_alias_frame(terminal, alias_frame(nonce, false, plan.invocation)));
+                write_alias_frame(terminal, alias_frame(nonce, false, plan.invocation), true));
         return 126;
     }
     return await_cli(child, terminal, nonce, plan.invocation);

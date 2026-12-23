@@ -10,6 +10,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -788,6 +790,54 @@ void shares_approval_mode_table() {
         }
     }
 }
+// The OMP turn extension names the run of the alias its events belong to:
+// the service drops a report of another run, so the extension sends the
+// invocation it was started with. Run under node, as OMP runs it.
+void the_omp_extension_names_its_run() {
+    const auto node = QStandardPaths::findExecutable(QStringLiteral("node"));
+    if (node.isEmpty()) {
+        std::cout << "harness-models: node is not installed; the OMP extension is not run\n";
+        return;
+    }
+    QTemporaryDir directory(QStringLiteral("/tmp/lpomp-XXXXXX"));
+    require(directory.isValid(), "the fixture's folder");
+    QFile extension(directory.filePath(QStringLiteral("omp-lapis-turns.ts")));
+    require(extension.open(QIODevice::WriteOnly) &&
+                extension.write(lapis::desktop::omp_turns_extension()) > 0,
+            "the extension is written as OMP loads it");
+    extension.close();
+    QFile driver(directory.filePath(QStringLiteral("driver.mjs")));
+    require(driver.open(QIODevice::WriteOnly), "the driver is written");
+    driver.write(R"js(import ext from "./omp-lapis-turns.ts";
+const handlers = {};
+ext({ on: (name, fn) => { handlers[name] = fn; } });
+handlers.agent_end(null, { mode: "tui", sessionManager: { getSessionId: () => "s1" } });
+)js");
+    driver.close();
+    QProcess process;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("LAPIS_HOOK_NONCE"), QString(32, QLatin1Char('a')));
+    environment.insert(QStringLiteral("LAPIS_INVOCATION"), QString(32, QLatin1Char('b')));
+    process.setProcessEnvironment(environment);
+    process.start(node, {driver.fileName()});
+    require(process.waitForFinished(10000) && process.exitStatus() == QProcess::NormalExit &&
+                process.exitCode() == 0,
+            "node ran the extension");
+    const auto out = process.readAllStandardOutput();
+    const auto begin = out.indexOf("\x1b]7717;lapis-event;");
+    require(begin >= 0 && out.contains("\x1b]7717;lapis-init;omp;"),
+            "the extension said it started and reported the turn");
+    const auto end = out.indexOf('\x07', begin);
+    const auto body_at = out.lastIndexOf(';', end);
+    const auto event =
+        QJsonDocument::fromJson(QByteArray::fromBase64(out.mid(body_at + 1, end - body_at - 1)))
+            .object();
+    require(event.value(QStringLiteral("type")).toString() == QStringLiteral("agent_end") &&
+                event.value(QStringLiteral("session_id")).toString() == QStringLiteral("s1") &&
+                event.value(QStringLiteral("inv")).toString() == QString(32, QLatin1Char('b')),
+            "the turn report carries the run it belongs to");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -804,6 +854,7 @@ int main(int argc, char** argv) {
         asks_each_installed_cli();
         refreshes_without_restart();
         knows_what_an_agent_runs();
+        the_omp_extension_names_its_run();
         makes_shell_aliases();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

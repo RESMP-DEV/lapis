@@ -63,6 +63,10 @@ struct AliasSources {
     // OMP's config overlay, when lapis wrote one.
     QString omp_overlay;
 };
+
+// The turn extension lapis's OMP overlay loads, as it is written to disk: it
+// names the run of the alias its events belong to, which the service checks.
+[[nodiscard]] QByteArray omp_turns_extension();
 // One line of JSON for LAPIS_ALIASES. A typed `codex` then starts as a new
 // Codex agent would, without a model, an effort or a conversation: the
 // person's configured words, then the approval mode, and only when the typed

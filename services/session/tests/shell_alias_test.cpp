@@ -141,6 +141,10 @@ void codex_commands() {
     }
     for (const auto& typed : std::initializer_list<QStringList>{
              {QStringLiteral("exec"), QStringLiteral("run the tests")},
+             {QStringLiteral("-C"), QStringLiteral("/tmp"), QStringLiteral("exec"),
+              QStringLiteral("run the tests")},
+             {QStringLiteral("--cd"), QStringLiteral("/tmp"), QStringLiteral("exec")},
+             {QStringLiteral("-m"), QStringLiteral("gpt-5"), QStringLiteral("exec")},
              {QStringLiteral("e")},
              {QStringLiteral("review")},
              {QStringLiteral("mcp"), QStringLiteral("list")},

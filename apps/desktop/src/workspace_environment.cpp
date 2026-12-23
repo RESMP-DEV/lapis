@@ -44,6 +44,8 @@ QString hook_nonce() {
 constexpr char kOmpTurnsExtension[] =
     R"ts(// Written by lapis: report this OMP agent's turns to lapis.
 const nonce = process.env.LAPIS_HOOK_NONCE ?? "";
+// The run of the alias this OMP belongs to, as its start frame names it.
+const inv = process.env.LAPIS_INVOCATION ?? "";
 let bound = false;
 function send(event: Record<string, string>) {
   const body = Buffer.from(JSON.stringify(event)).toString("base64");
@@ -51,6 +53,7 @@ function send(event: Record<string, string>) {
 }
 export default function lapisTurns(api: any) {
   if (!/^[0-9a-f]{32}$/.test(nonce)) return;
+  const run = /^[0-9a-f]{32}$/.test(inv) ? { inv } : {};
   const main = (ctx: any) => ctx?.mode === "tui";
   const report = (type: string) => (_event: unknown, ctx: any) => {
     if (!main(ctx)) return;
@@ -59,7 +62,11 @@ export default function lapisTurns(api: any) {
       bound = true;
     }
     const session = ctx?.sessionManager?.getSessionId?.();
-    send(typeof session === "string" && session ? { type, session_id: session } : { type });
+    send(
+      typeof session === "string" && session
+        ? { type, session_id: session, ...run }
+        : { type, ...run },
+    );
   };
   api.on("session_start", report("session_start"));
   api.on("session_switch", report("session_switch"));
@@ -90,6 +97,8 @@ QString omp_overlay(const QString& directory) {
     return update_private_file(path, content) ? path : QString();
 }
 } // namespace
+
+QByteArray omp_turns_extension() { return QByteArray(kOmpTurnsExtension); }
 
 void Workspace::prepareStart(AgentRecord& agent, Agent& item) {
     QHash<QString, QString> environment;

@@ -99,7 +99,10 @@ struct ProgramSearch {
 // any other start of the binary.
 [[nodiscard]] std::optional<int> alias_invocation(int argc, char** argv);
 // Writes `frame` to the agent's terminal device, when `terminal` is one.
-[[nodiscard]] bool write_alias_frame(const QString& terminal, const QByteArray& frame);
+// `wait`: an end frame waits a bounded moment for a full terminal to be read,
+// as the CLI is gone and nothing else will say so; a start frame does not wait.
+[[nodiscard]] bool write_alias_frame(const QString& terminal, const QByteArray& frame,
+                                     bool wait = false);
 
 // How lapis starts the login shell of a lapis Shell, asked for with `asked`
 // words (`-l -i`), so that it reads the person's own startup files and then
