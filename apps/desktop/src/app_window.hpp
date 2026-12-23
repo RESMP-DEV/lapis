@@ -2,6 +2,7 @@
 #define LAPIS_DESKTOP_APP_WINDOW_HPP
 
 #include "config.hpp"
+#include "folder_search.hpp"
 #include "media_actions.hpp"
 #include "workspace.hpp"
 #include <QKeySequence>
@@ -37,8 +38,13 @@ struct AppWindowOptions {
     QObject* desktop{};       // exposed to QML as `desktop`
     QObject* conversations{}; // exposed to QML as `conversations`
     QObject* terminals{};     // exposed to QML as `terminals`
-    QObject* nextPrompt{};    // exposed to QML as `nextPrompt`
-    QObject* guiState{};      // exposed to QML as `guiState` (a restart keeps it)
+    // The folder search, exposed to QML as `folders`. A host that passes none
+    // gets one with no roots: the form lists the children of the folder typed
+    // and searches nothing below roots, so a test's rows are the same on every
+    // Mac. The launch passes its own, with the config's roots.
+    QObject* folders{};
+    QObject* nextPrompt{}; // exposed to QML as `nextPrompt`
+    QObject* guiState{};   // exposed to QML as `guiState` (a restart keeps it)
     // Only the normal workspace restores user geometry; tests opt in with an isolated path.
     bool persistGeometry{};
     QString geometryPath{};
@@ -105,6 +111,8 @@ class AppWindow final : public QObject {
     std::unique_ptr<Config> defaults_config_;
     // What the visual view does with a file it shows; QML's `mediaActions`.
     MediaActions media_actions_;
+    // The folder search when the caller passed none; QML's `folders`.
+    FolderLibrary folder_library_;
     std::unique_ptr<QQmlApplicationEngine> engine_;
     QPointer<QQuickWindow> window_;
     QString diagnostics_;

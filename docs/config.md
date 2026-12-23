@@ -10,6 +10,7 @@ hand. Besides key bindings and appearance it holds these:
   "newAgent": {
     "harness": "codex",
     "folder": "~/dev",
+    "folderRoots": ["~/dev", "~/src"],
     "mode": "edits",
     "machines": {"devbox": {"folder": "~/work"}},
     "models": {"codex": ["gpt-6-astra", "gpt-6-sol"]}
@@ -31,6 +32,16 @@ CLI's in the visual view's model menu; a name the CLI also lists keeps the
 CLI's name for it and its effort levels (Antigravity's `gemini-4-hydrogen-high`
 and `gemini-4-hydrogen-low` still show as one Gemini 4 Hydrogen with those two
 levels), and any other name shows as written with no levels of its own.
+
+`folderRoots` names the folders the new-agent form searches through when you
+type in its folder field: every folder below them can appear, wherever it is
+([agents](agents.md)). It is your home folder alone until you write the key,
+and an empty list searches nothing. Write a root absolute, or from your home
+folder (`~/dev`, or `dev`). The search skips hidden folders, links and
+folders that hold no project of their own (`node_modules`, `Library`,
+`Caches`, `DerivedData`, `Pods`, `__pycache__`, `site-packages`, `venv`), and
+reads a root's nearest folders first. Hand-written only: Settings does not
+show it.
 
 `harnessArguments` adds your own flags to every new agent of a CLI, alongside
 lapis's selected model, approval mode and resume options. Configured approval

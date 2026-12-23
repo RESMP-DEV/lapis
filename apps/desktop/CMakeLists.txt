@@ -32,6 +32,7 @@ add_library(lapis_desktop_core STATIC
     src/conversation_index.cpp src/conversation_index.hpp
     src/conversation_owner.cpp src/conversation_owner.hpp
     src/platform/process_files.cpp src/platform/process_files.hpp
+    src/platform/folder_entries.cpp src/platform/folder_entries.hpp
     src/terminals.cpp src/terminals.hpp
     src/next_prompt.cpp src/next_prompt.hpp
     src/remote_threads.cpp src/remote_threads.hpp
@@ -40,7 +41,8 @@ add_library(lapis_desktop_core STATIC
     src/harness_models.cpp src/harness_models.hpp
     src/attention_view.cpp
     src/workspace_environment.cpp
-    src/config.cpp src/config.hpp
+    src/config.cpp src/config.hpp src/config_agents.cpp
+    src/folder_search.cpp src/folder_search.hpp
     src/shortcut_registry.cpp src/shortcut_registry.hpp
     src/interaction_log.cpp src/interaction_log.hpp
     src/interaction_recorder.cpp src/interaction_recorder.hpp
@@ -170,6 +172,11 @@ if(BUILD_TESTING)
     add_executable(lapis_conversation_index_tests tests/conversation_index_test.cpp)
     target_link_libraries(lapis_conversation_index_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME conversation-index COMMAND lapis_conversation_index_tests)
+
+    add_executable(lapis_folder_search_tests tests/folder_search_test.cpp)
+    target_link_libraries(lapis_folder_search_tests PRIVATE lapis_project_options lapis_desktop_core)
+    add_test(NAME folder-search COMMAND lapis_folder_search_tests)
+    set_tests_properties(folder-search PROPERTIES TIMEOUT 60)
     set_tests_properties(conversation-index PROPERTIES TIMEOUT 60)
     add_executable(lapis_app_environment_tests tests/app_environment_test.cpp)
     target_link_libraries(lapis_app_environment_tests PRIVATE lapis_project_options lapis_desktop_core)
@@ -428,6 +435,17 @@ if(BUILD_TESTING)
     set_tests_properties(ui-preview PROPERTIES RESOURCE_LOCK "qt_gui" TIMEOUT 30 ENVIRONMENT "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
     set_tests_properties(appearance-input PROPERTIES RESOURCE_LOCK "qt_gui" TIMEOUT 20 ENVIRONMENT "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
     set_tests_properties(ui-preview appearance-input PROPERTIES LABELS "screen")
+
+    # The new-agent form's folder step with a live workspace, so an agent starts.
+    add_executable(lapis_folder_step_tests tests/folder_step_test.cpp)
+    target_link_libraries(lapis_folder_step_tests PRIVATE lapis_project_options lapis_desktop_core
+        Qt6::QuickControls2)
+    target_compile_definitions(lapis_folder_step_tests PRIVATE
+        LAPIS_QML_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/qml/Main.qml")
+    add_dependencies(lapis_folder_step_tests lapis_session_service lapis_desktop)
+    add_test(NAME folder-step-ui COMMAND lapis_folder_step_tests ${lapis_gui_test_mode})
+    set_tests_properties(folder-step-ui PROPERTIES TIMEOUT 120 RESOURCE_LOCK "qt_gui" LABELS "screen"
+        ENVIRONMENT "QT_MTL_NO_TRANSACTION=1;QT_VULKAN_LIB=${Vulkan_LIBRARY}")
     add_executable(lapis_terminal_input_tests tests/terminal_input_test.cpp tests/link_receiver.hpp)
     target_link_libraries(lapis_terminal_input_tests PRIVATE lapis_project_options lapis_desktop_core)
     add_test(NAME terminal-input COMMAND lapis_terminal_input_tests ${lapis_gui_test_mode})
@@ -496,6 +514,10 @@ target_compile_definitions(lapis_terminal_latency_probe PRIVATE
     LAPIS_SESSION_SERVICE_PATH="$<TARGET_FILE:lapis_session_service>"
     LAPIS_VULKAN_LIBRARY="${Vulkan_LIBRARY}")
 add_dependencies(lapis_terminal_latency_probe lapis_session_service)
+
+# Opt-in measurement of the folder search's walk through a real tree; not in CTest.
+add_executable(lapis_folder_walk_probe tests/folder_walk_probe.cpp)
+target_link_libraries(lapis_folder_walk_probe PRIVATE lapis_project_options lapis_desktop_core)
 
 # OS-generated keyboard events through the real macOS IME and PTY service.
 # Opt-in because posting events requires macOS Accessibility permission.
