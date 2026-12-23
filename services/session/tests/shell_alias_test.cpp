@@ -633,6 +633,25 @@ void a_name_is_only_a_name_and_a_signal_reaches_the_cli() {
     require(channel.filter(terminal.taken(), events).isEmpty() && events.size() == 2 &&
             events.front().source.value("event") == QStringLiteral("start") &&
             events.back().source.value("event") == QStringLiteral("end"));
+
+    // A CLI that takes the TERM and then ends by itself: the TERM reached it,
+    // and the waiting ends as it did, not by the copy of the TERM left pending
+    // in this process while the mask was held.
+    require(QFile::remove(shell.real.file(QStringLiteral("term"))));
+    stand_in(shell.real.path(), QStringLiteral("codex"),
+             ("trap 'echo forwarded > \"" + shell.real.file(QStringLiteral("term")) +
+              "\"' TERM\n"
+              "waiting=$PPID\n(sleep 0.3; kill -TERM \"$waiting\") &\nsleep 1\nexit 0\n")
+                 .toUtf8());
+    Terminal second_terminal;
+    environment.insert(QStringLiteral("LAPIS_HOOK_TTY"), second_terminal.name);
+    const auto kept =
+        in_child([&] { return run_alias(QStringLiteral("codex"), {}, environment, shell.self); });
+    require(WIFEXITED(kept) && WEXITSTATUS(kept) == 0);
+    require(QFile::exists(shell.real.file(QStringLiteral("term"))));
+    events.clear();
+    require(channel.filter(second_terminal.taken(), events).isEmpty() && events.size() == 2 &&
+            events.back().source.value("event") == QStringLiteral("end"));
 }
 
 // The folder of links and startup files is made once for all lapis Shells, is

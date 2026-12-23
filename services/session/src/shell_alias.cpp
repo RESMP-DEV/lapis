@@ -825,10 +825,17 @@ int end_by_signal(int number) {
 // run that ended well.
 // macOS has no sigtimedwait: the held signals are noted by a kqueue while
 // they stay blocked, repeats coalesced. A queue that could not be made is -1.
-int queue_of() {
+int queue_of(pid_t child) {
     const int queue = ::kqueue();
     if (queue < 0)
         return -1;
+    // The CLI's exit is an event of the same queue, so the wait blocks on
+    // that or on a signal, and wakes for nothing else.
+    struct kevent exit{};
+    EV_SET(&exit, static_cast<uintptr_t>(child), EVFILT_PROC, EV_ADD | EV_ENABLE, NOTE_EXIT, 0,
+           nullptr);
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    static_cast<void>(::kevent(queue, &exit, 1, nullptr, 0, nullptr));
     for (const auto number : forwarded_signals) {
         struct kevent change{};
         EV_SET(&change, static_cast<uintptr_t>(number), EVFILT_SIGNAL, EV_ADD | EV_ENABLE, 0, 0,
@@ -839,16 +846,29 @@ int queue_of() {
     return queue;
 }
 
-// Waits a moment for the next held signal and sends it on to the CLI.
+// Waits for the next held signal or for the CLI's exit, and sends a signal
+// on. This process's own pending copy of it is waited away first, so the
+// mask put back after the wait does not deliver it here as well.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-void send_next(int queue, pid_t child) {
+void take_next(int queue, pid_t child) {
     struct kevent event{};
-    const timespec pause{0, 50'000'000};
-    if (queue < 0)
-        return;
     // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    if (::kevent(queue, nullptr, 0, &event, 1, &pause) > 0 && event.filter == EVFILT_SIGNAL)
-        ::kill(child, static_cast<int>(event.ident));
+    if (::kevent(queue, nullptr, 0, &event, 1, nullptr) <= 0 || event.filter != EVFILT_SIGNAL)
+        return;
+    const auto number = static_cast<int>(event.ident);
+    sigset_t one{}, pending{};
+    sigemptyset(&one);
+    sigaddset(&one, number);
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    ::sigpending(&pending);
+    if (sigismember(&pending, number) == 1) {
+        int taken = 0;
+        // NOLINTNEXTLINE(concurrency-mt-unsafe)
+        static_cast<void>(::sigwait(&one, &taken)); // ours leaves the pending set too
+    }
+    if (forwarded == number)
+        forwarded = 0;
+    ::kill(child, number);
 }
 
 int await_cli(pid_t child, const QString& terminal, const QString& nonce,
@@ -867,16 +887,22 @@ int await_cli(pid_t child, const QString& terminal, const QString& nonce,
     sigemptyset(&held);
     for (const auto number : forwarded_signals)
         sigaddset(&held, number);
-    const int queue = queue_of();
+    const int queue = queue_of(child);
     // NOLINTNEXTLINE(concurrency-mt-unsafe)
     const bool masked = queue >= 0 && ::sigprocmask(SIG_BLOCK, &held, &previous) == 0;
     for (;;) {
+        // Without the mask, a signal the handler noted during the wait goes on
+        // now, as the CLI's own; the wait below then begins again.
+        if (!masked && forwarded != 0) {
+            ::kill(child, forwarded);
+            forwarded = 0;
+        }
         waited = ::waitpid(child, &status, masked ? WNOHANG : 0);
         if (waited > 0 || (waited < 0 && errno != EINTR))
             break;
-        if (waited < 0)
+        if (waited < 0 || !masked)
             continue;
-        send_next(queue, child); // nothing ended yet: wait a moment for a signal
+        take_next(queue, child); // nothing ended yet: a signal or the exit wakes it
     }
     if (queue >= 0)
         ::close(queue);
