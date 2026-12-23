@@ -226,7 +226,11 @@ void codex_commands() {
     auto nested = shell.environment;
     nested.insert(QStringLiteral("LAPIS_ALIAS_ACTIVE"), QStringLiteral("1"));
     const auto inner = shell.plan(QStringLiteral("codex"), {QStringLiteral("--version")}, nested);
-    require(!inner.front && inner.nonce.isEmpty() && inner.environment.isEmpty());
+    require(!inner.front && inner.nonce.isEmpty());
+    require(inner.environment.contains(QStringLiteral("LAPIS_HOOK_NONCE")) &&
+            inner.environment.value(QStringLiteral("LAPIS_HOOK_NONCE")).isEmpty() &&
+            inner.environment.contains(QStringLiteral("LAPIS_INVOCATION")) &&
+            inner.environment.value(QStringLiteral("LAPIS_INVOCATION")).isEmpty());
     require(inner.arguments == QStringList{QStringLiteral("--version")});
 
     // No Codex on PATH: nothing runs, and nothing is added to the command.

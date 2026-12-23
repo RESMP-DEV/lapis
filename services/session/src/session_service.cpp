@@ -285,6 +285,10 @@ class SessionService final : public QObject {
     void receive_terminal_hook(const TerminalHookEvent& hook) {
         // An alias of a lapis Shell says which CLI is in front of it.
         if (hook.source.value(QStringLiteral("type")) == QLatin1String("lapis-alias")) {
+            // The lifecycle of a lapis Shell's CLI is a Shell's alone: in a
+            // dedicated session a bound reporter's word retires nothing.
+            if (!shell_)
+                return;
             receive_alias(hook.cli, hook.source.value(QStringLiteral("event")).toString(),
                           hook.source.value(QStringLiteral("inv")).toString(),
                           hook.source.value(QStringLiteral("notify")).toBool());

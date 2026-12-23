@@ -658,8 +658,13 @@ std::optional<AliasPlan> plan_alias(const QString& cli, const QStringList& argum
     // The CLI lapis's alias started is the one in front of the shell. An alias
     // that CLI itself starts (a script it runs, a shell it opens) only runs the
     // real program: its turns are not this agent's.
-    if (environment.contains(QStringLiteral("LAPIS_ALIAS_ACTIVE")))
+    if (environment.contains(QStringLiteral("LAPIS_ALIAS_ACTIVE"))) {
+        // A run the CLI in front started is not this agent's, and is given no
+        // means to report as it: the identity it inherited is emptied here.
+        plan.environment.insert(QStringLiteral("LAPIS_HOOK_NONCE"), QString());
+        plan.environment.insert(QStringLiteral("LAPIS_INVOCATION"), QString());
         return plan;
+    }
     plan.front = true;
     plan.nonce = settings.nonce;
     plan.invocation = invocation_id();
@@ -956,7 +961,8 @@ int await_cli(pid_t child, const QString& terminal, const QString& nonce,
 
 int run_alias(const QString& cli, const QStringList& arguments,
               const QProcessEnvironment& environment, const QString& self) {
-    const auto plan = alias_plan(cli, arguments, environment, self);
+    auto plan =
+        alias_plan(cli, arguments, environment, self); // an unregistered run loses its means
     if (plan.program.isEmpty()) {
         std::fprintf(stderr, "lapis: %s is not on PATH\n", qPrintable(cli));
         return 127;
@@ -971,6 +977,12 @@ int run_alias(const QString& cli, const QStringList& arguments,
     if (plan.front && valid_nonce(plan.nonce) &&
         write_alias_frame(terminal, alias_frame(plan.nonce, true, plan.invocation, plan.notify)))
         nonce = plan.nonce;
+    else if (plan.front) {
+        // Not registered with the service: the run is unmanaged. Its reports
+        // would be refused as no run's, so it is not given the means to make them.
+        plan.environment.insert(QStringLiteral("LAPIS_HOOK_NONCE"), QString());
+        plan.environment.insert(QStringLiteral("LAPIS_INVOCATION"), QString());
+    }
     // The words and the environment are made here, so the child only execs.
     QList<QByteArray> stored;
     const auto words = command_words(plan.program, plan.arguments, stored);

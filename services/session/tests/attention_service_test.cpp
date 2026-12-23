@@ -53,6 +53,19 @@ class AttentionServiceTestAccess final {
         service.receive_output(output);
     }
 
+    // A reporter bound to the service's terminal, as a started CLI's hooks are.
+    static void bind_hook(SessionService& service, const char* cli, const QByteArray& nonce) {
+        service.terminal_hooks_.emplace();
+        if (!service.terminal_hooks_->bind(cli, nonce))
+            throw std::runtime_error("the dedicated session's reporter did not bind");
+    }
+
+    [[nodiscard]] static QString front(const SessionService& service) { return service.front_cli_; }
+
+    [[nodiscard]] static bool holds_notify(const SessionService& service) {
+        return service.notify_turns_ != nullptr;
+    }
+
     [[nodiscard]] static bool notify_turn_completed(const SessionService& service) {
         return service.notify_state_ &&
                service.notify_state_->activity() == attention::Activity::turn_completed;
@@ -295,6 +308,41 @@ void filtered_output_still_records_pty_timing() {
 // finished turn reaches the service through the agent's terminal, invisible
 // on screen, and names the conversation to resume. A subagent's turn does
 // not replace it.
+// A lapis Shell's lifecycle word is a Shell's alone: in a dedicated session a
+// bound reporter's "end" retires nothing the service owns.
+void a_shell_lifecycle_word_retires_nothing_in_a_dedicated_session() {
+    using Access = lapis::session::AttentionServiceTestAccess;
+    QTemporaryDir directory{QStringLiteral("/private/tmp/lapis-dedicated-XXXXXX")};
+    require(directory.isValid());
+    require(QFile::setPermissions(directory.path(),
+                                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const auto endpoint =
+        lapis::session::posix::prepare_endpoint(directory.filePath(QStringLiteral("service.sock")));
+    const LaunchSpec launch{.program = codex_stand_in(directory),
+                            .arguments = {},
+                            .directory = directory.path(),
+                            .size = {80, 24},
+                            .agent = AgentMode::codex};
+    SessionService service{endpoint, QByteArray::fromHex(QByteArray(32, '1')), launch,
+                           QByteArray::fromHex(QByteArray(32, '2'))};
+    QLocalSocket client;
+    client.connectToServer(endpoint);
+    require(client.waitForConnected(5000));
+    Access::configure_notify_only(service);
+    Access::use_client(service, &client);
+    const QByteArray nonce(32, 'c');
+    Access::bind_hook(service, "codex", nonce);
+    const QByteArray end = "\x1b]7717;lapis-event;" + nonce + ";" +
+                           QJsonDocument(QJsonObject{{"event", "start"}, {"type", "lapis-alias"}})
+                               .toJson(QJsonDocument::Compact)
+                               .toBase64() +
+                           "\x07";
+    Access::receive(service, end);
+    // With the word taken, the service retired its own state and rebuilt it
+    // under a front that is no CLI of this session: the front stays empty.
+    require(Access::front(service).isEmpty() && Access::holds_notify(service));
+}
+
 void local_codex_turns_arrive_through_notify() {
     using Access = lapis::session::AttentionServiceTestAccess;
     QTemporaryDir directory{QStringLiteral("/private/tmp/lapis-codex-XXXXXX")};
@@ -1066,6 +1114,7 @@ int main(int argc, char** argv) {
     QCoreApplication application{argc, argv};
     try {
         notify_only_rejection_names_codex();
+        a_shell_lifecycle_word_retires_nothing_in_a_dedicated_session();
         filtered_output_still_records_pty_timing();
         local_codex_turns_arrive_through_notify();
         omp_turns_arrive_through_the_terminal();

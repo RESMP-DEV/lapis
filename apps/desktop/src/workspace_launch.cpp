@@ -401,10 +401,12 @@ QString alias_settings(const AliasSources& sources) {
         if (!harness.offered || !reports)
             continue;
         auto args = sources.configured.value(harness.id);
+        bool dropped = false;
         if (!fits_alias(args)) {
             qWarning() << "A lapis Shell's" << harness.label
                        << "starts without the configured arguments: they do not fit an alias";
             args.clear();
+            dropped = true;
         }
         // As a new agent of that CLI would choose it from the words that are
         // left: a mode the dropped words chose goes with them.
@@ -412,7 +414,10 @@ QString alias_settings(const AliasSources& sources) {
         request.harness = harness.id;
         const auto approval = launch_mode(request, args, sources.fallback_mode);
         auto mode = modeArguments(harness.id, approval);
-        if (!fits_alias(mode))
+        // A list that was dropped was the person's policy for this CLI: lapis
+        // puts none in its place, so the CLI runs under its own default rather
+        // than under a mode the person never chose.
+        if (dropped || !fits_alias(mode))
             mode.clear();
         // The adapter a CLI's runs report as is its own name, unless the CLI
         // goes by another.

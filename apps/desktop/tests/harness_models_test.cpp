@@ -208,10 +208,8 @@ void makes_shell_aliases() {
     // Words that do not fit an alias are left out; the mode stays.
     sources.configured.insert(QStringLiteral("claude"), {QString(5000, QLatin1Char('x'))});
     const auto short_enough = parse(sources).value(QStringLiteral("claude"));
-    require(short_enough.arguments.isEmpty() &&
-                short_enough.mode == QStringList({QStringLiteral("--permission-mode"),
-                                                  QStringLiteral("acceptEdits")}),
-            "a configured word too long for an alias is not passed; the mode stays");
+    require(short_enough.arguments.isEmpty() && short_enough.mode.isEmpty(),
+            "a configured word too long for an alias is not passed, and no mode takes its place");
 
     // Each list is bounded as the service bounds it, 32 words; one more and
     // the words are left out, the mode staying.
@@ -226,10 +224,8 @@ void makes_shell_aliases() {
             "32 configured words reach the alias, as the service reads them");
     sources.configured.insert(QStringLiteral("claude"), words(33));
     const auto too_many = parse(sources).value(QStringLiteral("claude"));
-    require(too_many.arguments.isEmpty() &&
-                too_many.mode == QStringList({QStringLiteral("--permission-mode"),
-                                              QStringLiteral("acceptEdits")}),
-            "a 33rd word leaves the configured words out; the mode stays");
+    require(too_many.arguments.isEmpty() && too_many.mode.isEmpty(),
+            "a 33rd word leaves the configured words out, and no mode takes their place");
 
     // The whole table is bounded too, at 64 KiB as the service reads it: the
     // last CLI's alias goes until what is left fits, and the service reads
